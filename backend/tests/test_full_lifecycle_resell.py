@@ -60,6 +60,9 @@ class TestFullLifecycleLoginToResell:
             subscription_tier="extreme",  # Extreme tier has marketplace retailing privileges
             is_active=True,
             is_email_verified=True,
+            # This lifecycle test starts after seller onboarding; payout approval
+            # is represented by the persisted verified state checked at checkout.
+            is_payout_setup_completed=True,
             creator_brand_name="Nexus Studios",
             creator_store_slug="nexus-studios",
             token_version=1,
@@ -339,9 +342,15 @@ class TestFullLifecycleLoginToResell:
         assert download_res.status_code == 200, f"Download failed: {download_res.text}"
         download_data = download_res.json()
         assert "download_url" in download_data
-        assert template.download_assets["zip"] in download_data["download_url"]
+        assert f"/api/v1/templates/{template.id}/download-package?cap=" in download_data["download_url"]
+        assert "license=regular" in download_data["download_url"]
         assert download_data["is_clean"] is True
         assert download_data["license_type"] == "regular"
+
+        package_res = await client.get(download_data["download_url"])
+        assert package_res.status_code == 200, f"Secure package download failed: {package_res.text}"
+        assert package_res.headers["content-type"].startswith("application/zip")
+        assert package_res.content.startswith(b"PK")
 
         # Verify seller received creator sales entitlement / attribution
         order_items_res = await db.execute(

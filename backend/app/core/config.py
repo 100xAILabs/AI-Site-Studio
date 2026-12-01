@@ -8,6 +8,7 @@ import os
 from functools import lru_cache
 from pathlib import Path
 from typing import List, Optional, Any
+from urllib.parse import urlsplit
 
 from pydantic import model_validator, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -39,6 +40,12 @@ class Settings(BaseSettings):
                 return True
         return bool(v)
     ENVIRONMENT: str = "development"  # development | staging | production
+
+    @field_validator("ENVIRONMENT", mode="before")
+    @classmethod
+    def normalize_environment(cls, value: Any) -> str:
+        return str(value or "development").strip().lower()
+
     TEMPLATE_DOWNLOADS_FREE: bool = False
 
     # -- Database --------------------------------------------------------------
@@ -68,6 +75,11 @@ class Settings(BaseSettings):
                 or len(self.SECRET_KEY) < 32
             ):
                 raise ValueError("Insecure SECRET_KEY configured in a non-local environment.")
+            database_password = urlsplit(self.DATABASE_URL).password
+            if database_password and database_password.strip().lower() in {
+                "postgres", "password", "changeme", "change-me", "admin"
+            }:
+                raise ValueError("A default or commonly-used database password is not allowed in a non-local environment.")
             if (
                 self.USER_WORKLOAD_MODE == "remote_oracle"
                 and (
@@ -278,6 +290,7 @@ class Settings(BaseSettings):
     # -- Stripe ----------------------------------------------------------------
     STRIPE_SECRET_KEY: str = ""
     STRIPE_WEBHOOK_SECRET: str = ""
+    STRIPE_CONNECT_WEBHOOK_SECRET: str = ""
     STRIPE_PUBLISHABLE_KEY: str = ""
     STRIPE_HOSTING_PRICE_ID: str = "price_1UXKrELCbq2D9IftDIrZXbYc"
     HOSTING_GRACE_PERIOD_DAYS: int = 3
@@ -344,6 +357,12 @@ class Settings(BaseSettings):
     PIXABAY_API_KEY: str = ""
     # Shared npm package cache used by React/Vue/etc. preview builds.
     NPM_CACHE_DIR: str = str(BASE_DIR / ".cache" / "npm")
+    # Optional Docker container name used to bridge API requests to private demo networks.
+    STUDIO_DEMO_DOCKER_CLIENT_CONTAINER: str = ""
+    STUDIO_DEMO_MAX_CONCURRENT: int = 4
+    # Optional Docker-managed cache volume for runtimes whose Docker daemon
+    # cannot bind-mount the API container's local NPM_CACHE_DIR path.
+    STUDIO_NPM_CACHE_VOLUME: str = ""
     GIT_CLONE_TIMEOUT_SECONDS: int = 300
 
     # -- Computed Properties ---------------------------------------------------

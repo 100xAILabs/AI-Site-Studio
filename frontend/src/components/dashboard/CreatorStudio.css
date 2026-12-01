@@ -1146,6 +1146,213 @@ html.light .cs-empty-state {
 html.light .cs-empty-icon {
   background: rgba(0, 0, 0, 0.04) !important;
   border-color: rgba(0, 0, 0, 0.08) !important;
-  color: #c89666 !important;
+  color: #f94406 !important;
 }
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   CREATOR STUDIO — Site Studio Warm Editorial Gallery Override (.db-studio-theme)
+   ═══════════════════════════════════════════════════════════════════════════ */
+
+.db-studio-theme .cs-wrapper {
+  color: #111111 !important;
+}
+
+.db-studio-theme .cs-header {
+  background: linear-gradient(135deg, #ffffff 0%, #fff8f4 60%, #f7efe8 100%) !important;
+  border: 1px solid rgba(17, 17, 17, 0.08) !important;
+  border-radius: 22px !important;
+  box-shadow: 0 14px 36px -14px rgba(17, 17, 17, 0.065) !important;
+}
+
+.db-studio-theme .cs-header::before {
+  background: linear-gradient(90deg, transparent 0%, rgba(249, 68, 6, 0.55) 50%, transparent 100%) !important;
+}
+
+.db-studio-theme .cs-avatar-wrap {
+  background: #fff3ed !important;
+  border-color: rgba(249, 68, 6, 0.3) !important;
+  box-shadow: 0 6px 16px rgba(249, 68, 6, 0.12) !important;
+}
+
+.db-studio-theme .cs-title {
+  font-family: var(--fonts--secondary-family, "Instrument Serif", Georgia, serif) !important;
+  font-size: 1.75rem !important;
+  font-weight: 400 !important;
+  color: #111111 !important;
+}
+
+.db-studio-theme .cs-tier-badge {
+  background: #fff3ed !important;
+  color: #f94406 !important;
+  border: 1px solid rgba(249, 68, 6, 0.22) !important;
+}
+
+.db-studio-theme .cs-subtitle {
+  color: #52525b !important;
+}
+
+.db-studio-theme .cs-btn-secondary {
+  background: #ffffff !important;
+  color: #111111 !important;
+  border: 1px solid rgba(17, 17, 17, 0.12) !important;
+  border-radius: 999px !important;
+}
+
+.db-studio-theme .cs-btn-secondary:hover {
+  background: #f7efe8 !important;
+  border-color: rgba(249, 68, 6, 0.35) !important;
+  color: #111111 !important;
+}
+
+.db-studio-theme .cs-btn-primary,
+.db-studio-theme .cs-retail-btn {
+  background: linear-gradient(135deg, #f94406 0%, #ff6b2b 100%) !important;
+  color: #ffffff !important;
+  border: none !important;
+  border-radius: 999px !important;
+  box-shadow: 0 8px 20px rgba(249, 68, 6, 0.24) !important;
+}
+
+.db-studio-theme .cs-btn-primary:hover,
+.db-studio-theme .cs-retail-btn:hover {
+  background: linear-gradient(135deg, #e53b00 0%, #f94406 100%) !important;
+  color: #ffffff !important;
+  box-shadow: 0 12px 26px rgba(249, 68, 6, 0.34) !important;
+}
+
+.db-studio-theme .cs-nav-bar {
+  background: #ffffff !important;
+  border: 1px solid rgba(17, 17, 17, 0.08) !important;
+  border-radius: 999px !important;
+  padding: 0.35rem !important;
+  box-shadow: 0 4px 16px -8px rgba(17, 17, 17, 0.06) !important;
+}
+
+.db-studio-theme .cs-nav-btn {
+  color: #52525b !important;
+  border-radius: 999px !important;
+}
+
+.db-studio-theme .cs-nav-btn:hover {
+  background: #f7efe8 !important;
+  color: #111111 !important;
+}
+
+.db-studio-theme .cs-nav-btn.active {
+  background: linear-gradient(135deg, #f94406 0%, #ff6b2b 100%) !important;
+  color: #ffffff !important;
+  box-shadow: 0 4px 14px rgba(249, 68, 6, 0.25) !important;
+}
+
+.db-studio-theme .cs-nav-count {
+  background: rgba(255, 255, 255, 0.24) !important;
+  color: inherit !important;
+}
+
+.db-studio-theme .cs-metric-card,
+.db-studio-theme .cs-card,
+.db-studio-theme .cs-item-card,
+.db-studio-theme .cs-stat-card {
+  background: #ffffff !important;
+  border: 1px solid rgba(17, 17, 17, 0.08) !important;
+  border-radius: 20px !important;
+  box-shadow: 0 10px 28px -14px rgba(17, 17, 17, 0.06) !important;
+}
+
+.db-studio-theme .cs-metric-card:hover,
+.db-studio-theme .cs-item-card:hover {
+  border-color: rgba(249, 68, 6, 0.35) !important;
+  box-shadow: 0 16px 34px -14px rgba(249, 68, 6, 0.14) !important;
+}
+
+.db-studio-theme .cs-metric-value,
+.db-studio-theme .cs-card-title,
+.db-studio-theme .cs-stat-val,
+.db-studio-theme .cs-item-title,
+.db-studio-theme .cs-storefront-title,
+.db-studio-theme .cs-retail-title,
+.db-studio-theme .cs-empty-title,
+.db-studio-theme .cs-gate-title {
+  color: #111111 !important;
+}
+
+.db-studio-theme .cs-metric-label,
+.db-studio-theme .cs-metric-subtext,
+.db-studio-theme .cs-card-desc,
+.db-studio-theme .cs-stat-title,
+.db-studio-theme .cs-stat-sub,
+.db-studio-theme .cs-item-sub,
+.db-studio-theme .cs-storefront-desc,
+.db-studio-theme .cs-retail-desc,
+.db-studio-theme .cs-empty-desc,
+.db-studio-theme .cs-gate-text {
+  color: #52525b !important;
+}
+
+.db-studio-theme .cs-storefront-banner,
+.db-studio-theme .cs-retail-banner,
+.db-studio-theme .cs-gate-container {
+  background: linear-gradient(135deg, #ffffff 0%, #fff7f2 100%) !important;
+  border: 1px solid rgba(249, 68, 6, 0.16) !important;
+  border-radius: 22px !important;
+  box-shadow: 0 12px 30px -14px rgba(17, 17, 17, 0.06) !important;
+}
+
+.db-studio-theme .cs-storefront-icon,
+.db-studio-theme .cs-retail-icon,
+.db-studio-theme .cs-metric-icon-wrap.gold,
+.db-studio-theme .cs-empty-icon.gold {
+  background: #fff3ed !important;
+  border: 1px solid rgba(249, 68, 6, 0.25) !important;
+  color: #f94406 !important;
+}
+
+.db-studio-theme .cs-storefront-tag,
+.db-studio-theme .cs-storefront-desc code {
+  background: #f7f7f5 !important;
+  color: #f94406 !important;
+  border: 1px solid rgba(17, 17, 17, 0.08) !important;
+}
+
+.db-studio-theme .cs-input,
+.db-studio-theme .cs-select,
+.db-studio-theme .cs-textarea {
+  background: #f7f7f5 !important;
+  border: 1px solid rgba(17, 17, 17, 0.12) !important;
+  color: #111111 !important;
+}
+
+.db-studio-theme .cs-input:focus,
+.db-studio-theme .cs-select:focus,
+.db-studio-theme .cs-textarea:focus {
+  background: #ffffff !important;
+  border-color: #f94406 !important;
+}
+
+.db-studio-theme .cs-label {
+  color: #3f3f46 !important;
+}
+
+.db-studio-theme .cs-table th {
+  background: #f7f7f5 !important;
+  color: #52525b !important;
+  border-bottom-color: rgba(17, 17, 17, 0.08) !important;
+}
+
+.db-studio-theme .cs-table td {
+  color: #111111 !important;
+  border-bottom-color: rgba(17, 17, 17, 0.06) !important;
+}
+
+.db-studio-theme .cs-table tr:hover td {
+  background: #faf7f3 !important;
+}
+
+.db-studio-theme .cs-modal-dialog {
+  background: #ffffff !important;
+  border: 1px solid rgba(17, 17, 17, 0.1) !important;
+  color: #111111 !important;
+  border-radius: 24px !important;
+}
+
 

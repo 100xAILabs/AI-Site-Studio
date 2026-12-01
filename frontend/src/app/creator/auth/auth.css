@@ -2,8 +2,8 @@
 
 .creator-auth-page {
   min-height: 100vh;
-  background-color: #0c0d0e;
-  color: #f4f4f5;
+  background-color: #f7f3ec;
+  color: #111111;
   display: flex;
   flex-direction: column;
   position: relative;
@@ -20,7 +20,7 @@
   width: 600px;
   height: 380px;
   border-radius: 50%;
-  background: radial-gradient(circle, rgba(223, 177, 128, 0.12) 0%, rgba(12, 13, 14, 0) 70%);
+  background: radial-gradient(circle, rgba(249, 68, 6, 0.12) 0%, rgba(247, 243, 236, 0) 70%);
   pointer-events: none;
   z-index: 0;
 }
@@ -34,9 +34,9 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  background: rgba(12, 13, 14, 0.85);
+  background: rgba(255, 255, 255, 0.94);
   backdrop-filter: blur(16px);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  border-bottom: 1px solid rgba(17, 17, 17, 0.08);
 }
 
 .creator-auth-brand-badge {
@@ -52,8 +52,8 @@
   height: 36px;
   border-radius: 10px;
   overflow: hidden;
-  background: rgba(223, 177, 128, 0.12);
-  border: 1px solid rgba(223, 177, 128, 0.25);
+  background: rgba(249, 68, 6, 0.12);
+  border: 1px solid rgba(249, 68, 6, 0.25);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -69,13 +69,13 @@
 .creator-auth-brand-title {
   font-weight: 700;
   font-size: 14px;
-  color: #ffffff;
+  color: #111111;
   letter-spacing: -0.01em;
 }
 
 .creator-auth-brand-sub {
   font-size: 11px;
-  color: #dfb180;
+  color: #f94406;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -89,17 +89,17 @@
   border-radius: 100px;
   font-size: 12px;
   font-weight: 500;
-  color: #a1a1aa;
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: #52525b;
+  background: #f7f7f5;
+  border: 1px solid rgba(17, 17, 17, 0.08);
   text-decoration: none;
   transition: all 0.2s ease;
 }
 
 .creator-auth-back-btn:hover {
-  color: #ffffff;
-  background: rgba(255, 255, 255, 0.08);
-  border-color: rgba(255, 255, 255, 0.16);
+  color: #111111;
+  background: #f7f7f5;
+  border-color: rgba(17, 17, 17, 0.12);
 }
 
 /* Main Auth Body */
@@ -116,11 +116,11 @@
 .creator-auth-card {
   width: 100%;
   max-width: 440px;
-  background: #121620;
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: #ffffff;
+  border: 1px solid rgba(17, 17, 17, 0.12);
   border-radius: 20px;
   padding: 36px 32px;
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.8), 0 0 0 1px rgba(255, 255, 255, 0.04);
+  box-shadow: 0 24px 60px rgba(17, 17, 17, 0.08), 0 0 0 1px rgba(17, 17, 17, 0.08);
   position: relative;
 }
 
@@ -133,9 +133,9 @@
   width: 48px;
   height: 48px;
   border-radius: 14px;
-  background: rgba(223, 177, 128, 0.15);
-  border: 1px solid rgba(223, 177, 128, 0.3);
-  color: #dfb180;
+  background: rgba(249, 68, 6, 0.15);
+  border: 1px solid rgba(249, 68, 6, 0.3);
+  color: #f94406;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -143,16 +143,18 @@
 }
 
 .creator-auth-heading {
+  font-family: var(--fonts--secondary-family);
+  word-spacing: 0.04em;
   font-size: 22px;
   font-weight: 700;
-  color: #ffffff;
-  letter-spacing: -0.02em;
+  color: #111111;
+  letter-spacing: -0.01em;
   margin-bottom: 6px;
 }
 
 .creator-auth-subtext {
   font-size: 13px;
-  color: #94a3b8;
+  color: #52525b;
   line-height: 1.5;
 }
 
@@ -161,11 +163,11 @@
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 4px;
-  background: rgba(255, 255, 255, 0.04);
+  background: #f7f7f5;
   padding: 4px;
   border-radius: 12px;
   margin-bottom: 24px;
-  border: 1px solid rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(17, 17, 17, 0.08);
 }
 
 .creator-auth-tab {
@@ -173,7 +175,7 @@
   border-radius: 8px;
   font-size: 12px;
   font-weight: 600;
-  color: #a1a1aa;
+  color: #52525b;
   background: transparent;
   border: none;
   cursor: pointer;
@@ -182,9 +184,9 @@
 }
 
 .creator-auth-tab.active {
-  background: #1c2230;
-  color: #ffffff;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+  background: #f7f7f5;
+  color: #111111;
+  box-shadow: 0 2px 8px rgba(17, 17, 17, 0.08);
 }
 
 /* Form inputs */
@@ -203,7 +205,7 @@
 .creator-auth-label {
   font-size: 12px;
   font-weight: 500;
-  color: #d4d4d8;
+  color: #111111;
 }
 
 .creator-auth-input-box {
@@ -223,9 +225,9 @@
   width: 100%;
   padding: 11px 40px 11px 40px;
   border-radius: 12px;
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  color: #ffffff;
+  background: #f7f7f5;
+  border: 1px solid rgba(17, 17, 17, 0.12);
+  color: #111111;
   font-size: 13px;
   font-family: inherit;
   outline: none;
@@ -233,9 +235,9 @@
 }
 
 .creator-auth-input:focus {
-  border-color: #dfb180;
-  background: rgba(255, 255, 255, 0.07);
-  box-shadow: 0 0 0 3px rgba(223, 177, 128, 0.15);
+  border-color: #f94406;
+  background: #f7f7f5;
+  box-shadow: 0 0 0 3px rgba(249, 68, 6, 0.15);
 }
 
 .creator-auth-eye-btn {
@@ -252,7 +254,7 @@
 }
 
 .creator-auth-eye-btn:hover {
-  color: #ffffff;
+  color: #111111;
 }
 
 .creator-auth-checkbox-row {
@@ -260,22 +262,22 @@
   align-items: flex-start;
   gap: 8px;
   font-size: 12px;
-  color: #94a3b8;
+  color: #52525b;
   line-height: 1.4;
   margin-top: 4px;
 }
 
 .creator-auth-checkbox-row input {
   margin-top: 2px;
-  accent-color: #dfb180;
+  accent-color: #f94406;
 }
 
 .creator-auth-submit-btn {
   width: 100%;
   padding: 12px 18px;
   border-radius: 12px;
-  background: #dfb180;
-  color: #121620;
+  background: linear-gradient(135deg, #f94406 0%, #ff6b2b 100%);
+  color: #ffffff;
   font-size: 13px;
   font-weight: 700;
   border: none;
@@ -289,8 +291,8 @@
 }
 
 .creator-auth-submit-btn:hover:not(:disabled) {
-  background: #ebd2b0;
-  box-shadow: 0 4px 16px rgba(223, 177, 128, 0.35);
+  background: #e03c04;
+  box-shadow: 0 4px 16px rgba(249, 68, 6, 0.35);
   transform: translateY(-1px);
 }
 
@@ -304,7 +306,7 @@
   border-radius: 10px;
   background: rgba(239, 68, 68, 0.12);
   border: 1px solid rgba(239, 68, 68, 0.25);
-  color: #f87171;
+  color: #dc2626;
   font-size: 12px;
   display: flex;
   align-items: center;
@@ -314,14 +316,14 @@
 .creator-auth-footer {
   margin-top: 24px;
   padding-top: 20px;
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  border-top: 1px solid rgba(17, 17, 17, 0.08);
   text-align: center;
   font-size: 12px;
   color: #71717a;
 }
 
 .creator-auth-footer a {
-  color: #dfb180;
+  color: #f94406;
   text-decoration: none;
   font-weight: 600;
 }

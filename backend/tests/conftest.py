@@ -1,9 +1,30 @@
-import asyncio
 import os
 from typing import AsyncGenerator, Optional
 
 # Enforce test environment at the top
 os.environ["ENVIRONMENT"] = "test"
+# Never let local .env credentials escape into test requests. Provider tests
+# should opt in with explicit fakes/mocks instead of creating live resources.
+for _external_secret in (
+    "STRIPE_SECRET_KEY",
+    "STRIPE_WEBHOOK_SECRET",
+    "RAZORPAY_KEY_ID",
+    "RAZORPAY_KEY_SECRET",
+    "RAZORPAY_WEBHOOK_SECRET",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "BREVO_API_KEY",
+    "RESEND_API_KEY",
+    "SMTP_USER",
+    "SMTP_PASSWORD",
+    "SMTP_HOST",
+    "GODADDY_PAT",
+    "TWILIO_ACCOUNT_SID",
+    "TWILIO_AUTH_TOKEN",
+):
+    os.environ[_external_secret] = ""
 
 import pytest
 
@@ -52,25 +73,40 @@ from app.core.redis import get_redis
 from app.core.security import create_access_token
 from app.models.user import User, UserRole
 
-# Use sqlite in memory for fast testing
-TEST_DATABASE_URL = "sqlite+aiosqlite:///:memory:"
+# Use TEST_DATABASE_URL (PostgreSQL in CI) when provided, falling back to SQLite for fast local runs
+import os
+TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "sqlite+aiosqlite:///:memory:")
 
-engine = create_async_engine(TEST_DATABASE_URL, connect_args={"check_same_thread": False})
+_engine_kwargs = (
+    {"connect_args": {"check_same_thread": False}}
+    if TEST_DATABASE_URL.startswith("sqlite")
+    else {}
+)
+engine = create_async_engine(TEST_DATABASE_URL, **_engine_kwargs)
 TestingSessionLocal = async_sessionmaker(engine, expire_on_commit=False)
 
-
-
-@pytest.fixture(scope="session")
-def event_loop():
-    loop = asyncio.get_event_loop_policy().new_event_loop()
-    yield loop
-    loop.close()
 
 
 @pytest.fixture(autouse=True)
 def mock_smtp_email(monkeypatch):
     """Ensure tests never attempt real SMTP delivery."""
     monkeypatch.setattr("app.api.v1.routes.auth.send_smtp_email_sync", lambda *args, **kwargs: None)
+
+
+@pytest.fixture(autouse=True)
+def mock_celery_email_enqueue(monkeypatch):
+    """Keep mail-task enqueueing from requiring a live Redis/Celery broker."""
+    from app.tasks import email_tasks
+
+    monkeypatch.setattr(email_tasks.send_license_delivery, "delay", lambda *args, **kwargs: None)
+
+
+@pytest.fixture(autouse=True)
+def mock_deployment_task_enqueue(monkeypatch):
+    """Keep deployment API tests from requiring a live Celery broker."""
+    from app.api.v1.routes import deployments
+
+    monkeypatch.setattr(deployments, "_enqueue_deployment_pipeline", lambda *args, **kwargs: None)
 
 @pytest.fixture(autouse=True)
 def invalidate_fast_catalog():

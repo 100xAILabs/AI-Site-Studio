@@ -16,6 +16,7 @@ celery_app = Celery(
         "app.tasks.hosting_tasks",
         "app.tasks.domain_tasks",
         "app.tasks.retention_tasks",
+        "app.tasks.deployment_tasks",
     ],
 )
 
@@ -29,14 +30,45 @@ celery_app.conf.update(
     task_track_started=True,
     task_time_limit=3600,  # 1 hour max runtime
     worker_prefetch_multiplier=1,
+    task_acks_late=True,
+    task_reject_on_worker_lost=True,
+    broker_connection_retry_on_startup=True,
+    worker_send_task_events=True,
+    task_send_sent_event=True,
+    beat_schedule={
+        "recover-stuck-deployment-builds": {
+            "task": "app.tasks.deployment_tasks.recover_stuck_deployments",
+            "schedule": 60.0,
+        },
+        "purge-expired-preview-sessions": {
+            "task": "app.tasks.retention_tasks.purge_expired_preview_sessions_task",
+            "schedule": 3600.0,
+        },
+        "stop-expired-demo-backends": {
+            "task": "app.tasks.retention_tasks.stop_expired_demo_backends_task",
+            "schedule": 60.0,
+        },
+        "purge-expired-template-trash": {
+            "task": "app.tasks.retention_tasks.purge_expired_trash_task",
+            "schedule": 86400.0,
+        },
+        "purge-stale-telemetry-logs": {
+            "task": "app.tasks.retention_tasks.purge_stale_telemetry_logs_task",
+            "schedule": 86400.0,
+        },
+        "clear-settled-closed-account-payout-snapshots": {
+            "task": "app.tasks.retention_tasks.clear_closed_account_withdrawal_details_task",
+            "schedule": 86400.0,
+        },
+    },
 )
 
 # Crucial for Upstash / Redis Cloud / AWS ElastiCache using rediss:// SSL scheme
 if settings.REDIS_URL and settings.REDIS_URL.startswith("rediss://"):
     import ssl
     celery_app.conf.update(
-        broker_use_ssl={"ssl_cert_reqs": ssl.CERT_NONE},
-        redis_backend_use_ssl={"ssl_cert_reqs": ssl.CERT_NONE},
+        broker_use_ssl={"ssl_cert_reqs": ssl.CERT_REQUIRED},
+        redis_backend_use_ssl={"ssl_cert_reqs": ssl.CERT_REQUIRED},
     )
 
 

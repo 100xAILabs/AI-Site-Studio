@@ -111,7 +111,7 @@ export default function CreatorStorefrontNavbar({
                 }}
               />
             ) : (
-              <Store className="w-5 h-5 text-[#dfb180]" />
+              <Store className="w-5 h-5 text-[#f94406]" />
             )}
           </div>
           <div className="sf-nav-brand-text">
@@ -160,7 +160,7 @@ export default function CreatorStorefrontNavbar({
                 className={`sf-nav-link-btn ${activeNav === "projects" ? "active" : ""}`}
                 title="View your purchased templates, token IDs, and deployment projects"
               >
-                <FolderGit2 className="w-3.5 h-3.5 mr-1 text-[#dfb180]" />
+                <FolderGit2 className="w-3.5 h-3.5 mr-1 text-[#f94406]" />
                 <span>My Proj</span>
               </button>
               {isOwner && (
@@ -183,7 +183,7 @@ export default function CreatorStorefrontNavbar({
                 <span>Templates</span>
               </Link>
               <Link href={`/creator/${storeSlug}?tab=projects`} className="sf-nav-link-btn">
-                <FolderGit2 className="w-3.5 h-3.5 mr-1 text-[#dfb180]" />
+                <FolderGit2 className="w-3.5 h-3.5 mr-1 text-[#f94406]" />
                 <span>My Proj</span>
               </Link>
               <Link href={`/creator/${storeSlug}?tab=about`} className="sf-nav-link-btn">
@@ -204,7 +204,7 @@ export default function CreatorStorefrontNavbar({
               className="sf-nav-email-pill"
               title={`Direct email to ${brandName}`}
             >
-              <Mail className="w-3.5 h-3.5 text-[#dfb180]" />
+              <Mail className="w-3.5 h-3.5 text-[#f94406]" />
               <span className="sf-nav-email-text">{storefront.support_email}</span>
             </a>
           )}
@@ -215,14 +215,14 @@ export default function CreatorStorefrontNavbar({
             className="sf-nav-cart-btn"
             title="View Creator Cart & Checkout"
           >
-            <ShoppingCart className="w-4 h-4 text-zinc-300" />
+            <ShoppingCart className="w-4 h-4 text-[#52525b]" />
             {creatorCartCount > 0 && <span className="sf-nav-cart-badge">{creatorCartCount}</span>}
           </Link>
 
           {/* Owner Manage Button */}
           {isOwner && (
             <Link to="/creator/setup" className="sf-nav-manage-btn" title="Edit Storefront Settings">
-              <SlidersHorizontal className="w-3.5 h-3.5 text-[#dfb180]" />
+              <SlidersHorizontal className="w-3.5 h-3.5 text-[#f94406]" />
               <span>Manage</span>
             </Link>
           )}
@@ -233,14 +233,14 @@ export default function CreatorStorefrontNavbar({
               <button
                 type="button"
                 onClick={() => setProfileOpen(!profileOpen)}
-                className="sf-nav-user-pill flex items-center gap-2 px-3 py-1.5 rounded-full bg-white/[0.06] hover:bg-white/[0.1] border border-white/10 text-xs text-white transition-all cursor-pointer"
+                className="sf-nav-user-pill flex items-center gap-2 px-3 py-1.5 rounded-full bg-[#f7f7f5] hover:bg-[#fff3ed] border border-zinc-200 text-xs text-[#111111] transition-all cursor-pointer"
                 aria-expanded={profileOpen}
               >
-                <div className="w-6 h-6 rounded-full bg-[#dfb180]/20 text-[#dfb180] flex items-center justify-center font-bold text-[10px]">
+                <div className="w-6 h-6 rounded-full bg-[#fff3ed] text-[#f94406] flex items-center justify-center font-bold text-[10px]">
                   {(user.first_name || user.email || "U").charAt(0).toUpperCase()}
                 </div>
                 <span className="max-w-[100px] truncate">{user.first_name || user.email?.split("@")[0]}</span>
-                <ChevronDown className="w-3 h-3 text-zinc-400" />
+                <ChevronDown className="w-3 h-3 text-[#71717a]" />
               </button>
 
               {profileOpen && (
@@ -259,7 +259,7 @@ export default function CreatorStorefrontNavbar({
                           className="sf-nav-profile-link"
                           onClick={() => setProfileOpen(false)}
                         >
-                          <SlidersHorizontal className="w-3.5 h-3.5 text-[#dfb180]" />
+                          <SlidersHorizontal className="w-3.5 h-3.5 text-[#f94406]" />
                           <span>Manage Storefront</span>
                         </Link>
                         {onSelectTab && (
@@ -271,7 +271,7 @@ export default function CreatorStorefrontNavbar({
                             }}
                             className="sf-nav-profile-link"
                           >
-                            <Users className="w-3.5 h-3.5 text-[#dfb180]" />
+                            <Users className="w-3.5 h-3.5 text-[#f94406]" />
                             <span>Clients &amp; Audience CRM</span>
                           </button>
                         )}
@@ -280,7 +280,7 @@ export default function CreatorStorefrontNavbar({
                           className="sf-nav-profile-link"
                           onClick={handleStorefrontClick}
                         >
-                          <Store className="w-3.5 h-3.5 text-zinc-400" />
+                          <Store className="w-3.5 h-3.5 text-[#71717a]" />
                           <span>View Storefront</span>
                         </Link>
                       </>
@@ -291,7 +291,7 @@ export default function CreatorStorefrontNavbar({
                           className="sf-nav-profile-link"
                           onClick={() => setProfileOpen(false)}
                         >
-                          <ShoppingCart className="w-3.5 h-3.5 text-[#dfb180]" />
+                          <ShoppingCart className="w-3.5 h-3.5 text-[#f94406]" />
                           <span>My Cart &amp; Checkout</span>
                         </Link>
                         <Link
@@ -299,7 +299,7 @@ export default function CreatorStorefrontNavbar({
                           className="sf-nav-profile-link"
                           onClick={handleStorefrontClick}
                         >
-                          <Store className="w-3.5 h-3.5 text-zinc-400" />
+                          <Store className="w-3.5 h-3.5 text-[#71717a]" />
                           <span>{brandName}&apos;s Storefront</span>
                         </Link>
                       </>
@@ -319,7 +319,7 @@ export default function CreatorStorefrontNavbar({
           ) : (
             <Link
               href={`/creator/${storeSlug}/login`}
-              className="sf-nav-login-btn inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#dfb180]/15 hover:bg-[#dfb180]/25 text-[#dfb180] border border-[#dfb180]/30 text-xs font-semibold transition-all"
+              className="sf-nav-login-btn inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#f94406]/15 hover:bg-[#ffe7dc]/25 text-[#f94406] border border-[#f94406]/30 text-xs font-semibold transition-all"
               title={`Sign in as a client of ${brandName}`}
             >
               <User className="w-3.5 h-3.5" />

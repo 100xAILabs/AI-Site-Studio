@@ -49,6 +49,9 @@ ai-site-studio/
 git clone https://github.com/100xAILabs/AI-Site-Studio.git
 cd ai-site-studio
 
+# Compose settings (local development defaults)
+cp .env.example .env
+
 # Backend env
 cp backend/.env.example backend/.env
 # Fill in your keys in backend/.env
@@ -57,7 +60,7 @@ cp backend/.env.example backend/.env
 ### 2. Start Infrastructure
 
 ```bash
-docker-compose up -d   # Starts Postgres 16 + Redis 7
+docker compose up -d postgres redis   # Starts only Postgres 16 + Redis 7
 ```
 
 ### 3. Backend
@@ -85,6 +88,35 @@ cd frontend
 npm install
 npm run dev   # Runs on http://localhost:5173
 ```
+
+### Docker Compose deployment
+
+The default Compose environment is for local development. It binds the API,
+Postgres, and Redis to localhost; public Caddy ports are enabled only with the
+`production` profile. Compose services use the built backend image rather than
+mounting the source tree into production containers.
+
+Before a production start, set these values in the project-root `.env` file:
+
+```dotenv
+ENVIRONMENT=production
+POSTGRES_USER=postgres
+POSTGRES_PASSWORD=replace-with-a-unique-random-secret
+POSTGRES_DB=ai_site_studio
+```
+
+Also configure production credentials and URLs in `backend/.env`, including a
+strong `SECRET_KEY`, payment webhook secrets, storage, and the isolated user
+workload executor. Then build and start the production profile:
+
+```bash
+docker compose up -d postgres redis
+docker compose --profile production build
+docker compose --profile production run --rm --no-deps api alembic upgrade head
+docker compose --profile production up -d
+```
+
+Do not reuse the sample values from either `.env.example` file in production.
 
 ---
 

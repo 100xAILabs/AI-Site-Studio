@@ -109,12 +109,14 @@
 }
 
 .deploy-hero-title {
-  color: hsl(var(--foreground)) !important;
-  font-size: clamp(1.65rem, 3.2vw, 2.25rem);
-  font-weight: 850;
-  letter-spacing: -0.03em;
+  color: #111111 !important;
+  font-family: var(--fonts--secondary-family);
+  font-size: clamp(2rem, 3.8vw, 2.75rem);
+  font-weight: 400;
+  letter-spacing: -0.015em;
+  word-spacing: 0.05em;
   margin: 0.4rem 0 0.5rem;
-  line-height: 1.15;
+  line-height: 1.12;
 }
 
 .deploy-hero-subtitle {
@@ -383,9 +385,13 @@
 }
 
 .deploy-select-indicator.selected {
-  border-color: hsl(var(--primary));
-  background-color: hsl(var(--primary));
-  color: #171717;
+  border-color: #f94406;
+  background-color: #f94406;
+  color: #ffffff;
+}
+
+.deploy-select-indicator.selected svg {
+  color: #ffffff !important;
 }
 
 /* Configured Domain Choice Cards */
@@ -516,13 +522,13 @@
   width: 100%;
   padding: 1.05rem 1.75rem;
   border-radius: var(--radius-md, 0.95rem);
-  background: linear-gradient(135deg, #dfb180 0%, #c89666 50%, #b5804f 100%);
-  color: #171717 !important;
+  background: linear-gradient(135deg, #f94406 0%, #ff6b2b 100%);
+  color: #ffffff !important;
   font-size: 1rem;
   font-weight: 800;
   letter-spacing: -0.01em;
-  border: 1px solid rgba(223, 177, 128, 0.5);
-  box-shadow: 0 4px 18px rgba(200, 150, 102, 0.4);
+  border: 1px solid rgba(249, 68, 6, 0.4);
+  box-shadow: 0 4px 18px rgba(249, 68, 6, 0.3);
   cursor: pointer;
   display: flex;
   align-items: center;
@@ -532,9 +538,9 @@
 }
 
 .deploy-launch-btn:hover:not(:disabled) {
-  box-shadow: 0 6px 24px rgba(212, 163, 115, 0.6);
+  box-shadow: 0 6px 24px rgba(249, 68, 6, 0.45);
   transform: translateY(-2px);
-  background: linear-gradient(135deg, #e8c49e 0%, #d4a373 50%, #c28d5c 100%);
+  background: linear-gradient(135deg, #e03c04 0%, #f94406 100%);
 }
 
 .deploy-launch-btn:disabled {
@@ -661,9 +667,7 @@
    becoming invisible on white cards!
    ═══════════════════════════════════════════════════════════════ */
 
-.studio-deploy-page .text-white {
-  color: hsl(var(--foreground)) !important;
-}
+/* Light-surface text-white is overridden per component so solid coral buttons keep white labels */
 
 .studio-deploy-page .text-zinc-400,
 .studio-deploy-page .text-zinc-500 {

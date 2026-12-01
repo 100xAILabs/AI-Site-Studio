@@ -15,7 +15,7 @@ import logging
 import weakref
 from pathlib import Path
 from typing import Optional, List, Dict, Any
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
@@ -27,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.dependencies import get_current_user, get_current_user_optional
-from app.models.user import User
+from app.models.user import User, UserRole
 from app.models.template import Template, TemplateStatus
 from app.models.stored_file import StoredFile
 from app.models.order import Order, OrderItem, OrderStatus
@@ -553,13 +553,15 @@ async def check_and_deduct_tokens(
     if cost > 0:
         from app.services.entitlement_service import EntitlementService
         ent_svc = EntitlementService(db)
-        await ent_svc.deduct_ai_credits(
+        deducted, message, _, _ = await ent_svc.deduct_ai_credits(
             user=user,
             operation=operation_name,
             credits_override=cost,
             provider="system",
             model_name="editor",
         )
+        if not deducted:
+            raise HTTPException(status_code=402, detail=message)
         await db.commit()
         await db.refresh(user)
 
@@ -613,23 +615,43 @@ async def create_preview(
         if not can_op:
             raise HTTPException(status_code=402, detail=reason or "Insufficient AI credits")
         if ai_service.client:
+            deducted, message, cost, _ = await ent_svc.deduct_ai_credits(
+                user=current_user,
+                operation="content_generation",
+                provider="gemini",
+                model_name="gemini-1.5-flash",
+                metadata={"business": request.business_name},
+            )
+            if not deducted:
+                raise HTTPException(status_code=402, detail=message)
+            allocation = dict(getattr(current_user, "_last_ai_credit_allocation", {}))
+            await db.commit()
             try:
                 generated_content = await ai_service.generate_business_content(
                     business_name=request.business_name,
                     industry=request.industry,
                     template_type=template.category.name if template.category else "business",
                 )
-                await ent_svc.deduct_ai_credits(
-                    user=current_user,
-                    operation="content_generation",
-                    provider="gemini",
-                    model_name="gemini-1.5-flash",
-                    metadata={"business": request.business_name},
-                )
                 business_data.update(generated_content)
             except HTTPException:
+                await ent_svc.refund_ai_credits(
+                    user=current_user,
+                    operation="content_generation",
+                    credits=cost,
+                    allocation=allocation,
+                    metadata={"reason": "provider_call_failed"},
+                )
+                await db.commit()
                 raise
             except Exception:
+                await ent_svc.refund_ai_credits(
+                    user=current_user,
+                    operation="content_generation",
+                    credits=cost,
+                    allocation=allocation,
+                    metadata={"reason": "provider_call_failed"},
+                )
+                await db.commit()
                 pass  # AI fill optional — continue without it
 
     user_email = current_user.email if current_user else None
@@ -2729,6 +2751,22 @@ async def fork_live_preview_draft(
     }
 
 
+async def _require_template_source_access(
+    template: Template,
+    current_user: Optional[User],
+    db: AsyncSession,
+) -> None:
+    """Use the shared template-rights policy before exposing editable source files."""
+    if not current_user:
+        raise HTTPException(status_code=401, detail="Sign in to view this template's source files.")
+
+    from app.services.template_rights import source_rights
+
+    has_rights, _, _ = await source_rights(db, current_user, template)
+    if not has_rights:
+        raise HTTPException(status_code=403, detail="Purchase this template or sign in as its owner to inspect source files.")
+
+
 @router.get("/live/{template_id}/files")
 async def list_preview_project_files(
     template_id: str,
@@ -2747,6 +2785,7 @@ async def list_preview_project_files(
         template = res.scalar_one_or_none()
     if not template:
         raise HTTPException(status_code=404, detail="Template not found")
+    await _require_template_source_access(template, current_user, db)
 
     preview_dir = os.path.join(tempfile.gettempdir(), "ai_site_studio", "live_previews", str(template.id))
     
@@ -2884,6 +2923,7 @@ async def get_preview_file_content(
         template = res.scalar_one_or_none()
     if not template:
         raise HTTPException(status_code=404, detail="Template not found")
+    await _require_template_source_access(template, current_user, db)
 
     preview_dir = os.path.join(tempfile.gettempdir(), "ai_site_studio", "live_previews", str(template.id))
     file_path = os.path.join(preview_dir, clean_p)
@@ -3706,6 +3746,19 @@ Format the JSON response exactly like this:
 Here are the codebase files:
 {files_str}
 """
+        deducted, message, edit_cost, _ = await ent_svc.deduct_ai_credits(
+            user=current_user,
+            operation="ai_save",
+            credits_override=5,
+            provider="gemini",
+            model_name="gemini-1.5-flash",
+            metadata={"business": request.business_name},
+        )
+        if not deducted:
+            raise HTTPException(status_code=402, detail=message)
+        edit_allocation = dict(getattr(current_user, "_last_ai_credit_allocation", {}))
+        await db.commit()
+
         def clean_code_response(text: str, language: str) -> str:
             text = text.strip()
             if text.startswith(f"```{language}"):
@@ -3719,14 +3772,6 @@ Here are the codebase files:
         try:
             import json
             raw_code = await ai_service._generate_content(edit_prompt, response_mime_type="application/json", feature_name="code_assistant")
-            await ent_svc.deduct_ai_credits(
-                user=current_user,
-                operation="ai_save",
-                credits_override=5,
-                provider="gemini",
-                model_name="gemini-1.5-flash",
-                metadata={"business": request.business_name},
-            )
             chunks = json.loads(clean_code_response(raw_code, "json"))
             if isinstance(chunks, list):
                 for chunk in chunks:
@@ -3750,6 +3795,14 @@ Here are the codebase files:
                                 files_dict[matched_name] = files_dict[matched_name].replace(cleaned_find, replace_str.strip())
                                 updated_filenames.add(matched_name)
         except Exception as e_ai:
+            await ent_svc.refund_ai_credits(
+                user=current_user,
+                operation="ai_save",
+                credits=edit_cost,
+                allocation=edit_allocation,
+                metadata={"reason": "provider_or_response_failed"},
+            )
+            await db.commit()
             logger.warning(f"AI edit refactor fallback notice: {e_ai}")
     else:
         logger.info("Manual edit direct save: use_ai=False - applied Step 1 fast direct replacements without invoking AI LLM.")
@@ -4805,13 +4858,8 @@ Here are the codebase files:
     try:
         import json
         raw_code = await ai_service._generate_content(ai_prompt, response_mime_type="application/json", feature_name="code_assistant")
-        await ent_svc.deduct_ai_credits(
-            user=current_user,
-            operation="conversational_edit",
-            provider="gemini",
-            model_name="gemini-1.5-flash",
-            metadata={"prompt": request.prompt[:100]},
-        )
+        # check_and_deduct_tokens above already charged this edit once and wrote
+        # its usage ledger entry. Do not charge the same action a second time.
         chunks = json.loads(clean_code_response(raw_code, "json"))
         if not isinstance(chunks, list):
             if isinstance(chunks, dict):
@@ -4975,40 +5023,100 @@ class DemoSessionStartRequest(BaseModel):
     template_id: str
 
 
+_demo_expiry_tasks: dict[str, asyncio.Task] = {}
+_demo_session_expirations: dict[str, int] = {}
+
+
+async def _stop_demo_after_expiry(session_token: str, delay_seconds: int) -> None:
+    try:
+        await asyncio.sleep(max(0, delay_seconds))
+    except asyncio.CancelledError:
+        raise
+    finally:
+        _demo_expiry_tasks.pop(session_token, None)
+        _demo_session_expirations.pop(session_token, None)
+
+
+def _keep_demo_expiry_task(session_token: str, task: asyncio.Task) -> None:
+    _demo_expiry_tasks[session_token] = task
+
+
 @router.post("/demo/session/start")
 async def start_demo_session(
     payload: DemoSessionStartRequest,
+    request: Request,
     current_user: Optional[User] = Depends(get_current_user_optional),
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
 ):
+    """Create a five-minute live preview session for a published template."""
+    from app.core.security import make_preview_token
+
+    template = await TemplateRepository(db).get_by_id_or_slug(payload.template_id)
+    if not template:
+        raise HTTPException(status_code=404, detail="Template not found")
+
+    if template.status != TemplateStatus.PUBLISHED:
+        raise HTTPException(status_code=404, detail="This template is not available for public demos")
+
+    duration_seconds = 300
     session_token = uuid.uuid4().hex
+    expires_at = int((datetime.now(timezone.utc) + timedelta(seconds=duration_seconds)).timestamp())
+    preview_capability = make_preview_token(str(template.id), clean=False, ttl=duration_seconds)
+    remaining_seconds = max(0, expires_at - int(datetime.now(timezone.utc).timestamp()))
+    _demo_session_expirations[session_token] = expires_at
+    _keep_demo_expiry_task(session_token, asyncio.create_task(_stop_demo_after_expiry(session_token, remaining_seconds)))
+    preview_base = (getattr(settings, "PREVIEW_BASE_URL", "") or "").rstrip("/")
+    if not preview_base:
+        preview_base = (getattr(settings, "BACKEND_URL", "") or "").rstrip("/")
+    if not preview_base and request is not None:
+        scheme = request.headers.get("x-forwarded-proto") or request.url.scheme
+        host = request.headers.get("x-forwarded-host") or request.url.netloc
+        preview_base = f"{scheme}://{host}".rstrip("/")
+
     return {
         "status": "success",
         "session_token": session_token,
-        "remaining_seconds": 300,
-        "template_id": payload.template_id
+        "remaining_seconds": remaining_seconds,
+        "template_id": str(template.id),
+        "preview_url": f"{preview_base}/api/v1/preview/live/{template.id}~{preview_capability}/",
     }
 
 
 @router.get("/demo/session/status")
 async def get_demo_session_status(
     session_token: str,
-    db: AsyncSession = Depends(get_db)
 ):
+    expires_at = _demo_session_expirations.get(session_token)
+    if expires_at is None:
+        raise HTTPException(status_code=404, detail="Demo session not found")
+    now = int(datetime.now(timezone.utc).timestamp())
+    remaining_seconds = max(0, expires_at - now)
     return {
         "status": "success",
-        "expired": False,
-        "remaining_seconds": 300
+        "expired": remaining_seconds <= 0,
+        "remaining_seconds": remaining_seconds,
     }
 
 
 @router.api_route("/demo/session/end", methods=["GET", "POST"])
 async def end_demo_session(
-    session_token: Optional[str] = None,
-    template_id: Optional[str] = None,
-    reason: Optional[str] = "manual"
+    request: Request,
+    session_token: Optional[str] = Query(default=None),
 ):
-    return {"status": "success", "message": "Demo session ended"}
+    token = session_token
+    if request.method == "POST" and not token:
+        try:
+            payload = await request.json()
+            token = payload.get("session_token") if isinstance(payload, dict) else None
+        except Exception:
+            token = None
+    if not token:
+        raise HTTPException(status_code=422, detail="A demo session token is required.")
+    task = _demo_expiry_tasks.pop(token, None)
+    if task:
+        task.cancel()
+    was_active = _demo_session_expirations.pop(token, None) is not None
+    return {"status": "success", "message": "Demo session stopped" if was_active else "Demo session already ended"}
 
 
 @router.post("/live/{template_id}/access")
@@ -5017,23 +5125,23 @@ async def get_preview_access(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Mint capability token for private/custom preview access."""
+    """Mint a short-lived preview capability so an account JWT never enters an iframe URL."""
     from app.services.template_rights import source_rights
     from app.core.security import make_preview_token
-    from app.models.user import UserRole
     from app.repositories.template_repo import TemplateRepository
     raw_id, _, _ = template_id.partition("~")
     template = await TemplateRepository(db).get_by_id_or_slug(raw_id)
     if not template:
         raise HTTPException(status_code=404, detail="Template not found")
     
-    is_owner = template.seller_id == current_user.id
-    is_admin = current_user.role == UserRole.ADMIN
-    if not (is_owner or is_admin):
-        raise HTTPException(status_code=404, detail="Template not found")
-        
     has_rights, _, _ = await source_rights(db, current_user, template)
-    clean = bool(template.is_free) or has_rights
+    tier = str(getattr(current_user, "subscription_tier", "") or "").lower()
+    has_clean_preview = bool(
+        has_rights
+        or getattr(current_user, "is_pro_subscriber", False)
+        or tier in ("extreme", "agency", "enterprise", "pro", "creator_pro")
+    )
+    clean = bool(template.is_free or has_clean_preview)
     token = make_preview_token(str(template.id), clean)
     preview_base = getattr(settings, "PREVIEW_BASE_URL", "").rstrip("/")
     if not preview_base:
@@ -5223,10 +5331,11 @@ async def serve_live_preview(
     cap_clean = check_preview_token(str(template.id), cap) if cap else None
 
     # Determine user authorization status
-    is_admin = bool(current_user and getattr(current_user, "role", None) in ("admin", "super_admin"))
+    current_role = getattr(current_user, "role", None) if current_user else None
+    current_role_value = getattr(current_role, "value", current_role)
+    is_admin = str(current_role_value or "").lower() in ("admin", "super_admin")
     is_owner = bool(current_user and template.seller_id and str(current_user.id) == str(template.seller_id))
-    user_tier = str(getattr(current_user, "subscription_tier", "") or "").lower()
-    is_extreme = bool(current_user and (getattr(current_user, "is_pro_subscriber", False) or user_tier in ("extreme", "agency", "enterprise", "pro", "creator_pro")))
+    has_active_pro_entitlement = bool(current_user and getattr(current_user, "is_pro_subscriber", False))
 
     has_purchased = False
     if current_user and template:
@@ -5245,8 +5354,20 @@ async def serve_live_preview(
         )
         has_purchased = po_res.scalar_one_or_none() is not None
 
-    # Live demo is viewable by all users (with watermark applied when not clean/purchased)
-    is_authorized = True
+    # Published demos are public. Unpublished work requires a scoped capability,
+    # the creator/admin, or a completed purchase; a subscription alone must not
+    # expose another creator's private draft.
+    template_status = getattr(template.status, "value", str(template.status)).lower()
+    is_published = template_status == TemplateStatus.PUBLISHED.value
+    has_preview_capability = cap_clean is not None
+    is_authorized = bool(
+        is_published or has_preview_capability or is_owner or is_admin or has_purchased
+    )
+    if not is_authorized:
+        raise HTTPException(
+            status_code=403,
+            detail="A valid preview capability is required for unpublished templates.",
+        )
 
     # Redirect to URL with trailing slash to ensure relative assets load correctly in browser
     if not filepath and not request.url.path.endswith("/"):
@@ -5285,7 +5406,7 @@ async def serve_live_preview(
     target_slug = template.slug if (template and template.slug) else str(template_id)
     purchase_url = f"{settings.FRONTEND_URL}/marketplace/{target_slug}?buy=1"
 
-    is_clean = bool(template.is_free) or (cap_clean is True) or is_owner or is_admin or is_extreme or has_purchased
+    is_clean = bool(template.is_free) or (cap_clean is True) or is_owner or is_admin or has_active_pro_entitlement or has_purchased
     if is_clean:
         watermark_payload = ""
     else:
@@ -8963,7 +9084,7 @@ async def serve_live_preview(
     """.replace("__PURCHASE_URL__", purchase_url)
 
                 # Inject watermark overlay on all template previews unless explicitly marked clean via root purchase or free template
-                is_clean = bool(template.is_free) or (cap_clean is True) or is_owner or is_admin or is_extreme or has_purchased
+                is_clean = bool(template.is_free) or (cap_clean is True) or is_owner or is_admin or has_active_pro_entitlement or has_purchased
 
                 if not is_clean:
                     if "</body>" in html_content:

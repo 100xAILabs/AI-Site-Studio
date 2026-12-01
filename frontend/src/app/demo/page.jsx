@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect } from "react";
 import { useParams, useSearchParams, useNavigate } from "react-router-dom";
 import Link from "@/components/Link";
 import {
@@ -8,13 +8,24 @@ import {
   ExternalLink, Zap, Clock, ShoppingCart, Lock, Sparkles
 } from "lucide-react";
 import { useTemplate } from "@/hooks/useTemplates";
-import { API_URL } from "@/lib/api";
+import { api } from "@/lib/api";
 import { cn, formatPrice } from "@/lib/utils";
 import { useCartStore } from "@/store";
 import "./Page.css";
 
 // Demo duration: 5 minutes = 300 seconds
 const DEMO_DURATION_SECONDS = 300;
+const API_BASE = (import.meta.env.VITE_API_URL ?? "http://localhost:8000/api/v1").replace(/\/$/, "");
+
+function stopDemoSession(sessionToken) {
+  if (!sessionToken || typeof window === "undefined") return;
+  const url = `${API_BASE}/preview/demo/session/end`;
+  const body = JSON.stringify({ session_token: sessionToken });
+  try {
+    if (navigator.sendBeacon?.(url, new Blob([body], { type: "text/plain" }))) return;
+    fetch(url, { method: "POST", headers: { "Content-Type": "text/plain" }, body, keepalive: true }).catch(() => {});
+  } catch {}
+}
 
 function formatTime(totalSec) {
   const m = Math.floor(Math.max(0, totalSec) / 60);
@@ -47,64 +58,89 @@ export default function LiveDemoPage() {
   const [device, setDevice] = useState("desktop");
   const [iframeKey, setIframeKey] = useState(0);
   const [isIframeLoading, setIsIframeLoading] = useState(true);
+  const [previewUrl, setPreviewUrl] = useState("");
+  const [previewError, setPreviewError] = useState("");
+  const [sessionAttempt, setSessionAttempt] = useState(0);
+  const [sessionToken, setSessionToken] = useState("");
 
-  // ── 5-Minute Demo Timer ──────────────────────────────────────────────────
-  const storageKey = `demo_started_${targetIdentifier}`;
-  const getElapsed = () => {
-    try {
-      const startedAt = parseInt(sessionStorage.getItem(storageKey) || "0", 10);
-      if (!startedAt) return 0;
-      return Math.floor((Date.now() - startedAt) / 1000);
-    } catch {
-      return 0;
-    }
-  };
-
-  const initRemaining = () => {
-    const elapsed = getElapsed();
-    return elapsed > 0 ? Math.max(0, DEMO_DURATION_SECONDS - elapsed) : DEMO_DURATION_SECONDS;
-  };
-
-  const [remaining, setRemaining] = useState(initRemaining);
-  const [isDemoExpired, setIsDemoExpired] = useState(() => getElapsed() >= DEMO_DURATION_SECONDS);
-  const timerRef = useRef(null);
-
-  useEffect(() => {
-    if (!targetIdentifier) return;
-    // Stamp start time on first visit
-    try {
-      if (!sessionStorage.getItem(storageKey)) {
-        sessionStorage.setItem(storageKey, String(Date.now()));
-      }
-    } catch {}
-
-    if (isDemoExpired) return;
-
-    timerRef.current = setInterval(() => {
-      const elapsed = getElapsed();
-      const rem = Math.max(0, DEMO_DURATION_SECONDS - elapsed);
-      setRemaining(rem);
-      if (rem <= 0) {
-        clearInterval(timerRef.current);
-        setIsDemoExpired(true);
-      }
-    }, 1000);
-
-    return () => clearInterval(timerRef.current);
-  }, [targetIdentifier]);
+  // A fresh countdown belongs to this visit only; it starts once the backend
+  // confirms a new isolated runtime and is never persisted in browser storage.
+  const [remaining, setRemaining] = useState(DEMO_DURATION_SECONDS);
+  const [isDemoExpired, setIsDemoExpired] = useState(false);
 
   // ── Cart & Buy ───────────────────────────────────────────────────────────
   const items = useCartStore((s) => s.items) || [];
   const addItem = useCartStore((s) => s.addItem);
   const templateId = template?.id || targetIdentifier;
 
-  const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
-  const previewUrl = targetIdentifier
-    ? `${API_URL}/preview/live/${encodeURIComponent(template?.slug || targetIdentifier)}/${token ? `?token=${encodeURIComponent(token)}` : ""}`
-    : "";
+  const token = typeof window !== "undefined"
+    ? localStorage.getItem("aisitestudio_token") || sessionStorage.getItem("aisitestudio_token")
+    : null;
+  const previewTargetId = template?.id || template?.slug || targetIdentifier;
+  useEffect(() => {
+    let active = true;
+    setPreviewUrl("");
+    setPreviewError("");
+    setIsIframeLoading(true);
+    if (!previewTargetId || isDemoExpired) return () => { active = false; };
+
+    api.post("/preview/demo/session/start", { template_id: previewTargetId }, token || undefined)
+      .then((result) => {
+        if (active && result?.preview_url) {
+          setPreviewUrl(result.preview_url);
+          setSessionToken(result.session_token || "");
+          setRemaining(result.remaining_seconds || DEMO_DURATION_SECONDS);
+        } else if (!active && result?.session_token) {
+          stopDemoSession(result.session_token);
+        } else if (active) {
+          if (result?.session_token) stopDemoSession(result.session_token);
+          setPreviewError("The demo service did not return a preview URL.");
+        } else if (result?.session_token) {
+          stopDemoSession(result.session_token);
+        }
+      })
+      .catch((error) => {
+        if (active) {
+          setPreviewError(error?.message || "Could not start this live demo. Please try again.");
+          setIsIframeLoading(false);
+        }
+      });
+    return () => { active = false; };
+  }, [previewTargetId, token, sessionAttempt, isDemoExpired]);
+
+  useEffect(() => {
+    if (!sessionToken || isDemoExpired) return undefined;
+    const timer = setInterval(() => {
+      setRemaining((seconds) => {
+        if (seconds <= 1) {
+          clearInterval(timer);
+          setIsDemoExpired(true);
+          return 0;
+        }
+        return seconds - 1;
+      });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [sessionToken, isDemoExpired]);
+
+  useEffect(() => {
+    if (!sessionToken) return undefined;
+    return () => {
+      stopDemoSession(sessionToken);
+    };
+  }, [sessionToken]);
+
+  useEffect(() => {
+    if (!sessionToken || !isDemoExpired) return;
+    stopDemoSession(sessionToken);
+  }, [sessionToken, isDemoExpired]);
 
   const handleRefresh = () => {
     if (isDemoExpired) return;
+    if (!previewUrl || previewError) {
+      setSessionAttempt((attempt) => attempt + 1);
+      return;
+    }
     setIsIframeLoading(true);
     setIframeKey((prev) => prev + 1);
   };
@@ -263,9 +299,15 @@ export default function LiveDemoPage() {
         </div>
       </header>
 
+      {sessionToken && remaining > 0 && remaining <= 60 && !isDemoExpired && (
+        <div className="demo-runtime-warning" role="status" aria-live="polite">
+          This demo ends in {formatTime(remaining)}. Leaving this page or reaching zero closes the preview session and clears its temporary browser state.
+        </div>
+      )}
+
       {/* ── Main Canvas Viewport ─────────────────────────────────────────── */}
       <main className="demo-viewport-area">
-        {isIframeLoading && !isDemoExpired && (
+        {isIframeLoading && previewUrl && !isDemoExpired && (
           <div className="demo-loading-overlay">
             <div className="demo-loading-card">
               <RefreshCw className="w-6 h-6 animate-spin text-primary" />
@@ -284,6 +326,19 @@ export default function LiveDemoPage() {
               sandbox="allow-scripts allow-forms allow-popups allow-modals allow-same-origin"
               onLoad={() => setIsIframeLoading(false)}
             />
+          ) : previewError ? (
+            <div className="demo-error-notice" role="alert">
+              <h3>Demo could not be started</h3>
+              <p>{previewError}</p>
+              <button type="button" className="demo-back-btn mt-4" onClick={handleRefresh}>
+                Try again
+              </button>
+            </div>
+          ) : targetIdentifier ? (
+            <div className="demo-error-notice" aria-live="polite">
+              <RefreshCw className="w-6 h-6 animate-spin mx-auto mb-3" />
+              <p>Starting the live website demo…</p>
+            </div>
           ) : (
             <div className="demo-error-notice">
               <h3>No template selected</h3>

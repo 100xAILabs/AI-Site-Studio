@@ -5,6 +5,8 @@ Security utilities: JWT creation/verification and Clerk token validation.
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 import hashlib
+import json
+import uuid
 
 from jose import JWTError, jwt
 from passlib.context import CryptContext
@@ -48,6 +50,22 @@ def create_refresh_token(subject: str | Any, tv: int = 0) -> str:
         "exp": expire,
         "iat": datetime.now(timezone.utc),
         "type": "refresh",
+        "tv": tv,
+        "jti": uuid.uuid4().hex,
+    }
+    return jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
+
+
+def create_order_checkout_token(subject: str | Any, order_id: str | Any, tv: int = 0) -> str:
+    """Create a short-lived capability limited to one guest checkout order."""
+    now = datetime.now(timezone.utc)
+    payload = {
+        "sub": str(subject),
+        "exp": now + timedelta(minutes=min(settings.ACCESS_TOKEN_EXPIRE_MINUTES, 60)),
+        "iat": now,
+        "type": "order_checkout",
+        "scope": "order_checkout",
+        "order_id": str(order_id),
         "tv": tv,
     }
     return jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
@@ -135,6 +153,7 @@ def decrypt_oauth_token(encrypted_token: str) -> str:
 
 
 from sqlalchemy.types import TypeDecorator, Text
+from sqlalchemy import JSON
 
 class EncryptedText(TypeDecorator):
     """Transparently encrypts sensitive database text fields with Fernet (v1: prefix)."""
@@ -157,6 +176,27 @@ class EncryptedText(TypeDecorator):
             return decrypt_oauth_token(str(value))
         except Exception:
             return value
+
+
+class EncryptedJSON(TypeDecorator):
+    """Encrypt JSON values before writing them to an existing JSON column."""
+    impl = JSON
+    cache_ok = True
+
+    def process_bind_param(self, value, dialect):
+        if value is None:
+            return None
+        if isinstance(value, str) and value.startswith("v1:"):
+            return value
+        serialized = json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+        return encrypt_oauth_token(serialized)
+
+    def process_result_value(self, value, dialect):
+        if value is None:
+            return None
+        if isinstance(value, str) and value.startswith("v1:"):
+            return json.loads(decrypt_oauth_token(value))
+        return value
 
 
 async def authenticate_token(db, token: str, expected_type: str = "access"):
@@ -212,7 +252,28 @@ async def authenticate_token(db, token: str, expected_type: str = "access"):
             detail="Session revoked",
             headers={"WWW-Authenticate": "Bearer"},
         )
+
+    if expected_type == "access" and not getattr(user, "is_email_verified", False):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Verify your email address before using an account session.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
         
+    return user
+
+
+async def authenticate_order_checkout_token(db, token: str, order_id: str | Any):
+    """Validate a guest capability and ensure it is scoped to exactly one order."""
+    user = await authenticate_token(db, token, expected_type="order_checkout")
+    payload = decode_token(token)
+    if payload.get("scope") != "order_checkout" or str(payload.get("order_id")) != str(order_id):
+        from fastapi import HTTPException, status
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="This checkout session is not valid for the requested order.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
     return user
 
 
@@ -240,8 +301,7 @@ def verify_file_signature(file_id: str, expires: int, signature: str, edition: O
     # Check with edition if provided
     if edition:
         expected_with_edition = generate_file_signature(file_id, expires, edition)
-        if hmac.compare_digest(expected_with_edition, signature):
-            return True
+        return hmac.compare_digest(expected_with_edition, signature)
     
     expected = generate_file_signature(file_id, expires)
     return hmac.compare_digest(expected, signature)
@@ -269,6 +329,54 @@ def check_preview_token(template_id: str, token: str) -> Optional[bool]:
         if not hmac.compare_digest(expected, sig):
             return None
         return bool(int(clean_s))
+    except Exception:
+        return None
+
+
+def make_download_token(template_id: str, user_id: str, license_type: str, ttl: int = 300) -> str:
+    """Create a short-lived capability scoped to one user's template download."""
+    import base64
+    import json
+
+    payload = {
+        "template_id": str(template_id),
+        "user_id": str(user_id),
+        "license": str(license_type or "regular").lower(),
+        "exp": int(datetime.now(timezone.utc).timestamp()) + ttl,
+    }
+    encoded = base64.urlsafe_b64encode(
+        json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    ).decode("ascii").rstrip("=")
+    signature = hmac.new(
+        settings.SECRET_KEY.encode("utf-8"),
+        f"download:{encoded}".encode("ascii"),
+        hashlib.sha256,
+    ).hexdigest()
+    return f"{encoded}.{signature}"
+
+
+def check_download_token(token: str, template_id: str, license_type: str) -> Optional[str]:
+    """Validate a download capability and return its bound user ID."""
+    import base64
+    import json
+
+    try:
+        encoded, signature = token.split(".", 1)
+        expected = hmac.new(
+            settings.SECRET_KEY.encode("utf-8"),
+            f"download:{encoded}".encode("ascii"),
+            hashlib.sha256,
+        ).hexdigest()
+        if not hmac.compare_digest(expected, signature):
+            return None
+        payload = json.loads(base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)))
+        if int(payload.get("exp", 0)) < int(datetime.now(timezone.utc).timestamp()):
+            return None
+        if str(payload.get("template_id")) != str(template_id):
+            return None
+        if str(payload.get("license", "regular")).lower() != str(license_type or "regular").lower():
+            return None
+        return str(payload.get("user_id") or "") or None
     except Exception:
         return None
 

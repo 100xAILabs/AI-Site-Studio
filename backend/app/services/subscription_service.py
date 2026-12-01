@@ -9,6 +9,7 @@ from datetime import datetime, timezone, timedelta
 from decimal import Decimal
 from typing import Optional, Dict, Any, Tuple
 
+from fastapi import HTTPException
 from sqlalchemy import select, and_
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -48,6 +49,7 @@ class SubscriptionService:
             sub.is_trial = True
             user.subscription_tier = "free"
             user.subscription_status = "active"
+            user.ai_credits = max(0, user.purchased_ai_credits or 0)
             await self.db.commit()
             return {
                 "status": "completed",
@@ -200,10 +202,22 @@ class SubscriptionService:
                         },
                     })
                     rz_sub_id = order_res["id"]
-                except Exception:
-                    rz_sub_id = f"rzp_mock_sub_{uuid.uuid4().hex[:12]}"
+                except Exception as exc_order:
+                    if settings.APP_ENV == "development" and settings.DEBUG:
+                        rz_sub_id = f"rzp_mock_sub_{uuid.uuid4().hex[:12]}"
+                    else:
+                        raise HTTPException(
+                            status_code=503,
+                            detail="Razorpay subscription checkout is currently unavailable. Please try again later.",
+                        ) from exc_order
         else:
-            rz_sub_id = f"rzp_mock_sub_{uuid.uuid4().hex[:12]}"
+            if settings.APP_ENV == "development" and settings.DEBUG:
+                rz_sub_id = f"rzp_mock_sub_{uuid.uuid4().hex[:12]}"
+            else:
+                raise HTTPException(
+                    status_code=503,
+                    detail="Razorpay is not configured on this server.",
+                )
 
         # Record intent in user subscription
         sub = await self.entitlement_service.get_or_create_user_subscription(user)
@@ -294,7 +308,8 @@ class SubscriptionService:
 
         # Grant monthly credits: USER RULE: "use only upgraded token not a previous one ok"
         credits_to_grant = plan_cfg["included_ai_credits"]
-        user.ai_credits = credits_to_grant  # Fresh allocation, do NOT carry over previous unused tokens
+        # Replace expiring plan credits while carrying the unspent paid top-up bucket.
+        user.ai_credits = credits_to_grant + max(0, user.purchased_ai_credits or 0)
 
         # Update primary UserSubscription
         user_sub = await self.entitlement_service.get_or_create_user_subscription(user)

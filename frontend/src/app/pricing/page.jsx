@@ -62,7 +62,7 @@ export default function PricingPage() {
               transition={{ duration: 0.4 }}
               className="pricing-pill-badge"
             >
-              <Sparkles className="w-4 h-4 text-[#dfb180]" />
+              <Sparkles className="w-4 h-4 text-[#f94406]" />
               <span>Clear, flexible pricing</span>
             </motion.div>
 
@@ -193,7 +193,7 @@ export default function PricingPage() {
           <div className="pricing-tokens-section">
             <div className="pricing-tokens-header">
               <div className="pricing-pill-badge">
-                <Coins className="w-4 h-4 text-[#dfb180]" />
+                <Coins className="w-4 h-4 text-[#f94406]" />
                 <span>Pay-As-You-Go · No Subscription</span>
               </div>
               <h2 className="faq-title">Buy Standalone Studio Tokens</h2>
@@ -283,7 +283,7 @@ export default function PricingPage() {
                     >
                       <span>{faq.q}</span>
                       <ChevronDown
-                        className="w-4 h-4 text-[#dfb180] transition-transform duration-200"
+                        className="w-4 h-4 text-[#f94406] transition-transform duration-200"
                         style={{ transform: isOpen ? "rotate(180deg)" : "rotate(0deg)" }}
                       />
                     </button>

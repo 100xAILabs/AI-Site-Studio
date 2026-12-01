@@ -16,14 +16,14 @@
 }
 
 :root:not(.dark) .pricing-page-container {
-  background: radial-gradient(circle at 50% -10%, rgba(200, 150, 102, 0.08) 0%, transparent 60%),
-              radial-gradient(circle at 90% 40%, rgba(200, 150, 102, 0.04) 0%, transparent 50%),
+  background: radial-gradient(circle at 50% -10%, rgba(249, 68, 6, 0.06) 0%, transparent 60%),
+              radial-gradient(circle at 90% 40%, rgba(255, 107, 43, 0.04) 0%, transparent 50%),
               hsl(var(--background)) !important;
 }
 
 .dark .pricing-page-container {
-  background: radial-gradient(circle at 50% -10%, rgba(212, 163, 115, 0.12) 0%, transparent 60%),
-              radial-gradient(circle at 90% 40%, rgba(200, 150, 102, 0.05) 0%, transparent 50%),
+  background: radial-gradient(circle at 50% -10%, rgba(249, 68, 6, 0.08) 0%, transparent 60%),
+              radial-gradient(circle at 90% 40%, rgba(255, 107, 43, 0.04) 0%, transparent 50%),
               hsl(var(--background)) !important;
 }
 
@@ -56,16 +56,18 @@
 }
 
 .pricing-hero-title {
-  font-size: clamp(2.25rem, 4.5vw, 3.5rem);
-  font-weight: 850;
-  line-height: 1.15;
-  letter-spacing: -0.03em;
+  font-family: var(--fonts--secondary-family);
+  font-size: clamp(2.5rem, 5vw, 3.85rem);
+  font-weight: 400;
+  line-height: 1.1;
+  letter-spacing: -0.01em;
+  word-spacing: 0.05em;
   margin-bottom: 1.15rem;
-  color: hsl(var(--foreground));
+  color: #111111;
 }
 
 .pricing-hero-title .gradient-text {
-  background: linear-gradient(135deg, hsl(var(--foreground)) 0%, #dfb180 50%, #c89666 100%);
+  background: linear-gradient(135deg, #f94406 0%, #ff6b2b 100%);
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
 }
@@ -200,7 +202,7 @@
   top: -0.85rem;
   left: 50%;
   transform: translateX(-50%);
-  background: linear-gradient(90deg, #9333ea, #c89666);
+  background: linear-gradient(135deg, #f94406 0%, #ff6b2b 100%);
   color: #ffffff;
   font-size: 0.75rem;
   font-weight: 800;
@@ -208,7 +210,7 @@
   letter-spacing: 0.06em;
   padding: 0.3rem 1.15rem;
   border-radius: 9999px;
-  box-shadow: 0 4px 15px rgba(147, 51, 234, 0.4);
+  box-shadow: 0 4px 15px rgba(249, 68, 6, 0.35);
   white-space: nowrap;
 }
 
@@ -289,7 +291,7 @@
 }
 
 .tier-amount.highlight {
-  background: linear-gradient(135deg, hsl(var(--foreground)) 0%, #c89666 100%);
+  background: linear-gradient(135deg, #111111 0%, #f94406 100%);
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
 }
@@ -376,9 +378,9 @@
 }
 
 .tier-cta-btn.primary {
-  background: linear-gradient(135deg, hsl(var(--primary)) 0%, #b5804f 100%);
-  color: hsl(var(--primary-foreground));
-  box-shadow: 0 4px 20px hsla(var(--primary) / 0.35);
+  background: linear-gradient(135deg, #f94406 0%, #ff6b2b 100%);
+  color: #ffffff;
+  box-shadow: 0 4px 20px rgba(249, 68, 6, 0.3);
 }
 
 .tier-cta-btn.primary:hover {
@@ -421,7 +423,7 @@
   left: 0;
   right: 0;
   height: 3px;
-  background: linear-gradient(90deg, #dfb180, #c89666, #b5804f, #10b981);
+  background: linear-gradient(90deg, #f94406, #ff6b2b, #fb923c, #10b981);
 }
 
 .estimator-header {
@@ -710,8 +712,8 @@
 }
 
 .token-pack-card.popular .token-buy-btn {
-  background: linear-gradient(135deg, #b5804f 0%, hsl(var(--primary)) 100%);
-  color: hsl(var(--primary-foreground));
+  background: linear-gradient(135deg, #f94406 0%, #ff6b2b 100%);
+  color: #ffffff;
   border: none;
 }
 

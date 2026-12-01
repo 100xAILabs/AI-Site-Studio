@@ -17,11 +17,11 @@ export function useTheme() {
   }, []);
 
   return {
-    theme: mounted ? (theme || "system") : "dark",
+    theme: "light",
     setTheme,
-    resolvedTheme: mounted ? (resolvedTheme || "dark") : "dark",
+    resolvedTheme: "light",
     systemTheme,
-    isDark: mounted ? resolvedTheme === "dark" : true,
+    isDark: false,
     isMounted: mounted,
   };
 }

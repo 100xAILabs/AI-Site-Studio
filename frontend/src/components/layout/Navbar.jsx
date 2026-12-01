@@ -1,51 +1,38 @@
 "use client";
 
 /**
- * Navbar — modern sleek studio header with search, dropdowns, theme toggle, and auth.
+ * Navbar — Unified segmented editorial navbar used across all AI Site Studio pages,
+ * matching the landing page card-pill design.
  */
 
-import { useState, useEffect, useRef } from "react";
-import { useNavigate, useLocation } from "react-router-dom";
-import Link from "@/components/Link";
-import { useTheme } from "@/hooks/useTheme";
+import { useEffect, useState } from "react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+import { Crown, LogOut, ShoppingBag, ShoppingCart, Sparkles } from "lucide-react";
 import { useAppUser, useSignOut } from "@/lib/auth";
-import { motion, AnimatePresence } from "framer-motion";
-import {
-  Search,
-  Sun,
-  Moon,
-  ShoppingCart,
-  Menu,
-  X,
-  ChevronDown,
-  ArrowRight,
-  Sparkles,
-  Zap,
-  Globe,
-  Layers,
-  ShoppingBag,
-  Briefcase,
-  FileText,
-  HelpCircle,
-  Crown,
-} from "lucide-react";
-import { cn } from "@/lib/utils";
 import { useCartStore } from "@/store";
-import { useCurrencyStore } from "@/store/currencyStore";
 import { SiteStudioLogoIcon } from "./SiteStudioLogo";
-import ThemeToggle from "./ThemeToggle";
 import "./Navbar.css";
 
-function NavbarComponent() {
-  const { theme, setTheme } = useTheme();
+const NAV_ITEMS = [
+  { label: "Marketplace", to: "/marketplace", match: (p) => p.startsWith("/marketplace") },
+  { label: "Features", hash: "#features", match: () => false },
+  { label: "Studio", to: "/studio", match: (p) => p.startsWith("/studio") },
+  { label: "Pricing", to: "/pricing", match: (p) => p === "/pricing" || p === "/subscribe" },
+  { label: "About", to: "/about", match: (p) => p === "/about" },
+];
+
+export default function Navbar({ onScrollTarget }) {
   const { isSignedIn, user } = useAppUser();
   const signOut = useSignOut();
   const location = useLocation();
-  const pathname = location.pathname;
   const navigate = useNavigate();
+  const pathname = location.pathname || "/";
   const cartItems = useCartStore((s) => s.items);
-  const { userCurrency, setUserCurrency, fetchRates } = useCurrencyStore();
-  const [scrolled, setScrolled] = useState(false);
+
+  const [blurred, setBlurred] = useState(false);
+  const [mobileOpen, setMobileOpen] = useState(false);
+
+  const isLandingPage = pathname === "/" || pathname === "/wild";
 
   const isExtreme =
     isSignedIn &&
@@ -55,503 +42,261 @@ function NavbarComponent() {
       user?.role === "admin" ||
       user?.role === "super_admin");
   const subTier = String(user?.subscription_tier || "free").toLowerCase();
-  const [mobileOpen, setMobileOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState("");
-  const [templatesDropdown, setTemplatesDropdown] = useState(false);
-  const [resourcesDropdown, setResourcesDropdown] = useState(false);
 
-  const templatesRef = useRef(null);
-  const resourcesRef = useRef(null);
+  const sellRoute =
+    isExtreme && user?.is_creator_onboarding_completed
+      ? "/dashboard?tab=creator-studio"
+      : "/creator/setup";
 
   useEffect(() => {
-    fetchRates();
-    const handleScroll = () => setScrolled(window.scrollY > 20);
-    window.addEventListener("scroll", handleScroll, { passive: true });
-    return () => window.removeEventListener("scroll", handleScroll);
-  }, [fetchRates]);
-
-  useEffect(() => {
-    if (user?.currency) {
-      setUserCurrency(user.currency);
-    }
-  }, [user?.currency, setUserCurrency]);
-
-  // Click outside to close dropdowns
-  useEffect(() => {
-    function handleClickOutside(e) {
-      if (templatesRef.current && !templatesRef.current.contains(e.target)) {
-        setTemplatesDropdown(false);
-      }
-      if (resourcesRef.current && !resourcesRef.current.contains(e.target)) {
-        setResourcesDropdown(false);
-      }
-    }
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
+    const onScroll = () => setBlurred(window.scrollY > 28);
+    window.addEventListener("scroll", onScroll, { passive: true });
+    onScroll();
+    return () => window.removeEventListener("scroll", onScroll);
   }, []);
 
-  const handleSearchSubmit = (e) => {
+  // Close mobile menu on route change
+  useEffect(() => {
+    setMobileOpen(false);
+  }, [pathname, location.hash]);
+
+  const handleHashClick = (e, hash) => {
     e.preventDefault();
-    if (searchQuery.trim()) {
-      navigate(`/marketplace?q=${encodeURIComponent(searchQuery.trim())}`);
-      setMobileOpen(false);
-    } else {
-      navigate(`/marketplace`);
+    setMobileOpen(false);
+    if (isLandingPage) {
+      if (onScrollTarget) {
+        onScrollTarget(e, hash);
+      } else {
+        document.querySelector(hash)?.scrollIntoView({ behavior: "smooth" });
+      }
+      return;
     }
+    navigate(`/${hash}`);
   };
 
-  const isSolidNavbar = scrolled || (pathname && pathname !== "/");
+  const displayName =
+    user?.name || user?.full_name || (user?.email ? user.email.split("@")[0] : "Creator");
 
   return (
-    <header
-      className={cn(
-        "navbar-header",
-        isSolidNavbar && "scrolled",
-        pathname === "/" && "navbar-home"
-      )}
-    >
-      <div className="container-xl navbar-inner">
-        {/* Left: Brand Logo */}
-        <Link href="/" className="logo-container">
-          <SiteStudioLogoIcon className="navbar-logo-icon" />
-          <span className="logo-text">
-            Site Studio
-          </span>
-        </Link>
+    <header className="studio-nav-fixed" role="banner">
+      <div className={`studio-nav-bg${blurred || !isLandingPage ? " is-visible" : ""}`} aria-hidden="true" />
+      <div
+        className={`studio-nav-overlay${mobileOpen ? " is-open" : ""}`}
+        onClick={() => setMobileOpen(false)}
+        aria-hidden="true"
+      />
 
-        {/* Center: Navigation Links */}
-        <nav className="navbar-center-nav">
-          {/* Home Link with Active Indicator */}
-
-
-          {/* Templates Dropdown */}
-          <div
-            className="nav-dropdown-wrapper"
-            ref={templatesRef}
-            onMouseEnter={() => setTemplatesDropdown(true)}
-            onMouseLeave={() => setTemplatesDropdown(false)}
-          >
-            <button
-              type="button"
-              className={cn(
-                "nav-center-item nav-dropdown-btn",
-                pathname.startsWith("/marketplace") && "nav-item-active"
-              )}
-              onClick={() => setTemplatesDropdown((v) => !v)}
-            >
-              <span>Templates</span>
-              <ChevronDown className={cn("w-3.5 h-3.5 nav-chevron", templatesDropdown && "rotate-180")} />
-            </button>
-
-            <AnimatePresence>
-              {templatesDropdown && (
-                <motion.div
-                  initial={{ opacity: 0, y: 8, scale: 0.96 }}
-                  animate={{ opacity: 1, y: 0, scale: 1 }}
-                  exit={{ opacity: 0, y: 6, scale: 0.96 }}
-                  transition={{ duration: 0.15 }}
-                  className="nav-dropdown-menu"
-                >
-                  <Link
-                    href="/marketplace"
-                    className="dropdown-menu-item"
-                    onClick={() => setTemplatesDropdown(false)}
-                  >
-                    <Layers className="dropdown-item-icon" />
-                    <div>
-                      <div className="dropdown-item-title">All Templates</div>
-                      <div className="dropdown-item-desc">Browse entire collection</div>
-                    </div>
-                  </Link>
-                  <Link
-                    href="/marketplace?category=saas-technology"
-                    className="dropdown-menu-item"
-                    onClick={() => setTemplatesDropdown(false)}
-                  >
-                    <Zap className="dropdown-item-icon text-[#dfb180]" />
-                    <div>
-                      <div className="dropdown-item-title">AI & SaaS</div>
-                      <div className="dropdown-item-desc">Modern tech & software designs</div>
-                    </div>
-                  </Link>
-                  <Link
-                    href="/marketplace?category=ecommerce"
-                    className="dropdown-menu-item"
-                    onClick={() => setTemplatesDropdown(false)}
-                  >
-                    <ShoppingBag className="dropdown-item-icon text-pink-400" />
-                    <div>
-                      <div className="dropdown-item-title">E-Commerce & Retail</div>
-                      <div className="dropdown-item-desc">Online shops & storefronts</div>
-                    </div>
-                  </Link>
-                  <Link
-                    href="/marketplace?category=business"
-                    className="dropdown-menu-item"
-                    onClick={() => setTemplatesDropdown(false)}
-                  >
-                    <Briefcase className="dropdown-item-icon text-[#c89666]" />
-                    <div>
-                      <div className="dropdown-item-title">Business & Agency</div>
-                      <div className="dropdown-item-desc">Hotels, agencies & corporate</div>
-                    </div>
-                  </Link>
-                </motion.div>
-              )}
-            </AnimatePresence>
-          </div>
-
-          {/* Marketplace Link */}
-          <Link
-            href="/marketplace"
-            className={cn("nav-center-item", pathname === "/marketplace" && "nav-item-active")}
-          >
-            <span>Marketplace</span>
+      <div className="studio-nav-container">
+        {/* Desktop Segmented Editorial Bar */}
+        <nav className="studio-nav-grid" aria-label="Primary navigation">
+          <Link to="/" className="studio-nav-brand">
+            <SiteStudioLogoIcon className="studio-nav-logo" />
+            <span className="studio-nav-brand-text">Site Studio</span>
           </Link>
 
-          {/* Resources Dropdown */}
-          <div
-            className="nav-dropdown-wrapper"
-            ref={resourcesRef}
-            onMouseEnter={() => setResourcesDropdown(true)}
-            onMouseLeave={() => setResourcesDropdown(false)}
-          >
-            <button
-              type="button"
-              className="nav-center-item nav-dropdown-btn"
-              onClick={() => setResourcesDropdown((v) => !v)}
-            >
-              <span>Resources</span>
-              <ChevronDown className={cn("w-3.5 h-3.5 nav-chevron", resourcesDropdown && "rotate-180")} />
-            </button>
-
-            <AnimatePresence>
-              {resourcesDropdown && (
-                <motion.div
-                  initial={{ opacity: 0, y: 8, scale: 0.96 }}
-                  animate={{ opacity: 1, y: 0, scale: 1 }}
-                  exit={{ opacity: 0, y: 6, scale: 0.96 }}
-                  transition={{ duration: 0.15 }}
-                  className="nav-dropdown-menu"
+          {NAV_ITEMS.map((item) => {
+            const isActive = item.match(pathname);
+            if (item.hash) {
+              return (
+                <a
+                  key={item.label}
+                  href={`/${item.hash}`}
+                  onClick={(e) => handleHashClick(e, item.hash)}
+                  className="studio-nav-card"
                 >
-                  <Link
-                    href="/about"
-                    className="dropdown-menu-item"
-                    onClick={() => setResourcesDropdown(false)}
-                  >
-                    <FileText className="dropdown-item-icon" />
-                    <div>
-                      <div className="dropdown-item-title">Documentation & About</div>
-                      <div className="dropdown-item-desc">Learn how Site Studio operates</div>
-                    </div>
-                  </Link>
-                  <Link
-                    href="/#features"
-                    className="dropdown-menu-item"
-                    onClick={() => setResourcesDropdown(false)}
-                  >
-                    <Sparkles className="dropdown-item-icon text-amber-400" />
-                    <div>
-                      <div className="dropdown-item-title">Platform Features</div>
-                      <div className="dropdown-item-desc">Smart Fill, live canvas & export</div>
-                    </div>
-                  </Link>
-                  <Link
-                    href="/contact"
-                    className="dropdown-menu-item"
-                    onClick={() => setResourcesDropdown(false)}
-                  >
-                    <HelpCircle className="dropdown-item-icon text-cyan-400" />
-                    <div>
-                      <div className="dropdown-item-title">Help & Support</div>
-                      <div className="dropdown-item-desc">Contact our community team</div>
-                    </div>
-                  </Link>
-                </motion.div>
-              )}
-            </AnimatePresence>
-          </div>
+                  <span>{item.label}</span>
+                </a>
+              );
+            }
+            return (
+              <Link
+                key={item.label}
+                to={item.to}
+                className={`studio-nav-card${isActive ? " is-active" : ""}`}
+              >
+                <span>{item.label}</span>
+              </Link>
+            );
+          })}
 
-          {/* Pricing Link */}
-          <Link
-            href="/pricing"
-            className={cn("nav-center-item", pathname === "/pricing" && "nav-item-active")}
-          >
-            <span>Pricing</span>
-          </Link>
+          <div className="studio-nav-right">
+            {cartItems.length > 0 && (
+              <Link
+                to="/checkout"
+                className="studio-nav-icon-card"
+                aria-label={`Cart (${cartItems.length} items)`}
+                title="View Cart"
+              >
+                <ShoppingCart size={16} />
+                <span className="studio-nav-cart-badge">{cartItems.length}</span>
+              </Link>
+            )}
+
+            {isSignedIn ? (
+              <>
+                <Link
+                  to="/dashboard"
+                  className={`studio-nav-user-card${pathname.startsWith("/dashboard") ? " is-active" : ""}`}
+                  title="Open Dashboard"
+                >
+                  <span className="studio-nav-avatar">
+                    {user?.avatar_url || user?.picture ? (
+                      <img src={user.avatar_url || user.picture} alt="" />
+                    ) : (
+                      displayName[0].toUpperCase()
+                    )}
+                  </span>
+                  <span className="studio-nav-user-meta">
+                    <span className="studio-nav-user-name">{displayName}</span>
+                    <span
+                      className={`studio-nav-tier ${
+                        isExtreme ? "is-extreme" : subTier === "pro" ? "is-pro" : "is-free"
+                      }`}
+                    >
+                      {isExtreme ? (
+                        <>
+                          <Crown size={10} /> Extreme
+                        </>
+                      ) : subTier === "pro" ? (
+                        <>
+                          <Sparkles size={10} /> Pro
+                        </>
+                      ) : (
+                        "Free"
+                      )}
+                    </span>
+                  </span>
+                </Link>
+                <button
+                  type="button"
+                  onClick={() => signOut()}
+                  className="studio-nav-icon-card"
+                  title="Log Out"
+                  aria-label="Log Out"
+                >
+                  <LogOut size={15} />
+                </button>
+              </>
+            ) : (
+              <Link
+                to="/sign-in"
+                className={`studio-nav-auth-card${pathname === "/sign-in" ? " is-active" : ""}`}
+              >
+                <span>Sign In</span>
+              </Link>
+            )}
+
+            <Link to="/contact" className="studio-nav-cta">
+              <span className="studio-nav-cta-wrap">
+                <span className="studio-nav-cta-text">Contact Us</span>
+                <span aria-hidden="true" className="studio-nav-cta-text is-abs">
+                  Contact Us
+                </span>
+              </span>
+            </Link>
+          </div>
         </nav>
 
-        {/* Right Actions */}
-        <div className="navbar-actions">
-          {/* Search Pill Input */}
-          <form onSubmit={handleSearchSubmit} className="navbar-search-pill-form">
-            <Search className="navbar-search-icon" />
-            <input
-              type="text"
-              placeholder="Search templates..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="navbar-search-pill-input"
-            />
-          </form>
+        {/* Mobile Segmented Bar + Dropdown */}
+        <div className="studio-nav-mobile">
+          <div className="studio-nav-mobile-bar">
+            <Link to="/" className="studio-nav-mobile-brand">
+              <SiteStudioLogoIcon className="studio-nav-logo" />
+              <span className="studio-nav-brand-text">Site Studio</span>
+            </Link>
 
-          {/* Cart Icon */}
-          <Link
-            href="/checkout"
-            className="navbar-cart-btn"
-            aria-label={`Cart (${cartItems.length} items)`}
-          >
-            <ShoppingCart className="w-4 h-4 text-slate-300" />
-            {cartItems.length > 0 && (
-              <span className="cart-badge">
-                {cartItems.length}
-              </span>
-            )}
-          </Link>
-
-          {/* Theme Selector */}
-          <ThemeToggle />
-
-          {/* Sign In & Get Started Free or User Profile */}
-          {isSignedIn ? (
-            <div className="navbar-auth-group">
-              {/* Creator Selling / Storefront Link */}
-              <Link
-                href={
-                  isExtreme
-                    ? (user?.is_creator_onboarding_completed
-                      ? "/dashboard?tab=creator-studio"
-                      : "/creator/setup")
-                    : "/creator/setup"
-                }
-                className="navbar-sell-btn"
-                title={isExtreme ? "Sell Templates & Manage Storefront" : "Become a Creator & Sell (Extreme Plan)"}
-              >
-                <ShoppingBag className="w-3.5 h-3.5 text-[#dfb180]" />
-                <span className="hidden sm:inline">Sell Templates</span>
-              </Link>
-
-              <Link
-                href="/dashboard"
-                className="navbar-user-pill-link"
-                title="Go to Dashboard"
-              >
-                <div className="navbar-avatar-circle">
-                  {user?.avatar_url || user?.picture ? (
-                    <img
-                      src={user?.avatar_url || user?.picture}
-                      alt=""
-                      className="navbar-avatar-img"
-                      onError={(e) => {
-                        e.currentTarget.style.setProperty('display', 'none', 'important');
-                        const fb = e.currentTarget.parentElement?.querySelector('.navbar-avatar-fallback');
-                        if (fb) fb.style.setProperty('display', 'flex', 'important');
-                      }}
-                    />
-                  ) : null}
-                  <span
-                    className="navbar-avatar-fallback"
-                    style={{ display: (user?.avatar_url || user?.picture) ? "none" : "flex" }}
-                  >
-                    {(user?.name || user?.full_name || user?.email || "N")[0].toUpperCase()}
-                  </span>
-                </div>
-                <div className="navbar-user-info-text">
-                  <span className="navbar-user-display-name">
-                    {user?.name || user?.full_name || (user?.email ? user.email.split("@")[0] : "Creator")}
-                  </span>
-                  <span className={`navbar-user-sub-badge ${isExtreme
-                      ? "sub-badge-extreme"
-                      : subTier === "pro"
-                        ? "sub-badge-pro"
-                        : "sub-badge-free"
-                    }`}>
-                    {isExtreme ? (
-                      <>
-                        <Crown className="w-2.5 h-2.5" />
-                        <span>Extreme</span>
-                      </>
-                    ) : subTier === "pro" ? (
-                      <>
-                        <Sparkles className="w-2.5 h-2.5" />
-                        <span>Pro</span>
-                      </>
-                    ) : (
-                      <span>Free</span>
-                    )}
-                  </span>
-                </div>
-              </Link>
+            <div className="studio-nav-mobile-actions">
+              {cartItems.length > 0 && (
+                <Link
+                  to="/checkout"
+                  className="studio-nav-mobile-cart"
+                  aria-label={`Cart (${cartItems.length} items)`}
+                >
+                  <ShoppingCart size={16} />
+                  <span className="studio-nav-cart-badge">{cartItems.length}</span>
+                </Link>
+              )}
               <button
-                onClick={() => signOut()}
-                className="btn-studio-logout"
-                title="Log Out"
+                type="button"
+                aria-label="Toggle navigation menu"
+                aria-expanded={mobileOpen}
+                className={`studio-nav-toggle${mobileOpen ? " is-open" : ""}`}
+                onClick={() => setMobileOpen((prev) => !prev)}
               >
-                Log Out
+                <span className="studio-nav-toggle-line is-top" />
+                <span className="studio-nav-toggle-line is-bottom" />
               </button>
             </div>
-          ) : (
-            <div className="navbar-auth-group">
+          </div>
+
+          <div className={`studio-nav-mobile-menu${mobileOpen ? " is-open" : ""}`}>
+            <div className="studio-nav-mobile-links">
+              <Link to="/" className={`studio-nav-mobile-link${isLandingPage ? " is-active" : ""}`}>
+                Home
+              </Link>
+              {NAV_ITEMS.map((item) =>
+                item.hash ? (
+                  <a
+                    key={item.label}
+                    href={`/${item.hash}`}
+                    onClick={(e) => handleHashClick(e, item.hash)}
+                    className="studio-nav-mobile-link"
+                  >
+                    {item.label}
+                  </a>
+                ) : (
+                  <Link
+                    key={item.label}
+                    to={item.to}
+                    className={`studio-nav-mobile-link${item.match(pathname) ? " is-active" : ""}`}
+                  >
+                    {item.label}
+                  </Link>
+                )
+              )}
               <Link
-                href="/sign-in"
-                className="btn-studio-signin"
+                to={sellRoute}
+                className="studio-nav-mobile-link is-highlight"
               >
-                Sign In
+                <ShoppingBag size={15} />
+                <span>Sell a Template · Extreme</span>
               </Link>
               <Link
-                href="/get-started"
-                className="btn-studio-getstarted"
+                to="/contact"
+                className={`studio-nav-mobile-link${pathname === "/contact" ? " is-active" : ""}`}
               >
-                <span>Get Started Free</span>
-                <ArrowRight className="w-3.5 h-3.5 ml-1" />
+                Contact Us
               </Link>
-            </div>
-          )}
 
-          {/* Mobile menu toggle */}
-          <button
-            className="mobile-toggle"
-            onClick={() => setMobileOpen(!mobileOpen)}
-            aria-label="Toggle menu"
-          >
-            {mobileOpen ? (
-              <X className="w-5 h-5 text-white" />
-            ) : (
-              <Menu className="w-5 h-5 text-white" />
-            )}
-          </button>
-        </div>
-      </div>
-
-      {/* Mobile Drawer */}
-      <AnimatePresence>
-        {mobileOpen && (
-          <motion.div
-            initial={{ opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: "auto" }}
-            exit={{ opacity: 0, height: 0 }}
-            transition={{ duration: 0.2 }}
-            className="mobile-dropdown"
-          >
-            <div className="container-xl mobile-nav">
-              {/* Mobile Search */}
-              <form onSubmit={handleSearchSubmit} className="mobile-search-form">
-                <Search className="w-4 h-4 text-slate-400" />
-                <input
-                  type="text"
-                  placeholder="Search templates..."
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  className="mobile-search-input"
-                />
-              </form>
-
-              <div className="mobile-links-container">
-
-                <Link
-                  href="/marketplace"
-                  className={cn("mobile-link", pathname.startsWith("/marketplace") && "mobile-link-active")}
-                  onClick={() => setMobileOpen(false)}
-                >
-                  Marketplace & Templates
-                </Link>
-                <Link
-                  href="/pricing"
-                  className="mobile-link"
-                  onClick={() => setMobileOpen(false)}
-                >
-                  Pricing
-                </Link>
-                <Link
-                  href="/about"
-                  className="mobile-link"
-                  onClick={() => setMobileOpen(false)}
-                >
-                  Resources & Docs
-                </Link>
-                <div className="mobile-theme-section py-2 px-1 flex items-center justify-between border-t border-b border-border my-2">
-                  <span className="text-xs font-medium text-muted-foreground uppercase tracking-wider">Theme</span>
-                  <ThemeToggle variant="pill" />
-                </div>
-
+              <div className="studio-nav-mobile-footer">
                 {isSignedIn ? (
                   <>
-                    <div className="py-2 px-1 text-xs text-muted-foreground flex items-center justify-between">
-                      <span>Subscription Tier</span>
-                      <span className={`navbar-user-sub-badge ${isExtreme ? "sub-badge-extreme" : subTier === "pro" ? "sub-badge-pro" : "sub-badge-free"
-                        }`}>
-                        {isExtreme ? "Extreme" : subTier === "pro" ? "Pro" : "Free Plan"}
-                      </span>
-                    </div>
-                    {isExtreme ? (
-                      <>
-                        <Link
-                          href="/dashboard?tab=creator-studio"
-                          className="mobile-link text-[#dfb180] font-bold flex items-center gap-2"
-                          onClick={() => setMobileOpen(false)}
-                        >
-                          <Crown className="w-4 h-4 text-[#dfb180]" />
-                          <span>Creator Studio (Sell Templates)</span>
-                        </Link>
-                        <Link
-                          href={user?.creator_store_slug ? `/creator/${user.creator_store_slug}` : "/creator/setup"}
-                          className="mobile-link text-zinc-300 flex items-center gap-2"
-                          onClick={() => setMobileOpen(false)}
-                        >
-                          <ShoppingBag className="w-4 h-4 text-[#dfb180]" />
-                          <span>{user?.creator_store_slug ? "My Storefront" : "Storefront Setup"}</span>
-                        </Link>
-                      </>
-                    ) : (
-                      <Link
-                        href="/creator/setup"
-                        className="mobile-link text-zinc-300 flex items-center gap-2"
-                        onClick={() => setMobileOpen(false)}
-                      >
-                        <Crown className="w-4 h-4 text-amber-400" />
-                        <span>Sell Templates (Extreme Plan)</span>
-                      </Link>
-                    )}
-                    <Link href="/dashboard" className="mobile-link" onClick={() => setMobileOpen(false)}>
-                      Dashboard
+                    <Link to="/dashboard" className="studio-nav-mobile-btn is-dark">
+                      Dashboard ({displayName})
                     </Link>
                     <button
-                      onClick={() => {
-                        signOut();
-                        setMobileOpen(false);
-                      }}
-                      className="mobile-link text-rose-400"
-                      style={{ textAlign: "left", width: "100%", background: "none", border: "none" }}
+                      type="button"
+                      onClick={() => signOut()}
+                      className="studio-nav-mobile-btn is-outline"
                     >
                       Log Out
                     </button>
                   </>
                 ) : (
-                  <div className="mobile-auth-actions pt-2">
-                    <Link
-                      href="/sign-in"
-                      className="btn-studio-signin w-full text-center mb-2"
-                      onClick={() => setMobileOpen(false)}
-                    >
+                  <>
+                    <Link to="/sign-in" className="studio-nav-mobile-btn is-outline">
                       Sign In
                     </Link>
-                    <Link
-                      href="/get-started"
-                      className="btn-studio-getstarted w-full text-center justify-center"
-                      onClick={() => setMobileOpen(false)}
-                    >
-                      <span>Get Started Free</span>
-                      <ArrowRight className="w-3.5 h-3.5 ml-1" />
+                    <Link to="/get-started" className="studio-nav-mobile-btn is-dark">
+                      Get Started Free
                     </Link>
-                  </div>
+                  </>
                 )}
               </div>
             </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+          </div>
+        </div>
+      </div>
     </header>
   );
 }
-
-export default NavbarComponent;

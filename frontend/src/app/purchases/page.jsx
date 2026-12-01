@@ -103,14 +103,14 @@ export default function PurchasesPage() {
         <div className="purchases-breadcrumb">
           <Link to="/dashboard">Dashboard</Link>
           <span>/</span>
-          <span className="text-white font-medium">Purchased Templates &amp; Deployment Keys</span>
+          <span className="text-[#111111] font-medium">Purchased Templates &amp; Deployment Keys</span>
         </div>
 
         {/* Header Hero */}
         <div className="purchases-header">
           <div className="purchases-header-info">
             <h1>
-              <Key className="w-7 h-7 text-[#dfb180]" />
+              <Key className="w-7 h-7 text-[#f94406]" />
               <span>Purchased Templates &amp; Deployment Keys</span>
             </h1>
             <p>
@@ -145,12 +145,12 @@ export default function PurchasesPage() {
             />
           </div>
 
-          <div className="flex items-center gap-3 text-xs text-zinc-400">
+          <div className="flex items-center gap-3 text-xs text-[#52525b]">
             <span>
-              Total Owned: <strong className="text-white">{purchases.length}</strong>
+              Total Owned: <strong className="text-[#111111]">{purchases.length}</strong>
             </span>
             <span>•</span>
-            <span className="flex items-center gap-1 text-emerald-400">
+            <span className="flex items-center gap-1 text-emerald-600">
               <ShieldCheck className="w-3.5 h-3.5" />
               <span>Commercial Lifetime Licenses Active</span>
             </span>
@@ -160,8 +160,8 @@ export default function PurchasesPage() {
         {/* Content View */}
         {isLoading ? (
           <div className="py-24 text-center">
-            <Loader2 className="w-8 h-8 animate-spin mx-auto text-[#dfb180]" />
-            <p className="text-xs text-zinc-400 mt-3 font-semibold">Loading your purchased templates &amp; keys...</p>
+            <Loader2 className="w-8 h-8 animate-spin mx-auto text-[#f94406]" />
+            <p className="text-xs text-[#52525b] mt-3 font-semibold">Loading your purchased templates &amp; keys...</p>
           </div>
         ) : purchases.length === 0 ? (
           <div className="purchases-empty-card">
@@ -179,12 +179,12 @@ export default function PurchasesPage() {
             </Link>
           </div>
         ) : filteredPurchases.length === 0 ? (
-          <div className="py-16 text-center text-xs text-zinc-400 border border-white/10 rounded-2xl bg-white/[0.02]">
+          <div className="py-16 text-center text-xs text-[#52525b] border border-zinc-200 rounded-2xl bg-white">
             <p>No purchased templates match &ldquo;{searchQuery}&rdquo;</p>
             <button
               type="button"
               onClick={() => setSearchQuery("")}
-              className="mt-3 text-[#dfb180] underline font-bold bg-transparent border-0 cursor-pointer"
+              className="mt-3 text-[#f94406] underline font-bold bg-transparent border-0 cursor-pointer"
             >
               Clear Search Filter
             </button>
@@ -229,7 +229,7 @@ export default function PurchasesPage() {
                     </h3>
                     <div className="purchases-card-meta">
                       <span>By {item.seller_name}</span>
-                      <span className="text-emerald-400 font-semibold capitalize">
+                      <span className="text-emerald-600 font-semibold capitalize">
                         {item.license_type || "Commercial"} License
                       </span>
                     </div>
@@ -245,7 +245,7 @@ export default function PurchasesPage() {
                           type="button"
                           onClick={() => generateKeyMutation.mutate({ licenseId: item.license_id, templateId: item.template_id })}
                           disabled={generateKeyMutation.isPending}
-                          className="text-[10px] text-[#dfb180] hover:underline bg-transparent border-none cursor-pointer flex items-center gap-1 font-semibold"
+                          className="text-[10px] text-[#f94406] hover:underline bg-transparent border-none cursor-pointer flex items-center gap-1 font-semibold"
                           title="Refresh or regenerate activation key"
                         >
                           <RefreshCw className={`w-2.5 h-2.5 ${generateKeyMutation.isPending ? "animate-spin" : ""}`} />
@@ -303,7 +303,7 @@ export default function PurchasesPage() {
                           className="purchases-sub-btn"
                           title="Open in AI Studio Visual Editor"
                         >
-                          <Sparkles className="w-3.5 h-3.5 text-[#dfb180]" />
+                          <Sparkles className="w-3.5 h-3.5 text-[#f94406]" />
                           <span>Edit in Studio</span>
                         </Link>
 
@@ -313,7 +313,7 @@ export default function PurchasesPage() {
                           className="purchases-sub-btn"
                           title="Configure & Launch to Edge CDN"
                         >
-                          <Globe className="w-3.5 h-3.5 text-emerald-400" />
+                          <Globe className="w-3.5 h-3.5 text-emerald-600" />
                           <span>Deploy Live</span>
                         </Link>
                       </div>

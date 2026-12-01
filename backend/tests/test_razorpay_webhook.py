@@ -18,6 +18,8 @@ from app.models.order import Order, OrderItem, OrderStatus
 from app.models.payment import Payment, PaymentGateway, PaymentStatus
 from app.models.license import License
 
+TEST_RAZORPAY_WEBHOOK_SECRET = "test_razorpay_webhook_secret"
+
 
 @pytest.mark.asyncio
 async def test_order_creation_has_zero_tax(auth_client: AsyncClient, db: AsyncSession):
@@ -62,8 +64,9 @@ async def test_order_creation_has_zero_tax(auth_client: AsyncClient, db: AsyncSe
 
 
 @pytest.mark.asyncio
-async def test_razorpay_webhook_signature_validation(client: AsyncClient):
+async def test_razorpay_webhook_signature_validation(client: AsyncClient, monkeypatch):
     """Webhook must reject calls without signature or with fraudulent signatures."""
+    monkeypatch.setattr(settings, "RAZORPAY_WEBHOOK_SECRET", TEST_RAZORPAY_WEBHOOK_SECRET)
     payload = json.dumps({"event": "payment.captured"}).encode("utf-8")
 
     # Missing signature
@@ -81,12 +84,13 @@ async def test_razorpay_webhook_signature_validation(client: AsyncClient):
 
 
 @pytest.mark.asyncio
-async def test_razorpay_webhook_payment_captured_and_idempotency(client: AsyncClient, db: AsyncSession):
+async def test_razorpay_webhook_payment_captured_and_idempotency(client: AsyncClient, db: AsyncSession, monkeypatch):
     """
     Webhook confirms payment, captures order, and fulfills licenses even if the
     user closed their browser tab before client-side verify ran.
     """
-    secret = settings.RAZORPAY_WEBHOOK_SECRET or settings.RAZORPAY_KEY_SECRET
+    secret = TEST_RAZORPAY_WEBHOOK_SECRET
+    monkeypatch.setattr(settings, "RAZORPAY_WEBHOOK_SECRET", secret)
 
     # Seed test user, template, order, and pending payment
     user = User(
@@ -216,9 +220,10 @@ async def test_razorpay_webhook_payment_captured_and_idempotency(client: AsyncCl
 
 
 @pytest.mark.asyncio
-async def test_razorpay_webhook_payment_failed(client: AsyncClient, db: AsyncSession):
+async def test_razorpay_webhook_payment_failed(client: AsyncClient, db: AsyncSession, monkeypatch):
     """Webhook records payment.failed accurately."""
-    secret = settings.RAZORPAY_WEBHOOK_SECRET or settings.RAZORPAY_KEY_SECRET
+    secret = TEST_RAZORPAY_WEBHOOK_SECRET
+    monkeypatch.setattr(settings, "RAZORPAY_WEBHOOK_SECRET", secret)
 
     user = User(
         email="failed_buyer@example.com",
@@ -284,9 +289,10 @@ async def test_razorpay_webhook_payment_failed(client: AsyncClient, db: AsyncSes
 
 
 @pytest.mark.asyncio
-async def test_razorpay_webhook_event_id_deduplication(client: AsyncClient):
+async def test_razorpay_webhook_event_id_deduplication(client: AsyncClient, monkeypatch):
     """X-Razorpay-Event-Id header deduplicates repeated webhook deliveries."""
-    secret = settings.RAZORPAY_WEBHOOK_SECRET or settings.RAZORPAY_KEY_SECRET
+    secret = TEST_RAZORPAY_WEBHOOK_SECRET
+    monkeypatch.setattr(settings, "RAZORPAY_WEBHOOK_SECRET", secret)
     event_id = "evt_dedup_unique_test_123"
 
     webhook_data = {
@@ -325,12 +331,13 @@ async def test_razorpay_webhook_event_id_deduplication(client: AsyncClient):
 
 
 @pytest.mark.asyncio
-async def test_razorpay_webhook_subscription_lifecycle(client: AsyncClient, db: AsyncSession):
+async def test_razorpay_webhook_subscription_lifecycle(client: AsyncClient, db: AsyncSession, monkeypatch):
     """
     subscription.charged activates the Extreme subscription and adds tokens.
     subscription.cancelled downgrades tier back to free.
     """
-    secret = settings.RAZORPAY_WEBHOOK_SECRET or settings.RAZORPAY_KEY_SECRET
+    secret = TEST_RAZORPAY_WEBHOOK_SECRET
+    monkeypatch.setattr(settings, "RAZORPAY_WEBHOOK_SECRET", secret)
 
     user = User(
         email="sub_lifecycle_user@example.com",
@@ -391,7 +398,10 @@ async def test_razorpay_webhook_subscription_lifecycle(client: AsyncClient, db: 
     await db.refresh(user)
     assert user.subscription_tier == "extreme"
     assert user.is_pro_subscriber is True
-    assert user.ai_credits == 1050  # 50 initial + 1000 extreme bonus
+    # Subscription credits replace the previous subscription/free allowance;
+    # separately purchased credits are preserved in purchased_ai_credits.
+    assert user.ai_credits == 1000
+    assert user.purchased_ai_credits == 0
 
     # 2. subscription.cancelled event
     cancel_data = {

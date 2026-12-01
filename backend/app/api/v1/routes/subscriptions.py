@@ -145,7 +145,19 @@ async def verify_stripe_subscription_session(
     if mode != "subscription" or purchase_type != "user_subscription" or plan_id not in PLANS:
         raise HTTPException(status_code=400, detail="Not a subscription checkout session.")
 
-    billing_cycle = metadata.get("billing_cycle") or "monthly"
+    billing_cycle = (metadata.get("billing_cycle") or "monthly").lower()
+    is_annual = billing_cycle == "annual"
+    plan_cfg = PLANS[plan_id]
+    expected_usd = plan_cfg["annual_price_usd"] if is_annual else plan_cfg["monthly_price_usd"]
+    expected_cents = int(expected_usd * 100)
+    paid_cents = checkout.get("amount_total")
+    paid_ccy = str(checkout.get("currency") or "USD").upper()
+    if paid_ccy != "USD" or (paid_cents is not None and int(paid_cents) < expected_cents):
+        raise HTTPException(
+            status_code=400,
+            detail="Checkout payment amount or currency does not match the selected subscription plan.",
+        )
+
     provider_sub_id = checkout.get("subscription")
     
     sub_service = SubscriptionService(db)

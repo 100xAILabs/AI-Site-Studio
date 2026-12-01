@@ -8,15 +8,38 @@ from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 from unittest.mock import patch
 import stripe
+from sqlalchemy import select
 
 from app.models.category import Category
 from app.models.template import Template
-from app.models.order import Order, OrderStatus
-from app.models.payment import Payment, PaymentGateway, PaymentStatus
+from app.models.payment import Payment, PaymentGateway
+from app.core.config import settings
+from app.api.v1.routes.payment import creator_commission_percent
+
+
+@pytest.mark.parametrize(
+    ("price", "expected"),
+    [
+        ("50.00", "15.00"),
+        ("50.01", "10.00"),
+        ("100.00", "10.00"),
+        ("100.01", "20.00"),
+    ],
+)
+def test_creator_storefront_commission_tiers(price, expected):
+    assert creator_commission_percent(Decimal(price), "USD", 95.0) == Decimal(expected)
+
+
+def test_creator_storefront_commission_normalizes_inr_to_usd_thresholds():
+    assert creator_commission_percent(Decimal("4750.00"), "INR", 95.0) == Decimal("15.00")
+    assert creator_commission_percent(Decimal("9500.01"), "INR", 95.0) == Decimal("20.00")
 
 
 @pytest.mark.asyncio
-async def test_complete_payment_flow(auth_client: AsyncClient, db: AsyncSession):
+async def test_complete_payment_flow(auth_client: AsyncClient, db: AsyncSession, monkeypatch):
+    # Use a fake webhook secret; the test patches Stripe event verification and
+    # must never depend on a real provider credential from local .env files.
+    monkeypatch.setattr(settings, "STRIPE_WEBHOOK_SECRET", "whsec_test_only")
     # 1. Seed a Category
     category = Category(name="SaaS Templates", slug="saas-templates")
     db.add(category)
@@ -157,5 +180,57 @@ async def test_activate_token_order_route_removed(auth_client: AsyncClient, db: 
     random_id = uuid.uuid4()
     res = await auth_client.post(f"/api/v1/payment/activate-token-order/{random_id}")
     assert res.status_code in (404, 405)
+
+
+@pytest.mark.asyncio
+async def test_indian_buyer_can_use_razorpay_for_usd_listing(auth_client: AsyncClient, db: AsyncSession, monkeypatch):
+    """USD storefront prices are converted to an authoritative INR Razorpay order."""
+    from app.api.v1.routes import payment as payment_routes
+
+    async def fixed_rate():
+        return 95.0
+
+    monkeypatch.setattr(payment_routes, "get_usd_to_inr_rate", fixed_rate)
+    category = Category(name="India Checkout", slug="india-checkout")
+    db.add(category)
+    await db.flush()
+    template = Template(
+        title="USD Template for India",
+        slug="usd-template-for-india",
+        short_description="USD listing paid in INR",
+        description="Payment routing regression test.",
+        price=Decimal("49.00"),
+        price_currency="USD",
+        thumbnail_url="https://picsum.photos/seed/india/600/400",
+        category_id=category.id,
+        pages_count=1,
+        status="published",
+        download_assets={"zip": "https://storage.googleapis.com/test.zip"},
+    )
+    db.add(template)
+    await db.flush()
+    await db.commit()
+
+    order_res = await auth_client.post("/api/v1/orders", json={
+        "items": [{"template_id": str(template.id), "license_type": "regular"}],
+        "country_code": "IN",
+    })
+    assert order_res.status_code == 201
+    order_id = order_res.json()["id"]
+
+    payment_res = await auth_client.post("/api/v1/payment/initiate", json={
+        "order_id": order_id,
+        "gateway": "razorpay",
+    })
+    assert payment_res.status_code == 200
+    payload = payment_res.json()
+    assert payload["currency"] == "INR"
+    assert payload["amount"] == 49 * 95 * 100
+
+    payment = await db.scalar(select(Payment).where(Payment.order_id == order_id))
+    assert payment is not None
+    assert payment.gateway == PaymentGateway.RAZORPAY
+    assert payment.currency == "INR"
+    assert payment.amount == Decimal("4655.00")
 
 

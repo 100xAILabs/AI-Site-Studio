@@ -14,14 +14,13 @@ import asyncio
 import json
 import logging
 import os
-import platform
 import re
 import shutil
-import subprocess
 import tempfile
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from app.core.config import settings
 from app.services.ai_service import ai_service
 from app.services.debugger_service import ai_debugger
 
@@ -454,46 +453,15 @@ async def health_check():
         current_files = dict(react_files)
         
         try:
-            is_windows = platform.system() == "Windows"
-            npm_cmd = "npm.cmd" if is_windows else "npm"
-            node_cmd = "node.exe" if is_windows else "node"
-
-            # Prepare tenant clean execution environment
-            tenant_clean_env = {
-                "PATH": os.environ.get("PATH", ""),
-                "NODE_ENV": "production",
-                "SYSTEMROOT": os.environ.get("SYSTEMROOT", "C:\\Windows"),
-                "TEMP": os.environ.get("TEMP", tempfile.gettempdir()),
-                "TMP": os.environ.get("TMP", tempfile.gettempdir()),
-            }
-            if is_windows:
-                for key in ("USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH", "PATHEXT", "WINDIR"):
-                    val = os.environ.get(key)
-                    if val:
-                        tenant_clean_env[key] = val
-                cmd_exe = os.path.join(tenant_clean_env["SYSTEMROOT"], "System32", "cmd.exe")
-                tenant_clean_env["COMSPEC"] = os.environ.get("COMSPEC", cmd_exe)
-                def npm_process_args(*args):
-                    command = " ".join(subprocess.list2cmdline([arg]) for arg in args)
-                    return [cmd_exe, "/d", "/c", command]
-            else:
-                def npm_process_args(*args):
-                    return list(args)
-
-            # Check node and npm availability
-            try:
-                subprocess.run([node_cmd, "-v"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
-                subprocess.run(npm_process_args(npm_cmd, "-v"), env=tenant_clean_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
-            except Exception as e:
-                logger.warning("Node/npm check failed: %s", e)
-                return False, f"Node/npm build tools not reachable in environment: {e}", current_files
-
             # Stage frontend files into temp_dir
             for rel_path, content in current_files.items():
                 clean_rel = rel_path.replace("\\", "/").lstrip("/")
                 if clean_rel.startswith("frontend/"):
                     clean_rel = clean_rel[len("frontend/"):]
-                target = Path(temp_dir) / clean_rel
+                target_root = Path(temp_dir).resolve()
+                target = (target_root / clean_rel).resolve()
+                if not target.is_relative_to(target_root):
+                    return False, "Generated frontend contains an unsafe file path.", current_files
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text(content, encoding="utf-8")
 
@@ -509,53 +477,23 @@ async def health_check():
             except Exception as e_pre_heal:
                 logger.warning(f"Frontend pre-heal warning: {e_pre_heal}")
 
-            logger.info("📦 [Framework Auditor] Installing project dependencies for build check in %s...", temp_dir)
-            loop = asyncio.get_running_loop()
-
-            def run_npm_install():
-                return subprocess.run(
-                    npm_process_args(npm_cmd, "install", "--ignore-scripts", "--include=dev", "--prefer-offline", "--no-audit", "--no-fund", "--progress=false"),
-                    cwd=temp_dir,
-                    env=tenant_clean_env,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    timeout=120
-                )
-
-            install_res = await loop.run_in_executor(None, run_npm_install)
-            if install_res.returncode != 0:
-                install_err = (install_res.stderr or install_res.stdout or b"").decode("utf-8", errors="ignore")
-                logger.warning("npm install had errors in temp build: %s", install_err[:400])
-                # Try healing package.json if known missing packages caused the failure
-                try:
-                    from app.services.deployment_readiness_auditor import deployment_readiness_auditor
-                    healed, _ = deployment_readiness_auditor.diagnose_and_heal_build_failure(install_err, temp_dir)
-                    if healed:
-                        install_res = await loop.run_in_executor(None, run_npm_install)
-                except Exception:
-                    pass
-
-            # Run build check
-            def run_npm_build():
-                return subprocess.run(
-                    npm_process_args(npm_cmd, "run", "build"),
-                    cwd=temp_dir,
-                    env=tenant_clean_env,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    timeout=90
-                )
-
-            build_res = await loop.run_in_executor(None, run_npm_build)
-            if build_res.returncode == 0:
+            logger.info("📦 [Framework Auditor] Checking frontend in the isolated Studio runtime...")
+            from app.services.studio_runtime import studio_runtime
+            build_result = await asyncio.to_thread(
+                studio_runtime.run_project_build_sync,
+                temp_dir,
+                script_name="build",
+                timeout_seconds=int(getattr(settings, "STUDIO_BUILD_TIMEOUT_SECONDS", 900)),
+            )
+            if build_result.exit_code == 0:
                 logger.info("🎉 [Framework Auditor] Frontend `npm run build` PASSED on first attempt!")
                 return True, "Frontend `npm run build` verified successfully.", current_files
 
-            error_log = (build_res.stderr or build_res.stdout or b"").decode("utf-8", errors="ignore")
+            error_log = build_result.logs or "Isolated build failed without diagnostic output."
             logger.warning("⚠️ [Framework Auditor] Frontend `npm run build` failed: %s. Launching AI Debugger loop...", error_log[:300])
 
             # Launch AI Debugger loop
-            build_exec_cmd = npm_process_args(npm_cmd, "run", "build")
+            build_exec_cmd = ["npm", "run", "build"]
             success, final_log, repaired = await ai_debugger.debug_project_build(
                 project_root=temp_dir,
                 build_cmd=build_exec_cmd,

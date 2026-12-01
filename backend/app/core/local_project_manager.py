@@ -34,7 +34,9 @@ logger = logging.getLogger(__name__)
 # Root workspace directory: d:\Projects\Official\AI-Site-Studio-main\AI-Site-Studio-main
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 WORKSPACE_ROOT = BACKEND_DIR.parent
-GENERATED_PROJECTS_DIR = WORKSPACE_ROOT / "generated_projects"
+GENERATED_PROJECTS_DIR = Path(
+    os.environ.get("GENERATED_PROJECTS_DIR", str(WORKSPACE_ROOT / "generated_projects"))
+).expanduser().resolve()
 
 
 def _clean_rel_path(path: str) -> str:

@@ -95,9 +95,9 @@
 }
 
 .mod-stat-icon-indigo {
-  background: #eef2ff;
-  color: #b5804f;
-  border: 1px solid #c7d2fe;
+  background: #fff3ed;
+  color: #f94406;
+  border: 1px solid rgba(249, 68, 6, 0.25);
 }
 
 .mod-stat-icon-amber {

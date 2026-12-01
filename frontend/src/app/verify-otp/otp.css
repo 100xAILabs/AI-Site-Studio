@@ -34,7 +34,7 @@
   left: -100px;
   width: 520px;
   height: 520px;
-  background: radial-gradient(circle, rgba(200, 150, 102, 0.22) 0%, transparent 70%);
+  background: radial-gradient(circle, rgba(249, 68, 6, 0.22) 0%, transparent 70%);
 }
 
 .otp-glow-bottom {
@@ -42,7 +42,7 @@
   right: -100px;
   width: 580px;
   height: 580px;
-  background: radial-gradient(circle, rgba(200, 150, 102, 0.2) 0%, transparent 70%);
+  background: radial-gradient(circle, rgba(249, 68, 6, 0.2) 0%, transparent 70%);
 }
 
 .otp-glow-purple {
@@ -51,7 +51,7 @@
   transform: translate(-50%, -50%);
   width: 480px;
   height: 480px;
-  background: radial-gradient(circle, rgba(200, 150, 102, 0.12) 0%, transparent 70%);
+  background: radial-gradient(circle, rgba(249, 68, 6, 0.12) 0%, transparent 70%);
 }
 
 /* ── Top Header Navigation ──────────────────────────────────────────────── */
@@ -77,7 +77,8 @@
   color: #ffffff;
   font-weight: 700;
   font-size: 1.15rem;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.01em;
+  word-spacing: 0.03em;
 }
 
 .otp-brand-text {
@@ -153,13 +154,13 @@
   width: 68px;
   height: 68px;
   border-radius: 50%;
-  background: radial-gradient(circle, rgba(212, 163, 115, 0.2) 0%, rgba(200, 150, 102, 0.08) 100%);
+  background: radial-gradient(circle, rgba(212, 163, 115, 0.2) 0%, rgba(249, 68, 6, 0.08) 100%);
   border: 1px solid rgba(212, 163, 115, 0.3);
   display: flex;
   align-items: center;
   justify-content: center;
   margin-bottom: 1.25rem;
-  color: #c89666;
+  color: #f94406;
   box-shadow: 0 0 24px rgba(212, 163, 115, 0.25);
 }
 
@@ -167,7 +168,8 @@
   font-size: 1.65rem;
   font-weight: 700;
   color: #ffffff;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.01em;
+  word-spacing: 0.03em;
   margin: 0 0 0.5rem;
 }
 
@@ -192,7 +194,7 @@
 }
 
 .otp-email-icon {
-  color: #dfb180;
+  color: #f94406;
   flex-shrink: 0;
 }
 
@@ -212,7 +214,7 @@
   gap: 0.25rem;
   background: rgba(212, 163, 115, 0.15);
   border: 1px solid rgba(212, 163, 115, 0.3);
-  color: #dfb180;
+  color: #f94406;
   font-size: 0.725rem;
   font-weight: 600;
   padding: 0.2rem 0.5rem;
@@ -350,11 +352,11 @@
   transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
   outline: none;
   font-family: monospace, inherit;
-  caret-color: #d4a373;
+  caret-color: #ff6b2b;
 }
 
 .otp-input-box:focus {
-  border-color: #d4a373;
+  border-color: #ff6b2b;
   background: rgba(212, 163, 115, 0.08);
   box-shadow: 0 0 0 4px rgba(212, 163, 115, 0.2), 0 0 20px rgba(212, 163, 115, 0.3);
   transform: translateY(-2px);
@@ -376,13 +378,13 @@
   width: 100%;
   padding: 0.9rem 1.5rem;
   border-radius: 0.875rem;
-  background: linear-gradient(135deg, #c89666 0%, #d4a373 50%, #c89666 100%);
+  background: linear-gradient(135deg, #f94406 0%, #ff6b2b 50%, #f94406 100%);
   color: #ffffff;
   font-weight: 600;
   font-size: 0.95rem;
   border: none;
   cursor: pointer;
-  box-shadow: 0 10px 25px -5px rgba(200, 150, 102, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.2);
+  box-shadow: 0 10px 25px -5px rgba(249, 68, 6, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.2);
   transition: all 0.2s ease;
   display: flex;
   align-items: center;
@@ -392,7 +394,7 @@
 .otp-submit-btn:hover:not(:disabled) {
   opacity: 0.95;
   transform: translateY(-1px);
-  box-shadow: 0 14px 30px -5px rgba(200, 150, 102, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.3);
+  box-shadow: 0 14px 30px -5px rgba(249, 68, 6, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.3);
 }
 
 .otp-submit-btn:active:not(:disabled) {
@@ -433,7 +435,7 @@
 .otp-resend-btn {
   background: none;
   border: none;
-  color: #c89666;
+  color: #f94406;
   font-weight: 600;
   cursor: pointer;
   padding: 0;
@@ -442,7 +444,7 @@
 }
 
 .otp-resend-btn:hover:not(:disabled) {
-  color: #dfb180;
+  color: #f94406;
   text-decoration: underline;
 }
 
@@ -486,7 +488,7 @@
   width: 4px;
   height: 4px;
   border-radius: 50%;
-  background: #d4a373;
+  background: #ff6b2b;
   flex-shrink: 0;
 }
 

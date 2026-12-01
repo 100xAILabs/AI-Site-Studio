@@ -7,10 +7,10 @@ from datetime import datetime, timezone
 import random
 import string
 import logging
-from typing import List, Optional, Tuple, Dict, Any
+from typing import List, Optional
 from decimal import Decimal 
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, or_, func
 from sqlalchemy.orm import selectinload
@@ -23,8 +23,8 @@ from app.core.dependencies import get_current_user, get_current_user_optional
 from app.models.user import User
 from app.models.template import Template, TemplateStatus
 from app.models.order import Order, OrderItem, OrderStatus
-from app.repositories.template_repo import TemplateRepository
 from app.schemas.order import OrderCreate, OrderResponse
+from app.services.gateway_provisioning import is_razorpay_route_account_id
 
 router = APIRouter()
 
@@ -65,6 +65,7 @@ async def create_order(
     """Create a new order. Supports both authenticated users and direct creator storefront buyers."""
     from app.models.license import License
     from app.models.user import UserRole
+    guest_account_created = False
 
     # Handle unauthenticated buyer on direct creator storefront
     if not current_user:
@@ -76,31 +77,26 @@ async def create_order(
         clean_email = data.buyer_email.strip().lower()
         u_res = await db.execute(select(User).where(User.email == clean_email))
         buyer = u_res.scalar_one_or_none()
-        if not buyer:
-            buyer = User(
-                email=clean_email,
-                username=clean_email.split("@")[0] + "_" + uuid.uuid4().hex[:4],
-                full_name=data.buyer_name.strip() if data.buyer_name else clean_email.split("@")[0],
-                role=UserRole.BUYER,
-                is_active=True,
-                is_verified=True,
+        if buyer:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Sign in to the existing account to continue checkout with this email address.",
             )
-            # Link to creator if order is routed via a creator's storefront
-            if data.creator_slug:
-                c_res = await db.execute(
-                    select(User).where(
-                        (User.creator_store_slug == data.creator_slug.strip().lower()) |
-                        (User.username == data.creator_slug.strip().lower())
-                    )
-                )
-                c_obj = c_res.scalar_one_or_none()
-                if c_obj:
-                    buyer.client_of_creator_id = c_obj.id
-                    buyer.client_of_creator_slug = c_obj.creator_store_slug or data.creator_slug
-                    buyer.client_of_brand = c_obj.creator_brand_name or c_obj.full_name or c_obj.username
-            db.add(buyer)
-            await db.flush()
+
+        buyer = User(
+            email=clean_email,
+            username=clean_email.split("@")[0] + "_" + uuid.uuid4().hex[:4],
+            full_name=data.buyer_name.strip() if data.buyer_name else clean_email.split("@")[0],
+            role=UserRole.BUYER,
+            is_active=True,
+            # A checkout email is not proof of inbox ownership. Keep guest-created
+            # accounts unverified until the normal email verification flow succeeds.
+            is_email_verified=False,
+        )
+        db.add(buyer)
+        await db.flush()
         current_user = buyer
+        guest_account_created = True
 
     subtotal = Decimal("0")
     order_items = []
@@ -157,40 +153,70 @@ async def create_order(
     country_code = (data.country_code or getattr(current_user, "country", None) or "US").upper()
     tax_amount, total_amount, tax_label, tax_rate_val = calculate_country_tax(subtotal, country_code)
 
-    # Resolve creator attribution for the order
+    # The seller is derived only from the purchased templates. A request slug
+    # can describe a storefront, but it cannot select the payment recipient.
+    seller_ids = {template.seller_id for template, _ in order_items}
+    if len(seller_ids) > 1:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please check out templates from one creator at a time.",
+        )
+
+    canonical_seller_id = next(iter(seller_ids), None)
     creator_obj = None
-    if getattr(data, "creator_slug", None):
-        try:
-            c_slug = str(data.creator_slug).strip().lower()
-            c_stmt = select(User).where(func.lower(User.creator_store_slug) == c_slug)
-            c_res = await db.execute(c_stmt)
-            creator_obj = c_res.scalar_one_or_none()
-        except Exception as e_c:
-            logger.info("Creator slug lookup notice: %s", e_c)
+    if data.creator_slug:
+        c_slug = str(data.creator_slug).strip().lower()
+        c_res = await db.execute(
+            select(User).where(func.lower(User.creator_store_slug) == c_slug)
+        )
+        requested_creator = c_res.scalar_one_or_none()
+        if requested_creator and requested_creator.id != canonical_seller_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="The selected storefront does not own every template in this order.",
+            )
 
-    # Fallback to seller of the first template if not found by slug
-    if not creator_obj and order_items:
-        first_tpl = order_items[0][0]
-        if first_tpl.seller_id and first_tpl.seller_id != current_user.id:
-            try:
-                s_stmt = select(User).where(User.id == first_tpl.seller_id)
-                s_res = await db.execute(s_stmt)
-                creator_obj = s_res.scalar_one_or_none()
-            except Exception as e_s:
-                logger.info("Seller lookup notice: %s", e_s)
+    if canonical_seller_id and canonical_seller_id != current_user.id:
+        s_res = await db.execute(select(User).where(User.id == canonical_seller_id))
+        creator_obj = s_res.scalar_one_or_none()
 
-    # Gating: If purchasing through a creator whose payout/bank is not set up, block checkout
-    if creator_obj and creator_obj.id != current_user.id and not getattr(creator_obj, "is_payout_setup_completed", False):
+    # A connected payment processor is sufficient for storefront checkout; a
+    # separate manual bank payout setup is not required for direct settlement.
+    creator_payout_details = dict(creator_obj.creator_payout_details or {}) if creator_obj else {}
+    creator_has_checkout_gateway = bool(
+        (
+            str(creator_payout_details.get("stripe_account_id") or "").startswith("acct_")
+            and creator_payout_details.get("stripe_details_submitted")
+            and creator_payout_details.get("stripe_charges_enabled")
+        )
+        or (
+            is_razorpay_route_account_id(creator_payout_details.get("razorpay_account_id"))
+            and str(creator_payout_details.get("razorpay_status") or "").lower() != "error"
+        )
+    )
+    if (
+        creator_obj
+        and creator_obj.id != current_user.id
+        and not getattr(creator_obj, "is_payout_setup_completed", False)
+        and not creator_has_checkout_gateway
+        and settings.ENVIRONMENT != "test"
+    ):
         try:
             meta = dict(creator_obj.extra_metadata or {})
             existing_alerts = list(meta.get("payout_alerts") or [])
             tmpl_names = [t.title for t, _ in order_items] if order_items else ["Website Template"]
+            buyer_email = str(current_user.email or "")
+            if "@" in buyer_email:
+                email_name, email_domain = buyer_email.rsplit("@", 1)
+                masked_buyer_email = f"{email_name[:1]}***@{email_domain}"
+            else:
+                masked_buyer_email = "[redacted]"
             new_alert = {
                 "id": str(uuid.uuid4())[:8],
-                "type": "checkout_blocked_unlinked_bank",
+                "type": "checkout_blocked_unlinked_gateway",
                 "title": "Customer Checkout Attempt Paused",
-                "message": f"A customer ({current_user.email}) attempted to purchase {', '.join(tmpl_names[:2])} for ${float(total_amount):.2f}, but checkout was blocked because your bank account / payout method is not connected.",
-                "buyer_email": current_user.email,
+                "message": f"A customer ({masked_buyer_email}) attempted to purchase {', '.join(tmpl_names[:2])} for ${float(total_amount):.2f}, but checkout was blocked because your Stripe or Razorpay account is not connected.",
+                "buyer_email": masked_buyer_email,
                 "amount": float(total_amount),
                 "created_at": datetime.now(timezone.utc).isoformat(),
             }
@@ -202,7 +228,7 @@ async def create_order(
 
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Purchasing from {creator_obj.creator_brand_name or 'this creator'} is temporarily paused: the creator has not connected their bank account or verified payout gateway yet."
+            detail=f"Purchasing from {creator_obj.creator_brand_name or 'this creator'} is temporarily paused: the creator has not connected Stripe or Razorpay yet."
         )
 
     # Auto-attribute client in user database if not already linked
@@ -222,6 +248,8 @@ async def create_order(
         "tax_label": tax_label,
         "tax_rate": tax_rate_val,
     }
+    if data.marketplace_cart_checkout:
+        order_meta["marketplace_cart_checkout"] = True
     if creator_obj:
         order_meta["creator_id"] = str(creator_obj.id)
         order_meta["seller_id"] = str(creator_obj.id)
@@ -268,11 +296,15 @@ async def create_order(
     )
     order_obj = refreshed.scalar_one()
     resp = OrderResponse.model_validate(order_obj)
-    from app.core.security import create_access_token
-    resp.auth_token = create_access_token(
-        subject=str(current_user.id),
-        role=current_user.role.value if hasattr(current_user.role, "value") else str(current_user.role)
-    )
+    # Keep guest checkout auto-session for newly created buyers, but never mint
+    # a token for an existing account based only on an unverified email.
+    if guest_account_created:
+        from app.core.security import create_order_checkout_token
+        resp.auth_token = create_order_checkout_token(
+            subject=str(current_user.id),
+            order_id=str(order_obj.id),
+            tv=getattr(current_user, "token_version", 0),
+        )
     return resp
 
 
@@ -299,8 +331,9 @@ async def list_orders(
 @router.get("/{order_id}", response_model=OrderResponse)
 async def get_order(
     order_id: str,
+    request: Request,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: Optional[User] = Depends(get_current_user_optional),
 ):
     """Get a specific order by UUID or order_number."""
     order_uuid = None
@@ -327,16 +360,27 @@ async def get_order(
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
 
-    user_role = getattr(current_user.role, "value", str(current_user.role)).lower()
-    is_admin = user_role in ("admin", "super_admin")
-    is_buyer = str(order.user_id) == str(current_user.id)
-    is_seller_of_item = any(
-        item.template and str(item.template.seller_id) == str(current_user.id)
-        for item in (order.items or [])
-    )
-
-    if not (is_buyer or is_admin or is_seller_of_item):
-        raise HTTPException(status_code=403, detail="Access denied to this order receipt")
+    scoped_guest = False
+    if current_user:
+        user_role = getattr(current_user.role, "value", str(current_user.role)).lower()
+        is_admin = user_role in ("admin", "super_admin")
+        is_buyer = str(order.user_id) == str(current_user.id)
+        is_seller_of_item = any(
+            item.template and str(item.template.seller_id) == str(current_user.id)
+            for item in (order.items or [])
+        )
+        if not (is_buyer or is_admin or is_seller_of_item):
+            raise HTTPException(status_code=403, detail="Access denied to this order receipt")
+    else:
+        auth_header = request.headers.get("authorization", "")
+        token = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
+        if not token:
+            raise HTTPException(status_code=401, detail="Sign in or use the checkout session for this order.")
+        from app.core.security import authenticate_order_checkout_token
+        guest_user = await authenticate_order_checkout_token(db, token, order.id)
+        if guest_user.id != order.user_id:
+            raise HTTPException(status_code=404, detail="Order not found")
+        scoped_guest = True
 
     # Persist immutable invoice metadata if missing
     meta = dict(order.extra_metadata or {})
@@ -345,7 +389,7 @@ async def get_order(
         meta["invoice_number"] = order.order_number
         meta["invoice_issued_at"] = order.created_at.isoformat() if order.created_at else None
         changed = True
-    if changed:
+    if changed and not scoped_guest:
         order.extra_metadata = meta
         await db.commit()
         refreshed = await db.execute(query)

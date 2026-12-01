@@ -64,9 +64,9 @@ export default function TemplateArchitectureDiagram({ template }) {
       title: "Physical Source Bundle",
       tag: "Production Codebase",
       icon: Layers,
-      color: "#c89666",
-      accentBg: "rgba(200, 150, 102, 0.15)",
-      borderColor: "rgba(200, 150, 102, 0.45)",
+      color: "#f94406",
+      accentBg: "rgba(249, 68, 6, 0.12)",
+      borderColor: "rgba(249, 68, 6, 0.35)",
       telemetry: `Files: ${pagesCount} Pages Verified`,
       metrics: [
         { label: "Architecture", val: frameworkName },

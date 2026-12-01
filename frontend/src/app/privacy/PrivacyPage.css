@@ -34,7 +34,7 @@
   font-weight: 800;
   color: hsl(var(--foreground));
   margin-bottom: 0.5rem;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.01em;
 }
 
 .legal-updated {

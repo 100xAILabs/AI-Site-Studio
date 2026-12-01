@@ -11,7 +11,7 @@ from typing import List
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, and_
+from sqlalchemy import select, func, and_, cast, String
 from sqlalchemy.orm import selectinload
 
 from app.core.database import get_db
@@ -59,53 +59,72 @@ async def calculate_seller_earnings(db: AsyncSession, seller_id: uuid.UUID) -> d
     default_holding = getattr(settings, "SELLER_PAYOUT_HOLD_DAYS", 14)
     holding_days = m_setting.payout_holding_days if (m_setting and m_setting.payout_holding_days) else default_holding
 
-    # 2. Completed sales query
+    # The per-sale CreatorEarning row snapshots the fee, currency, and hold rule
+    # that were actually applied at checkout. Live MarketplaceSetting values must
+    # not rewrite old sales. Only platform-settled sales enter the payout balance.
     stmt = (
-        select(
-            OrderItem.price,
-            Order.created_at.label("order_date")
-        )
-        .select_from(OrderItem)
-        .join(Order, OrderItem.order_id == Order.id)
+        select(CreatorEarning)
+        .join(Order, CreatorEarning.order_id == Order.id)
         .join(Payment, Payment.order_id == Order.id)
-        .join(Template, OrderItem.template_id == Template.id)
         .where(
             and_(
+                CreatorEarning.creator_id == seller_id,
+                cast(CreatorEarning.status, String) != EarningStatus.REFUNDED.name,
                 Order.status == OrderStatus.COMPLETED,
                 Payment.status == PaymentStatus.CAPTURED,
-                Order.user_id != seller_id,  # Exclude self-purchases
-                Template.seller_id == seller_id
+                Order.user_id != seller_id,
             )
         )
     )
-    res = await db.execute(stmt)
-    order_items = res.all()
-
+    earning_res = await db.execute(stmt)
+    earning_rows = earning_res.scalars().all()
     gross_sales = Decimal("0.00")
     total_net_earnings = Decimal("0.00")
     available_net_earnings = Decimal("0.00")
     pending_net_earnings = Decimal("0.00")
+    foreign_currency_earnings: dict[str, Decimal] = {}
+    settlement_review: dict[str, Decimal] = {}
 
-    holding_delta = timedelta(days=holding_days)
+    for earning in earning_rows:
+        gross_val = Decimal(str(earning.gross_amount or 0))
+        platform_fee = Decimal(str(earning.platform_fee or earning.platform_commission_amount or 0))
+        net_val = Decimal(str(earning.net_creator_earning or earning.creator_net_amount or (gross_val - platform_fee)))
+        currency = str(earning.currency or "USD").upper()
+        mode = str(earning.settlement_mode or "legacy").lower()
+        if currency != "USD":
+            foreign_currency_earnings[currency] = foreign_currency_earnings.get(currency, Decimal("0.00")) + net_val
+        if mode != "platform":
+            settlement_review[mode] = settlement_review.get(mode, Decimal("0.00")) + net_val
+            continue
+        # Withdrawals and this route's payout API are USD-denominated. Preserve
+        # other currency balances in the seller report without mixing the sums.
+        if currency != "USD":
+            continue
 
-    for item in order_items:
-        gross_val = Decimal(str(item.price))
         gross_sales += gross_val
-        platform_fee = round(gross_val * (commission_rate / Decimal("100.00")), 2)
-        net_val = gross_val - platform_fee
         total_net_earnings += net_val
-
-        # Check holding period
-        order_date = item.order_date
-        if order_date.tzinfo is None:
-            order_date = order_date.replace(tzinfo=timezone.utc)
-
-        if (order_date + holding_delta) <= now_utc:
+        hold_until = earning.holding_until or earning.available_at
+        if hold_until is None:
+            # Legacy rows are excluded above; this fallback is for malformed but
+            # explicitly platform-settled records only.
+            hold_until = earning.created_at + timedelta(days=holding_days)
+        if hold_until.tzinfo is None:
+            hold_until = hold_until.replace(tzinfo=timezone.utc)
+        if hold_until <= now_utc:
             available_net_earnings += net_val
         else:
             pending_net_earnings += net_val
 
-    platform_commission_total = gross_sales - total_net_earnings
+    platform_commission_total = sum(
+        (Decimal(str(row.platform_fee or row.platform_commission_amount or 0))
+         for row in earning_rows
+         if str(row.settlement_mode or "legacy").lower() == "platform"
+         and str(row.currency or "USD").upper() == "USD"
+         and row.status != EarningStatus.REFUNDED),
+        Decimal("0.00"),
+    )
+    if gross_sales > 0:
+        commission_rate = (platform_commission_total * Decimal("100.00") / gross_sales).quantize(Decimal("0.01"))
 
     # 3. Withdrawn/Paid requests
     stmt_paid = (
@@ -154,6 +173,8 @@ async def calculate_seller_earnings(db: AsyncSession, seller_id: uuid.UUID) -> d
         "available_balance": available_balance,
         "commission_rate": commission_rate,
         "holding_days": holding_days,
+        "settlement_review": settlement_review,
+        "foreign_currency_earnings": foreign_currency_earnings,
     }
 
 
@@ -172,13 +193,11 @@ async def get_seller_earnings(
     holding_delta = timedelta(days=summary["holding_days"])
     comm_rate = summary["commission_rate"]
 
-    # 1. Fetch individual sales ledger
+    # 1. Fetch individual sales ledger using the stored sale terms
     sales_stmt = (
         select(
-            Order.id.label("order_id"),
-            OrderItem.price,
+            CreatorEarning,
             OrderItem.license_type,
-            OrderItem.template_id,
             Template.title.label("template_title"),
             Order.order_number,
             Order.created_at.label("date"),
@@ -186,14 +205,17 @@ async def get_seller_earnings(
             User.email.label("purchaser_email"),
             Payment.gateway_payment_id,
         )
-        .join(Order, OrderItem.order_id == Order.id)
+        .join(Order, CreatorEarning.order_id == Order.id)
+        .join(OrderItem, CreatorEarning.order_item_id == OrderItem.id)
         .outerjoin(Payment, Payment.order_id == Order.id)
-        .join(Template, OrderItem.template_id == Template.id)
+        .join(Template, CreatorEarning.template_id == Template.id)
         .join(User, Order.user_id == User.id)
         .where(
             and_(
+                CreatorEarning.creator_id == current_user.id,
+                cast(CreatorEarning.status, String) != EarningStatus.REFUNDED.name,
                 Order.status == OrderStatus.COMPLETED,
-                Template.seller_id == current_user.id,
+                Payment.status == PaymentStatus.CAPTURED,
                 Order.user_id != current_user.id,
             )
         )
@@ -211,21 +233,26 @@ async def get_seller_earnings(
         if not utr and row.gateway_payment_id and "UTR:" in str(row.gateway_payment_id):
             utr = str(row.gateway_payment_id).split("UTR:")[-1].strip()
 
-        gross_val = Decimal(str(row.price))
-        fee = round(gross_val * (comm_rate / Decimal("100.00")), 2)
-        net_val = gross_val - fee
+        earning = row.CreatorEarning
+        gross_val = Decimal(str(earning.gross_amount or 0))
+        fee = Decimal(str(earning.platform_fee or earning.platform_commission_amount or 0))
+        net_val = Decimal(str(earning.net_creator_earning or earning.creator_net_amount or (gross_val - fee)))
 
         row_date = row.date
         if row_date.tzinfo is None:
             row_date = row_date.replace(tzinfo=timezone.utc)
-        hold_until = row_date + holding_delta
-        is_avail = hold_until <= now_utc
+        hold_until = earning.holding_until or earning.available_at or (row_date + holding_delta)
+        if hold_until.tzinfo is None:
+            hold_until = hold_until.replace(tzinfo=timezone.utc)
+        settlement_mode = str(earning.settlement_mode or "legacy").lower()
+        currency = str(earning.currency or "USD").upper()
+        is_avail = settlement_mode == "platform" and currency == "USD" and hold_until <= now_utc
 
         sale_item = SaleItemResponse(
-            order_id=row.order_id,
-            template_id=row.template_id,
+            order_id=earning.order_id,
+            template_id=earning.template_id,
             template_title=row.template_title,
-            price=row.price,
+            price=gross_val,
             purchaser_email=row.purchaser_email,
             date=row.date,
             order_number=row.order_number,
@@ -236,6 +263,8 @@ async def get_seller_earnings(
             net_creator_earning=net_val,
             holding_until=hold_until,
             is_available=is_avail,
+            currency=currency,
+            settlement_mode=settlement_mode,
         )
         sales.append(sale_item)
 
@@ -246,6 +275,8 @@ async def get_seller_earnings(
                 "buyer_email": row.purchaser_email,
                 "gross": float(gross_val),
                 "net": float(net_val),
+                "currency": currency,
+                "settlement_mode": settlement_mode,
                 "date": row.date.isoformat(),
                 "is_available": is_avail,
             })
@@ -340,6 +371,8 @@ async def get_seller_earnings(
         pending_earnings=summary["pending_earnings"],
         commission_rate=summary["commission_rate"],
         holding_days=summary["holding_days"],
+        settlement_review=summary["settlement_review"],
+        foreign_currency_earnings=summary["foreign_currency_earnings"],
         published_templates_count=published_templates_count,
         pending_templates_count=pending_templates_count,
         total_views=total_views,

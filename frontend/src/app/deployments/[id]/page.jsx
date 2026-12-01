@@ -71,7 +71,7 @@ function ArchitectureTopologyDiagram({ siteData, bundleStats, domainInfo, tokens
       title: "Pre-Flight Auditor",
       sub: `${tokens?.healing_actions_performed || 4} Auto-heals applied`,
       icon: Sparkles,
-      color: "text-[#dfb180]",
+      color: "text-[#f94406]",
       badge: "Healthy",
     },
     {
@@ -89,7 +89,7 @@ function ArchitectureTopologyDiagram({ siteData, bundleStats, domainInfo, tokens
       title: domainInfo?.name || "Edge Host",
       sub: domainInfo?.is_purchased ? "Registered Domain" : "Platform Subdomain",
       icon: Shield,
-      color: "text-[#dfb180]",
+      color: "text-[#f94406]",
       badge: "SSL Enforced",
     },
     {
@@ -107,7 +107,7 @@ function ArchitectureTopologyDiagram({ siteData, bundleStats, domainInfo, tokens
     <div className="deploy-topology-wrapper">
       <div className="flex items-center justify-between flex-wrap gap-2">
         <div className="flex items-center gap-2">
-          <Workflow className="w-4 h-4 text-[#dfb180]" />
+          <Workflow className="w-4 h-4 text-[#f94406]" />
           <h3 className="text-xs font-bold text-white uppercase tracking-wider">
             Live Deployment Architecture &amp; Delivery Topology Graph
           </h3>
@@ -126,7 +126,7 @@ function ArchitectureTopologyDiagram({ siteData, bundleStats, domainInfo, tokens
               <div className="deploy-topology-node active">
                 <div className="deploy-topology-node-header">
                   <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">{st.label}</span>
-                  <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-white/10 text-slate-200">
+                  <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-[#f7f7f5] border border-zinc-200 text-[#111111]">
                     {st.badge}
                   </span>
                 </div>
@@ -211,10 +211,10 @@ function TrafficTimelineGraph({ recentLogs, totalRequests }) {
     <div className="deploy-chart-wrapper">
       <div className="flex items-center justify-between mb-3">
         <div className="flex items-center gap-2">
-          <Activity className="w-4 h-4 text-[#dfb180]" />
+          <Activity className="w-4 h-4 text-[#f94406]" />
           <span className="text-xs font-bold text-white">Live Request Timeline &amp; Traffic Pulse Curve</span>
         </div>
-        <span className="text-[11px] text-[#dfb180] font-mono font-semibold">
+        <span className="text-[11px] text-[#f94406] font-mono font-semibold">
           {httpLogs.length} Verified Hits
         </span>
       </div>
@@ -228,7 +228,7 @@ function TrafficTimelineGraph({ recentLogs, totalRequests }) {
             </linearGradient>
             <linearGradient id="lineGradient" x1="0" y1="0" x2="1" y2="0">
               <stop offset="0%" stopColor="#38bdf8" />
-              <stop offset="50%" stopColor="#c89666" />
+              <stop offset="50%" stopColor="#f94406" />
               <stop offset="100%" stopColor="#10b981" />
             </linearGradient>
           </defs>
@@ -288,7 +288,7 @@ function TrafficTimelineGraph({ recentLogs, totalRequests }) {
               top: `${(hoveredPoint.y / height) * 100}%`,
             }}
           >
-            <div className="font-mono font-bold text-slate-200">
+            <div className="font-mono font-bold text-[#111111]">
               {hoveredPoint.method} {hoveredPoint.path}
             </div>
             <div className="flex items-center gap-2 text-[10px] text-slate-400 mt-0.5">
@@ -304,7 +304,7 @@ function TrafficTimelineGraph({ recentLogs, totalRequests }) {
 
       <div className="flex items-center justify-between text-[10px] text-slate-400 mt-2 font-mono px-2">
         <span>{points[0]?.time.toLocaleTimeString() || "Start"}</span>
-        <span className="text-[#dfb180] font-sans font-semibold">Hover nodes for route telemetry</span>
+        <span className="text-[#f94406] font-sans font-semibold">Hover nodes for route telemetry</span>
         <span>{points[points.length - 1]?.time.toLocaleTimeString() || "Latest"}</span>
       </div>
     </div>
@@ -336,7 +336,7 @@ function HealthDonutChart({ analytics }) {
             <p className="deploy-card-sub">Real HTTP status distribution donut chart</p>
           </div>
         </div>
-        <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
+        <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-500/20 text-emerald-700 border border-emerald-500/40">
           Edge Verified
         </span>
       </div>
@@ -401,7 +401,7 @@ function HealthDonutChart({ analytics }) {
           <div className="deploy-donut-legend-item">
             <div className="flex items-center gap-2">
               <span className="w-2.5 h-2.5 rounded-full bg-emerald-400" />
-              <span className="text-xs text-slate-300 font-semibold">200 OK (Successful)</span>
+              <span className="text-xs text-[#52525b] font-semibold">200 OK (Successful)</span>
             </div>
             <div className="text-right">
               <span className="font-mono text-xs font-bold text-white">{succReq}</span>
@@ -412,17 +412,17 @@ function HealthDonutChart({ analytics }) {
           <div className="deploy-donut-legend-item">
             <div className="flex items-center gap-2">
               <span className="w-2.5 h-2.5 rounded-full bg-amber-400" />
-              <span className="text-xs text-slate-300 font-semibold">4xx / 5xx (Exceptions)</span>
+              <span className="text-xs text-[#52525b] font-semibold">4xx / 5xx (Exceptions)</span>
             </div>
             <div className="text-right">
-              <span className="font-mono text-xs font-bold text-amber-300">{errReq}</span>
+              <span className="font-mono text-xs font-bold text-amber-700">{errReq}</span>
               <span className="text-[10px] text-slate-400 ml-1.5">({errorRate.toFixed(1)}%)</span>
             </div>
           </div>
 
           <div className="p-2 rounded-lg bg-white/5 text-[11px] text-slate-400 flex items-center justify-between">
             <span>Total Requests Analyzed:</span>
-            <span className="font-mono font-bold text-[#dfb180]">{totalReq}</span>
+            <span className="font-mono font-bold text-[#f94406]">{totalReq}</span>
           </div>
         </div>
       </div>
@@ -442,14 +442,14 @@ function TokenRadialGauge({ tokens }) {
   const strokeDash = (pct / 100) * circumference;
 
   return (
-    <div className="p-4 rounded-xl bg-black/40 border border-white/10 flex items-center justify-around gap-6 flex-wrap">
+    <div className="p-4 rounded-xl bg-[#fff8f4] border border-[#f94406]/20 flex items-center justify-around gap-6 flex-wrap">
       {/* Semicircle Gauge */}
       <div className="relative w-36 h-20 flex items-end justify-center">
         <svg className="w-36 h-20 overflow-visible" viewBox="0 0 140 75">
           <defs>
             <linearGradient id="tokenGaugeGradient" x1="0" y1="0" x2="1" y2="0">
-              <stop offset="0%" stopColor="#c89666" />
-              <stop offset="100%" stopColor="#c89666" />
+              <stop offset="0%" stopColor="#f94406" />
+              <stop offset="100%" stopColor="#f94406" />
             </linearGradient>
           </defs>
 
@@ -484,7 +484,7 @@ function TokenRadialGauge({ tokens }) {
 
       <div className="flex-1 min-w-[200px] space-y-1.5 text-xs">
         <div className="flex items-center justify-between">
-          <span className="text-slate-300 font-bold">Autonomous Repair Capacity:</span>
+          <span className="text-[#52525b] font-bold">Autonomous Repair Capacity:</span>
           <span className="text-emerald-400 font-mono font-bold">✓ {current} repairs ready</span>
         </div>
         <p className="text-[11px] text-slate-400 leading-relaxed">
@@ -796,7 +796,7 @@ export default function DeployedWebsiteDetailsPage() {
         <Navbar />
         <div className="deploy-details-container flex items-center justify-center min-h-[60vh]">
           <div className="flex flex-col items-center gap-3">
-            <RefreshCw className="w-8 h-8 text-[#dfb180] animate-spin" />
+            <RefreshCw className="w-8 h-8 text-[#f94406] animate-spin" />
             <p className="text-sm text-slate-400 font-semibold">Loading deployment telemetry &amp; health diagnostics...</p>
           </div>
         </div>
@@ -865,7 +865,7 @@ export default function DeployedWebsiteDetailsPage() {
             className="deploy-back-link"
             title="Go back to previous page"
           >
-            <ArrowLeft className="w-4 h-4 text-[#dfb180]" />
+            <ArrowLeft className="w-4 h-4 text-[#f94406]" />
             <span>Back to Previous Page</span>
           </button>
 
@@ -909,7 +909,7 @@ export default function DeployedWebsiteDetailsPage() {
           <div className="deploy-hero-content">
             <div className="deploy-hero-left">
               <div className="deploy-project-icon-avatar">
-                <Rocket className="w-7 h-7 text-[#dfb180]" />
+                <Rocket className="w-7 h-7 text-[#f94406]" />
               </div>
 
               <div className="deploy-hero-info">
@@ -1005,7 +1005,7 @@ export default function DeployedWebsiteDetailsPage() {
             </div>
 
             <div className="flex items-center gap-2">
-              <span className={`px-2.5 py-1 rounded-full text-xs font-bold ${renewal.is_due_soon ? "bg-amber-500/20 text-amber-300 border border-amber-500/40" : "bg-[#c89666]/20 text-[#dfb180] border border-[#c89666]/40"}`}>
+              <span className={`px-2.5 py-1 rounded-full text-xs font-bold ${renewal.is_due_soon ? "bg-amber-500/20 text-amber-700 border border-amber-500/40" : "bg-[#f94406]/20 text-[#f94406] border border-[#f94406]/40"}`}>
                 {renewal.has_active_subscription
                   ? `⏳ ${renewal.days_remaining} Days Remaining`
                   : "✓ Production Active"}
@@ -1078,7 +1078,7 @@ export default function DeployedWebsiteDetailsPage() {
             onClick={() => setActiveTab("blockers")}
             className={`deploy-tab-btn ${activeTab === "blockers" ? "active" : ""}`}
           >
-            <Coins className="w-4 h-4 text-[#dfb180]" />
+            <Coins className="w-4 h-4 text-[#f94406]" />
             <span>Blockers &amp; Studio Credits</span>
             {blockers.length > 0 && <span className="deploy-tab-badge alert">{blockers.length}</span>}
           </button>
@@ -1112,7 +1112,7 @@ export default function DeployedWebsiteDetailsPage() {
             <div className="deploy-canvas-wrapper">
               <div className="deploy-canvas-toolbar">
                 <div className="flex items-center gap-2">
-                  <span className="text-xs font-bold text-slate-300">Live Production Canvas</span>
+                  <span className="text-xs font-bold text-[#52525b]">Live Production Canvas</span>
                   <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
                 </div>
 
@@ -1171,8 +1171,8 @@ export default function DeployedWebsiteDetailsPage() {
               <div className="deploy-canvas-body">
                 {iframeLoading && (
                   <div className="deploy-canvas-loader">
-                    <RefreshCw className="w-6 h-6 text-[#dfb180] animate-spin" />
-                    <span className="text-xs text-slate-300 font-semibold">Connecting to Edge CDN preview...</span>
+                    <RefreshCw className="w-6 h-6 text-[#f94406] animate-spin" />
+                    <span className="text-xs text-[#52525b] font-semibold">Connecting to Edge CDN preview...</span>
                   </div>
                 )}
                 <iframe
@@ -1210,19 +1210,19 @@ export default function DeployedWebsiteDetailsPage() {
                   </div>
                   <div className="flex justify-between py-1 border-b border-white/5">
                     <span className="text-slate-400">Physical Bundle</span>
-                    <span className="font-mono text-[#dfb180]">
+                    <span className="font-mono text-[#f94406]">
                       {bundleStats.html_pages_count ? `${bundleStats.html_pages_count} Pages (${bundleStats.total_size_formatted})` : (siteData.output_dir || "dist")}
                     </span>
                   </div>
                   <div className="flex justify-between py-1 border-b border-white/5">
                     <span className="text-slate-400">Assets &amp; Code</span>
-                    <span className="font-mono text-slate-300">
+                    <span className="font-mono text-[#52525b]">
                       {bundleStats.css_stylesheets_count || 0} CSS, {bundleStats.js_modules_count || 0} JS, {bundleStats.images_count || 0} Media
                     </span>
                   </div>
                   <div className="flex justify-between py-1 border-b border-white/5">
                     <span className="text-slate-400">SEO Meta Title</span>
-                    <span className="font-medium text-slate-300 truncate max-w-[170px]" title={bundleStats.meta_title || siteData.project_name}>
+                    <span className="font-medium text-[#52525b] truncate max-w-[170px]" title={bundleStats.meta_title || siteData.project_name}>
                       {bundleStats.meta_title || siteData.project_name}
                     </span>
                   </div>
@@ -1237,7 +1237,7 @@ export default function DeployedWebsiteDetailsPage() {
               <div className="deploy-detail-card">
                 <div className="deploy-card-header">
                   <div className="deploy-card-title-wrap">
-                    <Coins className="w-4 h-4 text-[#dfb180]" />
+                    <Coins className="w-4 h-4 text-[#f94406]" />
                     <div>
                       <h3 className="deploy-card-title">Compute &amp; Studio Credits</h3>
                       <p className="deploy-card-sub">Autonomous Healing &amp; Edit Quota</p>
@@ -1246,7 +1246,7 @@ export default function DeployedWebsiteDetailsPage() {
                   <button
                     type="button"
                     onClick={() => setIsTokenModalOpen(true)}
-                    className="text-xs font-bold text-[#dfb180] hover:text-[#dfb180]"
+                    className="text-xs font-bold text-[#f94406] hover:text-[#f94406]"
                   >
                     + Top Up
                   </button>
@@ -1255,7 +1255,7 @@ export default function DeployedWebsiteDetailsPage() {
                 <div className="space-y-3">
                   <div className="flex items-center justify-between">
                     <span className="text-2xl font-black text-white">{tokens.current_ai_credits ?? 10}</span>
-                    <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${tokens.is_low ? "bg-amber-500/20 text-amber-300" : "bg-emerald-500/20 text-emerald-300"}`}>
+                    <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${tokens.is_low ? "bg-amber-500/20 text-amber-700" : "bg-emerald-500/20 text-emerald-700"}`}>
                       {tokens.status_label || "Healthy Balance"}
                     </span>
                   </div>
@@ -1264,9 +1264,9 @@ export default function DeployedWebsiteDetailsPage() {
                     {tokens.workload_status || "Your website source is compiled and running at peak performance."}
                   </p>
 
-                  <div className="p-2.5 rounded-lg bg-white/5 text-[11px] text-slate-300 flex items-center justify-between">
+                  <div className="p-2.5 rounded-lg bg-[#f7f7f5] border border-zinc-200 text-[11px] text-[#52525b] flex items-center justify-between">
                     <span>Autonomous Healing Actions:</span>
-                    <span className="font-bold text-[#dfb180]">{tokens.healing_actions_performed || 0} repairs completed</span>
+                    <span className="font-bold text-[#f94406]">{tokens.healing_actions_performed || 0} repairs completed</span>
                   </div>
                 </div>
               </div>
@@ -1286,15 +1286,15 @@ export default function DeployedWebsiteDetailsPage() {
                 <div className="space-y-2.5 text-xs">
                   <div className="flex justify-between py-1 border-b border-white/5">
                     <span className="text-slate-400">Connected Host</span>
-                    <span className="font-mono text-[#dfb180] truncate max-w-[180px]">{domainInfo.name}</span>
+                    <span className="font-mono text-[#f94406] truncate max-w-[180px]">{domainInfo.name}</span>
                   </div>
                   <div className="flex justify-between py-1 border-b border-white/5">
                     <span className="text-slate-400">Domain Classification</span>
-                    <span className="font-bold text-slate-200">{domainInfo.is_purchased ? "Registered Domain" : domainInfo.type === "custom" ? "Custom Domain" : "Platform Subdomain"}</span>
+                    <span className="font-bold text-[#111111]">{domainInfo.is_purchased ? "Registered Domain" : domainInfo.type === "custom" ? "Custom Domain" : "Platform Subdomain"}</span>
                   </div>
                   <div className="flex justify-between py-1 border-b border-white/5">
                     <span className="text-slate-400">Hosting Tier</span>
-                    <span className="font-bold text-slate-200">{renewal.has_active_subscription ? "Managed Cloud Edge" : "Studio Edge Production Tier"}</span>
+                    <span className="font-bold text-[#111111]">{renewal.has_active_subscription ? "Managed Cloud Edge" : "Studio Edge Production Tier"}</span>
                   </div>
                   <div className="flex justify-between py-1">
                     <span className="text-slate-400">SSL Encryption</span>
@@ -1317,7 +1317,7 @@ export default function DeployedWebsiteDetailsPage() {
                     <span className="terminal-dot yellow" />
                     <span className="terminal-dot green" />
                   </div>
-                  <span className="text-xs font-bold text-slate-300 font-mono">
+                  <span className="text-xs font-bold text-[#52525b] font-mono">
                     {siteData.project_name} — build &amp; runtime telemetry
                   </span>
                 </div>
@@ -1405,11 +1405,11 @@ export default function DeployedWebsiteDetailsPage() {
               <div className="deploy-stat-box">
                 <span className="deploy-stat-label">
                   <span>Total Visitors</span>
-                  <Users className="w-3.5 h-3.5 text-[#dfb180]" />
+                  <Users className="w-3.5 h-3.5 text-[#f94406]" />
                 </span>
                 <span className="deploy-stat-val">{analytics.total_visitors?.toLocaleString() || 0}</span>
                 <span className="deploy-stat-sub text-slate-400">
-                  <Activity className="w-3 h-3 text-[#dfb180]" />
+                  <Activity className="w-3 h-3 text-[#f94406]" />
                   <span>{analytics.visitors_subtitle || "Verified from server logs"}</span>
                 </span>
               </div>
@@ -1460,7 +1460,7 @@ export default function DeployedWebsiteDetailsPage() {
               <div className="deploy-detail-card">
                 <div className="deploy-card-header">
                   <div className="deploy-card-title-wrap">
-                    <Globe className="w-4 h-4 text-[#dfb180]" />
+                    <Globe className="w-4 h-4 text-[#f94406]" />
                     <div>
                       <h3 className="deploy-card-title">Traffic Referrers &amp; Channels</h3>
                       <p className="deploy-card-sub">Live verified access routes</p>
@@ -1472,8 +1472,8 @@ export default function DeployedWebsiteDetailsPage() {
                   {(analytics.traffic_sources || []).map((src) => (
                     <div key={src.source} className="deploy-bar-item">
                       <div className="deploy-bar-header">
-                        <span className="font-semibold text-slate-300">{src.source}</span>
-                        <span className="font-mono text-[#dfb180] font-bold">{src.percentage}% ({src.visitors || 0} hits)</span>
+                        <span className="font-semibold text-[#52525b]">{src.source}</span>
+                        <span className="font-mono text-[#f94406] font-bold">{src.percentage}% ({src.visitors || 0} hits)</span>
                       </div>
                       <div className="deploy-progress-track">
                         <div className="deploy-progress-fill" style={{ width: `${src.percentage}%` }} />
@@ -1499,7 +1499,7 @@ export default function DeployedWebsiteDetailsPage() {
                   {(analytics.device_breakdown || []).map((dev) => (
                     <div key={dev.device} className="deploy-bar-item">
                       <div className="deploy-bar-header">
-                        <span className="font-semibold text-slate-300">{dev.device}</span>
+                        <span className="font-semibold text-[#52525b]">{dev.device}</span>
                         <span className="font-mono text-sky-300 font-bold">{dev.percentage}%</span>
                       </div>
                       <div className="deploy-progress-track">
@@ -1517,7 +1517,7 @@ export default function DeployedWebsiteDetailsPage() {
               <div className="deploy-detail-card">
                 <div className="deploy-card-header">
                   <div className="deploy-card-title-wrap">
-                    <FileText className="w-4 h-4 text-[#dfb180]" />
+                    <FileText className="w-4 h-4 text-[#f94406]" />
                     <div>
                       <h3 className="deploy-card-title">Most Visited Pages</h3>
                       <p className="deploy-card-sub">Real HTTP request counts per route</p>
@@ -1532,8 +1532,8 @@ export default function DeployedWebsiteDetailsPage() {
                     (analytics.top_pages || []).map((p) => (
                       <div key={p.page} className="deploy-bar-item">
                         <div className="deploy-bar-header">
-                          <span className="font-mono text-slate-200 text-xs font-semibold">{p.page}</span>
-                          <span className="font-mono text-[#dfb180] text-xs font-bold">{p.views} views ({p.percentage}%)</span>
+                          <span className="font-mono text-[#111111] text-xs font-semibold">{p.page}</span>
+                          <span className="font-mono text-[#f94406] text-xs font-bold">{p.views} views ({p.percentage}%)</span>
                         </div>
                         <div className="deploy-progress-track">
                           <div className="deploy-progress-fill" style={{ width: `${p.percentage}%` }} />
@@ -1593,7 +1593,7 @@ export default function DeployedWebsiteDetailsPage() {
                           <h4 className="deploy-incident-title">{inc.title}</h4>
                         </div>
                         <div className="flex items-center gap-2">
-                          <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                          <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase bg-emerald-500/20 text-emerald-700 border border-emerald-500/30">
                             Fixed by {inc.resolved_by || "Auto-Heal Engine"}
                           </span>
                           <span className="text-[11px] text-slate-500">
@@ -1644,7 +1644,7 @@ export default function DeployedWebsiteDetailsPage() {
                   <CheckCircle2 className="w-8 h-8 text-emerald-400 flex-shrink-0" />
                   <div>
                     <h4 className="font-bold text-white text-sm">All Systems Clear — Zero Blockers</h4>
-                    <p className="text-xs text-slate-300 mt-0.5">
+                    <p className="text-xs text-[#52525b] mt-0.5">
                       Your website build passed all compliance checks, DNS is actively serving edge traffic, and SSL is enforced.
                     </p>
                   </div>
@@ -1665,11 +1665,11 @@ export default function DeployedWebsiteDetailsPage() {
                         <div>
                           <div className="flex items-center gap-2">
                             <h4 className="font-bold text-white text-sm">{blk.title}</h4>
-                            <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${blk.severity === "critical" ? "bg-rose-500/20 text-rose-300" : "bg-amber-500/20 text-amber-300"}`}>
+                            <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${blk.severity === "critical" ? "bg-rose-500/20 text-rose-300" : "bg-amber-500/20 text-amber-700"}`}>
                               {blk.severity || "warning"}
                             </span>
                           </div>
-                          <p className="text-xs text-slate-300 mt-0.5">{blk.description}</p>
+                          <p className="text-xs text-[#52525b] mt-0.5">{blk.description}</p>
                         </div>
                       </div>
 
@@ -1695,7 +1695,7 @@ export default function DeployedWebsiteDetailsPage() {
               <div className="deploy-token-hero">
                 <div>
                   <div className="flex items-center gap-2">
-                    <Coins className="w-5 h-5 text-[#dfb180]" />
+                    <Coins className="w-5 h-5 text-[#f94406]" />
                     <h3 className="text-lg font-bold text-white">Automation Tokens &amp; Studio Credit Balance</h3>
                   </div>
                   <p className="text-xs text-slate-400 mt-1 max-w-lg">
@@ -1707,7 +1707,7 @@ export default function DeployedWebsiteDetailsPage() {
                   <div className="deploy-token-number">
                     {tokens.current_ai_credits ?? 10} <span>/ 50 credits</span>
                   </div>
-                  <span className="text-xs text-[#dfb180] font-semibold">Active monthly allowance</span>
+                  <span className="text-xs text-[#f94406] font-semibold">Active monthly allowance</span>
                 </div>
               </div>
 
@@ -1736,7 +1736,7 @@ export default function DeployedWebsiteDetailsPage() {
             <div className="deploy-detail-card">
               <div className="deploy-card-header">
                 <div className="deploy-card-title-wrap">
-                  <Globe className="w-4 h-4 text-[#dfb180]" />
+                  <Globe className="w-4 h-4 text-[#f94406]" />
                   <div>
                     <h3 className="deploy-card-title">Domain Configuration</h3>
                     <p className="deploy-card-sub">
@@ -1749,7 +1749,7 @@ export default function DeployedWebsiteDetailsPage() {
                   </div>
                 </div>
 
-                <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
+                <span className="px-2.5 py-1 rounded-full text-xs font-bold bg-emerald-500/20 text-emerald-700 border border-emerald-500/40">
                   {domainInfo.is_purchased ? "GoDaddy Registered" : domainInfo.type === "custom" ? "Custom Domain" : "Default Subdomain"}
                 </span>
               </div>
@@ -1769,7 +1769,7 @@ export default function DeployedWebsiteDetailsPage() {
 
                 {/* DNS Instructions Table */}
                 <div>
-                  <h4 className="text-xs font-bold text-slate-300 mb-2">DNS Records on Edge CDN</h4>
+                  <h4 className="text-xs font-bold text-[#52525b] mb-2">DNS Records on Edge CDN</h4>
                   <div className="overflow-x-auto rounded-xl border border-white/10">
                     <table className="deploy-dns-table">
                       <thead>
@@ -1788,7 +1788,7 @@ export default function DeployedWebsiteDetailsPage() {
                               <span className="deploy-dns-type-tag">{rec.type}</span>
                             </td>
                             <td className="font-mono font-bold">{rec.host}</td>
-                            <td className="font-mono text-[#dfb180]">{rec.target}</td>
+                            <td className="font-mono text-[#f94406]">{rec.target}</td>
                             <td className="text-slate-400">{rec.ttl}</td>
                             <td>
                               <span className="text-emerald-400 font-semibold text-xs">✓ Verified</span>
@@ -1822,7 +1822,7 @@ export default function DeployedWebsiteDetailsPage() {
                       ? new Date(renewal.current_period_end).toLocaleDateString()
                       : "Active / Zero-Downtime Edge"}
                   </span>
-                  <span className={`deploy-stat-sub ${renewal.has_active_subscription ? "text-amber-400 font-bold" : "text-[#dfb180] font-semibold"}`}>
+                  <span className={`deploy-stat-sub ${renewal.has_active_subscription ? "text-amber-400 font-bold" : "text-[#f94406] font-semibold"}`}>
                     {renewal.has_active_subscription
                       ? `⏳ Renews in ${renewal.days_remaining} Days`
                       : "✓ Production Active"}
@@ -1842,7 +1842,7 @@ export default function DeployedWebsiteDetailsPage() {
                   <span className="deploy-stat-val text-lg">
                     {renewal.has_active_subscription ? "Stripe Subscription" : "Production Edge Active"}
                   </span>
-                  <span className={`text-[11px] font-semibold ${renewal.has_active_subscription ? "text-emerald-400" : "text-[#dfb180]"}`}>
+                  <span className={`text-[11px] font-semibold ${renewal.has_active_subscription ? "text-emerald-400" : "text-[#f94406]"}`}>
                     {renewal.has_active_subscription ? "✓ Auto-Renew Active" : "No Charges Pending"}
                   </span>
                 </div>
@@ -1861,7 +1861,7 @@ export default function DeployedWebsiteDetailsPage() {
             <div className="deploy-detail-card">
               <div className="deploy-card-header">
                 <div className="deploy-card-title-wrap">
-                  <CheckSquare className="w-4 h-4 text-[#dfb180]" />
+                  <CheckSquare className="w-4 h-4 text-[#f94406]" />
                   <div>
                     <h3 className="deploy-card-title">Production Readiness Checklist</h3>
                     <p className="deploy-card-sub">
@@ -1923,7 +1923,7 @@ export default function DeployedWebsiteDetailsPage() {
           <div className="deploy-modal-card" onClick={(e) => e.stopPropagation()}>
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <Coins className="w-5 h-5 text-[#dfb180]" />
+                <Coins className="w-5 h-5 text-[#f94406]" />
                 <h3 className="text-base font-bold text-white">Top Up Studio Credits</h3>
               </div>
               <button
@@ -1935,7 +1935,7 @@ export default function DeployedWebsiteDetailsPage() {
               </button>
             </div>
 
-            <p className="text-xs text-slate-300">
+            <p className="text-xs text-[#52525b]">
               Select an automation token package to fuel autonomous error healing, Smart Fill copy generations, and custom backend APIs.
             </p>
 
@@ -1948,11 +1948,11 @@ export default function DeployedWebsiteDetailsPage() {
                 <div
                   key={pack.id}
                   onClick={() => setSelectedTokenPack(pack.id)}
-                  className={`p-3 rounded-xl border text-center cursor-pointer transition-all ${selectedTokenPack === pack.id ? "border-[#c89666] bg-[#c89666]/20" : "border-white/10 bg-white/5 hover:border-white/20"}`}
+                  className={`p-3 rounded-xl border text-center cursor-pointer transition-all ${selectedTokenPack === pack.id ? "border-[#f94406] bg-[#f94406]/20" : "border-white/10 bg-white/5 hover:border-white/20"}`}
                 >
                   <span className="text-xs text-slate-400 uppercase font-bold">{pack.label}</span>
                   <div className="text-xl font-black text-white my-1">+{pack.amount}</div>
-                  <span className="text-xs text-[#dfb180] font-bold">{pack.price} · One-time</span>
+                  <span className="text-xs text-[#f94406] font-bold">{pack.price} · One-time</span>
                 </div>
               ))}
             </div>
@@ -1988,7 +1988,7 @@ export default function DeployedWebsiteDetailsPage() {
               </button>
             </div>
 
-            <p className="text-xs text-slate-300">
+            <p className="text-xs text-[#52525b]">
               Enter your Google Analytics Measurement ID (e.g. <code>G-XXXXXX</code>) or Plausible Domain to track visitors:
             </p>
 
@@ -1997,7 +1997,7 @@ export default function DeployedWebsiteDetailsPage() {
               placeholder="e.g. G-847291240"
               value={trackingTagInput}
               onChange={(e) => setTrackingTagInput(e.target.value)}
-              className="w-full bg-white/5 border border-white/10 rounded-lg p-2.5 text-sm text-white font-mono outline-none focus:border-[#c89666]"
+              className="w-full bg-white/5 border border-white/10 rounded-lg p-2.5 text-sm text-white font-mono outline-none focus:border-[#f94406]"
             />
 
             <button

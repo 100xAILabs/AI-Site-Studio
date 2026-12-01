@@ -14,7 +14,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import List, Optional, Dict, Any, Union
-from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, status, Query, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, status, Query, Request, Response
 from sqlalchemy import select, desc, or_, func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -52,6 +52,52 @@ from pydantic import BaseModel, Field, field_validator
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+
+
+async def _reserve_deployment_credits(db: AsyncSession, user: User, operation: str, **kwargs):
+    """Atomically charge a deployment/editor action before its work starts."""
+    from app.services.entitlement_service import EntitlementService
+
+    entitlements = EntitlementService(db)
+    deducted, message, cost, _ = await entitlements.deduct_ai_credits(
+        user=user,
+        operation=operation,
+        **kwargs,
+    )
+    if not deducted:
+        raise HTTPException(status_code=402, detail=message)
+    allocation = dict(getattr(user, "_last_ai_credit_allocation", {}))
+    await db.commit()
+    return entitlements, operation, cost, allocation
+
+
+async def _refund_deployment_credits(db: AsyncSession, user: User, reservation) -> None:
+    """Refund a reserved action that failed before producing a usable result."""
+    entitlements, operation, cost, allocation = reservation
+    try:
+        await entitlements.refund_ai_credits(
+            user=user,
+            operation=operation,
+            credits=cost,
+            allocation=allocation,
+            metadata={"reason": "operation_failed"},
+        )
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        logger.exception("Failed to refund deployment action credits for user %s", user.id)
+
+
+def _enqueue_deployment_pipeline(deployment_id: uuid.UUID, version_str: str) -> None:
+    """Persist long-running deployment work in Celery for worker recovery."""
+    try:
+        from app.tasks.deployment_tasks import run_deployment_pipeline
+
+        run_deployment_pipeline.apply_async(args=[str(deployment_id), version_str])
+    except Exception:
+        # The recovery sweep picks up the still-queued database row if Redis or
+        # the broker is temporarily unavailable during request handling.
+        logger.exception("Deployment %s remains queued because enqueue failed", deployment_id)
 
 
 def _is_platform_admin(user: User) -> bool:
@@ -1455,7 +1501,6 @@ async def validate_deployment_environment(
 @router.post("/", response_model=DeploymentResponse, status_code=status.HTTP_201_CREATED, include_in_schema=False)
 async def create_deployment(
     payload: DeploymentCreate,
-    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -1535,23 +1580,27 @@ async def create_deployment(
             existing_stmt = existing_stmt.where(
                 func.lower(Deployment.project_name) == payload.project_name.strip().lower()
             )
-        existing_res = await db.execute(existing_stmt.order_by(Deployment.created_at.desc()))
+        existing_res = await db.execute(existing_stmt.order_by(Deployment.created_at.desc()).with_for_update())
         existing_deployment = existing_res.scalars().first()
 
         if existing_deployment:
+            if existing_deployment.status in {"queued", "building"}:
+                raise HTTPException(status_code=409, detail="This site already has a deployment in progress. Please wait for it to finish.")
             if payload.use_tokens and not is_pro and not is_extreme and not _is_platform_admin(current_user):
                 from app.services.entitlement_service import EntitlementService
                 ent_redep = EntitlementService(db)
                 can_tok, tok_reason, _ = await ent_redep.check_ai_generation_entitlement(current_user, "site_deployment")
                 if not can_tok:
                     raise HTTPException(status_code=402, detail=tok_reason)
-                await ent_redep.deduct_ai_credits(
+                deducted, message, _, _ = await ent_redep.deduct_ai_credits(
                     user=current_user,
                     operation="site_deployment",
                     deployment_id=existing_deployment.id,
                     provider="system",
                     model_name="deployment",
                 )
+                if not deducted:
+                    raise HTTPException(status_code=402, detail=message)
             # Update existing deployment with newly supplied configuration details
             if payload.project_name and payload.project_name.strip():
                 existing_deployment.project_name = payload.project_name.strip()
@@ -1621,7 +1670,7 @@ async def create_deployment(
             await db.commit()
             await db.refresh(existing_deployment)
 
-            background_tasks.add_task(DeploymentService.run_deployment_pipeline, existing_deployment.id, next_ver)
+            _enqueue_deployment_pipeline(existing_deployment.id, next_ver)
             return existing_deployment
 
     # Check active website allowances and tier policies via central EntitlementService
@@ -1681,27 +1730,42 @@ async def create_deployment(
             if not ok_tok:
                 raise HTTPException(status_code=402, detail=tok_err)
 
-        deployment = await service.create_deployment(
-            user=current_user,
-            project_name=payload.project_name,
-            template_id=payload.template_id,
-            provider_type=payload.provider or "local",
-            build_command=payload.build_command or "npm run build",
-            output_dir=payload.output_dir or "dist",
-            env_vars=payload.env_vars,
-            site_id=custom_site_id,
-            creator_branding=payload.creator_branding,
-            creator_slug=payload.creator_slug,
-        )
+        deployment_credit_reservation = None
         if use_token_deploy and not is_pro and not is_extreme and not _is_platform_admin(current_user):
-            await ent_svc.deduct_ai_credits(
+            deducted, message, token_cost, _ = await ent_svc.deduct_ai_credits(
                 user=current_user,
                 operation="site_deployment",
-                deployment_id=deployment.id,
                 provider="system",
                 model_name="deployment",
             )
+            if not deducted:
+                raise HTTPException(status_code=402, detail=message)
+            deployment_credit_reservation = (
+                ent_svc,
+                "site_deployment",
+                token_cost,
+                dict(getattr(current_user, "_last_ai_credit_allocation", {})),
+            )
             await db.commit()
+
+        try:
+            deployment = await service.create_deployment(
+                user=current_user,
+                project_name=payload.project_name,
+                template_id=payload.template_id,
+                provider_type=payload.provider or "local",
+                build_command=payload.build_command or "npm run build",
+                output_dir=payload.output_dir or "dist",
+                env_vars=payload.env_vars,
+                site_id=custom_site_id,
+                creator_branding=payload.creator_branding,
+                creator_slug=payload.creator_slug,
+            )
+        except Exception:
+            if deployment_credit_reservation:
+                await _refund_deployment_credits(db, current_user, deployment_credit_reservation)
+            raise
+        if deployment_credit_reservation:
             await db.refresh(deployment)
         # Apply 7-day trial window only for unpurchased Free-tier trials (not commercial licenses or token-funded deploys)
         elif not is_pro and not is_extreme and not _is_platform_admin(current_user) and not has_commercial_license and not use_token_deploy:
@@ -1731,7 +1795,7 @@ async def create_deployment(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     # Launch asynchronous build worker
-    background_tasks.add_task(DeploymentService.run_deployment_pipeline, deployment.id, "v1.0")
+    _enqueue_deployment_pipeline(deployment.id, "v1.0")
 
     return deployment
 
@@ -2132,7 +2196,6 @@ async def get_deployment_full_details(
 @router.post("/{deployment_id}/redeploy", response_model=DeploymentResponse)
 async def redeploy_deployment(
     deployment_id: uuid.UUID,
-    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -2144,7 +2207,7 @@ async def redeploy_deployment(
         deployment = await service.redeploy(current_user, deployment_id)
         from app.api.v1.routes.site_router import invalidate_site_cache
         invalidate_site_cache(site_id=deployment.site_id, subdomain=deployment.subdomain, domain=deployment.custom_domain)
-        background_tasks.add_task(DeploymentService.run_deployment_pipeline, deployment.id, deployment.current_version)
+        _enqueue_deployment_pipeline(deployment.id, deployment.current_version)
         return deployment
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -2153,7 +2216,6 @@ async def redeploy_deployment(
 @router.post("/{deployment_id}/self-heal")
 async def self_heal_deployment(
     deployment_id: uuid.UUID,
-    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -2166,11 +2228,13 @@ async def self_heal_deployment(
     import re
 
     service = DeploymentService(db)
-    stmt = select(Deployment).where(Deployment.id == deployment_id, Deployment.user_id == current_user.id)
+    stmt = select(Deployment).where(Deployment.id == deployment_id, Deployment.user_id == current_user.id).with_for_update()
     res = await db.execute(stmt)
     deployment = res.scalar_one_or_none()
     if not deployment:
         raise HTTPException(status_code=404, detail="Deployment not found or access denied.")
+    if deployment.status in {"queued", "building"}:
+        raise HTTPException(status_code=409, detail="This site already has a deployment in progress.")
 
     # Auto-Heal Tier Access & Site Allowance Check via EntitlementService
     from app.services.entitlement_service import EntitlementService
@@ -2183,13 +2247,15 @@ async def self_heal_deployment(
     if not can_ai:
         raise HTTPException(status_code=402, detail=ai_reason or "Insufficient AI credits for Auto-Heal (5 credits required).")
 
-    await ent_svc.deduct_ai_credits(
+    deducted, message, _, _ = await ent_svc.deduct_ai_credits(
         user=current_user,
         operation="auto_heal",
         deployment_id=deployment.id,
         provider="gemini",
         model_name="gemini-1.5-flash",
     )
+    if not deducted:
+        raise HTTPException(status_code=402, detail=message)
 
     deployment.is_auto_heal_active = True
     await db.commit()
@@ -2203,13 +2269,14 @@ async def self_heal_deployment(
     else:
         next_ver = "v1.1"
 
+    deployment.current_version = next_ver
     deployment.status = "queued"
     deployment.logs = (deployment.logs or "") + f"[{datetime.now().strftime('%H:%M:%S')}] [SELF-HEAL] 🩺 Manual Self-Healing triggered by user. Queueing version {next_ver}...\n"
     await db.commit()
     await service.log_event(deployment.id, "SELF-HEAL", f"Manual Self-Healing triggered for version {next_ver}.")
 
     # Launch pipeline with audit & self-healing active
-    background_tasks.add_task(DeploymentService.run_deployment_pipeline, deployment.id, next_ver)
+    _enqueue_deployment_pipeline(deployment.id, next_ver)
 
     return {
         "success": True,
@@ -2942,15 +3009,17 @@ async def save_deployment_file(
     if deployment.user_id != current_user.id and not is_admin:
         raise HTTPException(status_code=403, detail="Access denied: You do not own this deployment.")
 
+    edit_reservation = None
     if not is_admin:
         from app.services.entitlement_service import EntitlementService
         ent_svc = EntitlementService(db)
         can_save, reason, _ = await ent_svc.check_ai_generation_entitlement(current_user, "code_edit")
         if not can_save:
             raise HTTPException(status_code=402, detail=reason or "Insufficient AI credits (2 credits required to save code).")
-        await ent_svc.deduct_ai_credits(
-            user=current_user,
-            operation="code_edit",
+        edit_reservation = await _reserve_deployment_credits(
+            db,
+            current_user,
+            "code_edit",
             deployment_id=deployment.id,
             credits_override=2,
             provider="system",
@@ -2959,13 +3028,20 @@ async def save_deployment_file(
 
     user_label = "Admin" if is_admin else f"Owner ({current_user.email or current_user.name or 'User'})"
     healing_service = DeploymentHealingService(db)
-    success, msg = await healing_service.save_file(
-        deployment=deployment,
-        relative_path=file_path,
-        content=content,
-        user_or_admin_label=user_label,
-    )
+    try:
+        success, msg = await healing_service.save_file(
+            deployment=deployment,
+            relative_path=file_path,
+            content=content,
+            user_or_admin_label=user_label,
+        )
+    except Exception:
+        if edit_reservation:
+            await _refund_deployment_credits(db, current_user, edit_reservation)
+        raise
     if not success:
+        if edit_reservation:
+            await _refund_deployment_credits(db, current_user, edit_reservation)
         raise HTTPException(status_code=400, detail=msg)
 
     # Invalidate site resolution cache timestamp so clean state is served
@@ -3030,22 +3106,30 @@ async def ai_edit_deployment(
             detail=f"Insufficient AI credits (have {current_user.ai_credits or 0}, need {token_credits} credits based on prompt tokens)."
         )
 
-    await ent_svc.deduct_ai_credits(
-        user=current_user,
-        operation="ai_edit",
-        deployment_id=deployment.id,
-        credits_override=token_credits,
-        provider="gemini" if "gemini" in (payload.model or "") else "openai",
-        model_name=payload.model or "gemini-1.5-flash",
-        metadata={"prompt": payload.prompt[:100], "file_path": payload.file_path, "credits": token_credits},
-    )
+    ai_edit_reservation = None
+    if not is_admin:
+        ai_edit_reservation = await _reserve_deployment_credits(
+            db,
+            current_user,
+            "ai_edit",
+            deployment_id=deployment.id,
+            credits_override=token_credits,
+            provider="gemini" if "gemini" in (payload.model or "") else "openai",
+            model_name=payload.model or "gemini-1.5-flash",
+            metadata={"prompt": payload.prompt[:100], "file_path": payload.file_path, "credits": token_credits},
+        )
 
-    result = await ai_service.edit_website_with_ai(
-        files_dict=files_dict,
-        prompt=payload.prompt,
-        target_file=payload.file_path,
-        model_name=payload.model,
-    )
+    try:
+        result = await ai_service.edit_website_with_ai(
+            files_dict=files_dict,
+            prompt=payload.prompt,
+            target_file=payload.file_path,
+            model_name=payload.model,
+        )
+    except Exception:
+        if ai_edit_reservation:
+            await _refund_deployment_credits(db, current_user, ai_edit_reservation)
+        raise
 
     patched_paths = []
     user_label = "Admin" if is_admin else f"Owner ({current_user.email or current_user.name or 'User'})"

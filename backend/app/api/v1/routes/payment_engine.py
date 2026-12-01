@@ -9,8 +9,12 @@ Features:
 """
 
 import logging
+import uuid
+from decimal import Decimal
 from typing import Dict, Any, Optional
-from fastapi import APIRouter, HTTPException, Request, status, Header
+from fastapi import APIRouter, Depends, HTTPException, Request, status, Header
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 from app.schemas.payment_scaffold import (
     ScaffoldCheckoutRequest,
     ScaffoldCheckoutResponse,
@@ -20,11 +24,16 @@ from app.schemas.payment_scaffold import (
 )
 from app.services.payment_engine import (
     payment_engine,
-    PaymentOrderPayload,
-    PaymentItem,
     SignatureVerifyPayload,
     OrderStatus,
+    PaymentConfigurationError,
 )
+from app.core.database import get_db
+from app.core.dependencies import get_current_user, require_admin
+from app.models.user import User
+from app.models.order import Order
+from app.models.payment import PaymentGateway
+from app.schemas.payment import PaymentInitRequest
 
 logger = logging.getLogger("app.api.v1.routes.payment_engine")
 
@@ -36,8 +45,11 @@ router = APIRouter(tags=["Payment Engine & Checkout"])
     summary="Verify Payment Gateway Configuration",
     description="Inspects active Stripe, Razorpay, or Mock payment gateway credentials and readiness.",
 )
-async def verify_payment_config():
-    adapter = payment_engine.get_adapter()
+async def verify_payment_config(current_admin: User = Depends(require_admin)):
+    try:
+        adapter = payment_engine.get_adapter()
+    except PaymentConfigurationError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
     return adapter.verify_config()
 
 
@@ -48,46 +60,69 @@ async def verify_payment_config():
     summary="Create Checkout Session / Payment Order",
     description="Initializes a Stripe Checkout Session or Razorpay Order with order metadata.",
 )
-async def create_checkout_session(payload: ScaffoldCheckoutRequest):
-    items = [
-        PaymentItem(
-            name=it.name,
-            unit_amount=it.unit_amount,
-            quantity=it.quantity,
-            description=it.description,
-        )
-        for it in payload.items
-    ]
+async def create_checkout_session(
+    payload: ScaffoldCheckoutRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Create a checkout only for the authenticated owner's persisted order."""
+    if not payload.order_id:
+        raise HTTPException(status_code=400, detail="A Site Studio order ID is required.")
+    try:
+        order_uuid = uuid.UUID(str(payload.order_id))
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=400, detail="Invalid order ID.")
 
-    order_payload = PaymentOrderPayload(
-        order_id=payload.order_id or f"ord_{int(1000000000 + 9000000000 * 0.1)}",
-        amount=payload.amount,
-        currency=payload.currency,
-        items=items,
-        customer_email=payload.customer_email,
-        customer_name=payload.customer_name,
-        customer_phone=payload.customer_phone,
-        seller_id=payload.seller_id or payload.metadata.get("seller_id"),
-        destination_account=payload.destination_account or payload.metadata.get("destination_account"),
-        platform_fee_percent=payload.platform_fee_percent,
-        metadata=payload.metadata,
-        success_url=payload.success_url,
-        cancel_url=payload.cancel_url,
+    order = await db.scalar(select(Order).where(Order.id == order_uuid).with_for_update())
+    if not order or order.user_id != current_user.id:
+        raise HTTPException(status_code=404, detail="Order not found")
+    if str(getattr(order.status, "value", order.status)).lower() != "pending":
+        raise HTTPException(status_code=409, detail="This order is not awaiting payment.")
+
+    order_currency = str((order.extra_metadata or {}).get("currency") or "USD").upper()
+    if payload.amount.quantize(Decimal("0.01")) != Decimal(str(order.total)).quantize(Decimal("0.01")):
+        raise HTTPException(status_code=400, detail="Checkout amount must match the stored order total.")
+    if str(payload.currency or "USD").upper() != order_currency:
+        raise HTTPException(status_code=400, detail="Checkout currency must match the stored order currency.")
+
+    # Payout recipients and fees are derived from the purchased template by the
+    # canonical payment route. Client-supplied seller/Connect values are ignored.
+    provider = str(payload.provider or "stripe").strip().lower()
+    try:
+        gateway = PaymentGateway(provider)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Unsupported payment provider.") from exc
+    if gateway not in (PaymentGateway.STRIPE, PaymentGateway.RAZORPAY):
+        raise HTTPException(status_code=400, detail="Choose Stripe or Razorpay for checkout.")
+    if gateway == PaymentGateway.STRIPE and order_currency != "USD":
+        raise HTTPException(status_code=400, detail="Stripe checkout is configured for USD orders. Choose Razorpay for this order's currency.")
+
+    from app.api.v1.routes.payment import initiate_payment
+
+    payment_response = await initiate_payment(
+        PaymentInitRequest(order_id=str(order.id), gateway=gateway),
+        request,
+        db,
+        current_user,
     )
-
-    result = await payment_engine.initiate_checkout(order_payload, provider=payload.provider)
+    result_success = bool(payment_response.gateway_order_id and payment_response.gateway_order_id != "free_completed")
+    result_provider = gateway.value
+    result_session_id = payment_response.gateway_order_id
+    result_checkout_url = payment_response.checkout_url or ""
+    result_amount = float(Decimal(str(payment_response.amount)) / Decimal("100"))
+    result_currency = payment_response.currency
+    result_publishable_key = payment_response.key_id
     return ScaffoldCheckoutResponse(
-        success=result.success,
-        provider=result.provider,
-        order_id=result.order_id,
-        session_id=result.session_id,
-        checkout_url=result.checkout_url,
-        amount=result.amount,
-        currency=result.currency,
-        publishable_key=result.publishable_key,
-        client_secret=result.client_secret,
-        metadata=result.metadata,
-        error=result.error,
+        success=result_success,
+        provider=result_provider,
+        order_id=str(order.id),
+        session_id=result_session_id,
+        checkout_url=result_checkout_url,
+        amount=result_amount,
+        currency=result_currency,
+        publishable_key=result_publishable_key,
+        metadata={"purchase_type": "marketplace_order", "order_id": str(order.id)},
     )
 
 
@@ -98,14 +133,43 @@ async def create_checkout_session(payload: ScaffoldCheckoutRequest):
     summary="Verify Payment Signature",
     description="Cryptographically verifies payment capture from client redirect or callback.",
 )
-async def verify_payment_signature(payload: ScaffoldVerifyRequest):
+async def verify_payment_signature(
+    payload: ScaffoldVerifyRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    from app.models.payment import Payment
+
+    # Ensure authenticated caller owns the order/payment when mapped to a Site Studio record
+    try:
+        order_uuid = uuid.UUID(str(payload.order_id))
+        order = await db.scalar(select(Order).where(Order.id == order_uuid))
+    except (ValueError, TypeError):
+        order = None
+
+    if not order:
+        payment = await db.scalar(
+            select(Payment).where(
+                (Payment.gateway_order_id == payload.order_id)
+                | (Payment.gateway_payment_id == payload.payment_id)
+            )
+        )
+        if payment:
+            order = await db.scalar(select(Order).where(Order.id == payment.order_id))
+
+    if not order or order.user_id != current_user.id:
+        raise HTTPException(status_code=404, detail="Order not found")
+
     sig_payload = SignatureVerifyPayload(
         order_id=payload.order_id,
         payment_id=payload.payment_id,
         signature=payload.signature,
         provider=payload.provider,
     )
-    result = await payment_engine.verify_signature(sig_payload)
+    try:
+        result = await payment_engine.verify_signature(sig_payload)
+    except PaymentConfigurationError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
     return ScaffoldVerifyResponse(
         valid=result.valid,
         order_id=result.order_id,

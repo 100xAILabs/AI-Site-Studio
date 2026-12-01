@@ -54,9 +54,7 @@ async def get_current_user_optional(
         token = credentials.credentials
     if not token:
         token = (
-            request.query_params.get("token")
-            or request.query_params.get("access_token")
-            or request.cookies.get("access_token")
+            request.cookies.get("access_token")
             or request.cookies.get("token")
         )
     if token:

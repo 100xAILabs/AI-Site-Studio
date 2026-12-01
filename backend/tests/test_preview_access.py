@@ -79,7 +79,7 @@ async def test_capability_token_required_for_draft(client: AsyncClient, sample_t
     tmpl = sample_template_with_files
 
     # 1. Request without token: must be rejected with 403 Forbidden
-    res_no_token = await client.get(f"/api/v1/preview/live/{tmpl.id}")
+    res_no_token = await client.get(f"/api/v1/preview/live/{tmpl.id}/")
     assert res_no_token.status_code == 403
 
     # 2. Request with valid capability token in URL: succeeds

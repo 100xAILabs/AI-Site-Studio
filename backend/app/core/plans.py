@@ -187,6 +187,9 @@ AI_OPERATION_CREDIT_COSTS: Dict[str, int] = {
     "image_generation": 3,
     "content_generation": 1,
     "color_palette": 1,
+    "template_recommendation": 1,
+    "text_to_speech": 2,
+    "ai_stream": 5,
 }
 
 

@@ -23,6 +23,7 @@ class OrderCreate(BaseModel):
     notes: Optional[str] = None
     country_code: Optional[str] = "US"
     creator_slug: Optional[str] = None
+    marketplace_cart_checkout: bool = False
     buyer_email: Optional[str] = None
     buyer_name: Optional[str] = None
 

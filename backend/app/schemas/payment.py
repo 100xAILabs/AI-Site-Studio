@@ -42,6 +42,7 @@ class PaymentVerifyResponse(BaseModel):
     success: bool
     message: str
     order_id: Optional[str] = None
+    status: Optional[str] = None
 
 
 class PurchaseTokensRequest(BaseModel):

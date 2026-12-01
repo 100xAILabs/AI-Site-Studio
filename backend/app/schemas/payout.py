@@ -21,6 +21,8 @@ class SaleItemResponse(BaseModel):
     net_creator_earning: Optional[Decimal] = None
     holding_until: Optional[datetime] = None
     is_available: Optional[bool] = None
+    currency: str = "USD"
+    settlement_mode: str = "legacy"
 
     model_config = {"from_attributes": True}
 
@@ -44,6 +46,8 @@ class EarningsSummaryResponse(BaseModel):
     recent_orders: Optional[List[Dict[str, Any]]] = None
     best_performing_templates: Optional[List[Dict[str, Any]]] = None
     sales_chart: Optional[List[Dict[str, Any]]] = None
+    settlement_review: Optional[Dict[str, Decimal]] = None
+    foreign_currency_earnings: Optional[Dict[str, Decimal]] = None
 
 
 class WithdrawalCreateRequest(BaseModel):

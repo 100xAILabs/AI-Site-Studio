@@ -3,19 +3,20 @@ Pydantic Schemas for Payment Engine and Scaffolding.
 """
 
 from typing import Dict, List, Optional, Any
+from decimal import Decimal
 from pydantic import BaseModel, Field
 
 
 class ScaffoldOrderItem(BaseModel):
     name: str
-    unit_amount: float
+    unit_amount: Decimal = Field(gt=Decimal("0"))
     quantity: int = 1
     description: Optional[str] = None
 
 
 class ScaffoldCheckoutRequest(BaseModel):
     order_id: Optional[str] = None
-    amount: float = Field(..., gt=0, description="Total order amount")
+    amount: Decimal = Field(..., gt=Decimal("0"), description="Total order amount")
     currency: str = Field(default="USD", max_length=3)
     items: List[ScaffoldOrderItem] = Field(default_factory=list)
     customer_email: Optional[str] = None
@@ -24,7 +25,7 @@ class ScaffoldCheckoutRequest(BaseModel):
     provider: Optional[str] = "stripe"
     seller_id: Optional[str] = None
     destination_account: Optional[str] = None
-    platform_fee_percent: Optional[float] = None
+    platform_fee_percent: Optional[Decimal] = None
     metadata: Dict[str, Any] = Field(default_factory=dict)
     success_url: Optional[str] = None
     cancel_url: Optional[str] = None

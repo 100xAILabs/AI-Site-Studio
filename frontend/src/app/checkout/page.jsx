@@ -55,7 +55,6 @@ import {
   Store,
 } from "lucide-react";
 import Navbar from "@/components/layout/Navbar";
-import CreatorStorefrontNavbar from "@/components/layout/CreatorStorefrontNavbar";
 import { useCartStore } from "@/store";
 import { useAuthStore } from "@/store/authStore";
 import { api } from "@/lib/api";
@@ -69,6 +68,11 @@ import { usePurchasedTemplateIds } from "@/hooks/usePurchasedTemplateIds";
 import "./Page.css";
 
 const ENABLE_EXTERNAL_GATEWAYS = true;
+const getCartSellerGroupKey = (item) => item?.seller_id
+  ? `seller:${String(item.seller_id)}`
+  : item?.creator_slug
+  ? `creator:${String(item.creator_slug).toLowerCase()}`
+  : "site-studio";
 
 export default function Checkout() {
   const qc = useQueryClient();
@@ -104,33 +108,51 @@ export default function Checkout() {
 
   const routeCreatorSlug = params?.creatorSlug;
   const queryCreatorSlug = searchParams?.get("creator");
-  const cartCreatorSlug = items?.find((i) => i.creator_slug)?.creator_slug;
-  const activeCreatorSlug = routeCreatorSlug || queryCreatorSlug || cartCreatorSlug;
+  const requestedCreatorSlug = routeCreatorSlug || queryCreatorSlug;
+  const requestedCreatorItem = requestedCreatorSlug
+    ? items.find((item) => String(item.creator_slug || "").toLowerCase() === String(requestedCreatorSlug).toLowerCase())
+    : null;
+  const groupSeedItem = requestedCreatorSlug ? requestedCreatorItem : (items[0] || null);
+  const activeCreatorSlug = requestedCreatorSlug || groupSeedItem?.creator_slug || "";
+  const sellerLookupKey = activeCreatorSlug || groupSeedItem?.seller_id || "";
 
   const displayItems = useMemo(() => {
-    if (!activeCreatorSlug) return items;
-    const scoped = items.filter(
-      (i) => i.creator_slug && i.creator_slug.toLowerCase() === activeCreatorSlug.toLowerCase()
-    );
-    return scoped.length > 0 ? scoped : items;
-  }, [items, activeCreatorSlug]);
+    if (!items.length || !groupSeedItem) return [];
+    const targetKey = getCartSellerGroupKey(groupSeedItem);
+    return items.filter((item) => getCartSellerGroupKey(item) === targetKey);
+  }, [items, groupSeedItem]);
 
-  const { data: creatorStorefront } = useQuery({
-    queryKey: ["creatorStorefront", activeCreatorSlug],
-    queryFn: async () => {
-      const res = await api.get(`/creator/storefront/${encodeURIComponent(activeCreatorSlug)}`);
-      return res;
-    },
-    enabled: Boolean(activeCreatorSlug),
-    staleTime: 60 * 1000,
+  const sellerGroupCount = useMemo(
+    () => new Set(items.map(getCartSellerGroupKey)).size,
+    [items]
+  );
+
+  const {
+    data: sellerStorefront,
+    isLoading: isLoadingSellerPaymentOptions,
+    isError: sellerPaymentOptionsFailed,
+  } = useQuery({
+    queryKey: ["cart-seller-storefront", sellerLookupKey],
+    queryFn: () => api.get(`/creator/storefront/${encodeURIComponent(sellerLookupKey)}`),
+    enabled: Boolean(sellerLookupKey),
+    staleTime: 30_000,
   });
+  const sellerPaymentOptions = sellerStorefront?.payment_options || null;
+  // Dedicated storefront sellers use their own connected account. Ordinary
+  // marketplace listings continue to use Site Studio's platform account.
+  const isCreatorStoreGroup = sellerStorefront
+    ? Boolean(sellerStorefront.has_creator_store)
+    : Boolean(activeCreatorSlug);
+  const sellerCheckoutSlug = isCreatorStoreGroup ? sellerStorefront?.store_slug : "";
 
-  const [paymentGateway, setPaymentGateway] = useState("razorpay"); // "razorpay" | "stripe"
-  const [paymentMethod, setPaymentMethod] = useState("upi"); // "upi" | "card" | "netbanking" | "stripe"
+  const initialOrderCurrency = String(displayItems[0]?.price_currency || "USD").toUpperCase();
+  const initialGateway = initialOrderCurrency === "INR" || countryCode === "IN" ? "razorpay" : "stripe";
+  const [paymentGateway, setPaymentGateway] = useState(initialGateway); // "razorpay" | "stripe"
+  const [paymentMethod, setPaymentMethod] = useState(initialGateway); // "razorpay" | "stripe"
   const [authToken, setAuthToken] = useState(null);
   const [isProcessing, setIsProcessing] = useState(false);
   const [stripeVerifying, setStripeVerifying] = useState(false);
-  const [stripeNotice, setStripeNotice] = useState("");
+  const [checkoutNotice, setCheckoutNotice] = useState("");
   const [paymentStep, setPaymentStep] = useState("cart"); // "cart" | "paying" | "success"
   const [freeDownloadsComplete, setFreeDownloadsComplete] = useState(false);
   const [initiatedOrder, setInitiatedOrder] = useState(null);
@@ -142,13 +164,29 @@ export default function Checkout() {
   const [copiedKeyId, setCopiedKeyId] = useState(null);
   const [copiedCmdId, setCopiedCmdId] = useState(null);
 
+  const removePurchasedCartItems = (purchasedItems) => {
+    const purchasedIds = new Set(
+      (purchasedItems || [])
+        .map((item) => String(item.template_id || item.templateId || item.id || ""))
+        .filter(Boolean)
+    );
+    if (!purchasedIds.size) return;
+    const remainingItems = useCartStore.getState().items.filter(
+      (item) => !purchasedIds.has(String(item.templateId || item.id || ""))
+    );
+    purchasedIds.forEach((id) => removeItem(id));
+    if (remainingItems.length === 0) clearCart();
+  };
+
+  const continueWithRemainingCart = () => {
+    setCheckoutNotice("");
+    setPaymentStep("cart");
+  };
+
   const handleSelectPaymentMethod = (method) => {
-    setPaymentMethod(method);
-    if (method === "stripe") {
-      setPaymentGateway("stripe");
-    } else {
-      setPaymentGateway("razorpay");
-    }
+    const gateway = method === "stripe" ? "stripe" : "razorpay";
+    setPaymentMethod(gateway);
+    setPaymentGateway(gateway);
   };
 
   const [liveRate, setLiveRate] = useState(94.834);
@@ -188,7 +226,7 @@ export default function Checkout() {
     const sessionId = params.get("session_id");
 
     if (isCancelled) {
-      setStripeNotice("Stripe checkout was cancelled. Your items remain saved in your cart.");
+      setCheckoutNotice("Stripe checkout was cancelled. Your items remain saved in your cart.");
       window.history.replaceState({}, "", "/checkout");
       return;
     }
@@ -230,7 +268,7 @@ export default function Checkout() {
               return;
             }
           } catch (_) {}
-          setStripeNotice("Payment completed on Stripe! Your license is active in Purchased Templates.");
+          setCheckoutNotice("Payment completed on Stripe! Your license is active in Purchased Templates.");
         } finally {
           setStripeVerifying(false);
         }
@@ -240,15 +278,8 @@ export default function Checkout() {
 
   const handleDownloadItem = async (templateId) => {
     try {
-      const res = await api.post(`/templates/${templateId}/download?format=zip`, {}, authToken);
-      if (res?.download_url) {
-        const link = document.createElement("a");
-        link.href = res.download_url;
-        link.download = "";
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-      }
+      const token = authToken || await getToken();
+      await api.download(`/templates/${templateId}/download-package?format=zip&license=regular`, token, `template-${templateId}.zip`);
     } catch (err) {
       alert("Download failed: " + (err?.message || "Please re-try from Dashboard"));
     }
@@ -312,8 +343,8 @@ export default function Checkout() {
 
     setPurchasedTokenPack(null);
 
-    // Capture items before clearCart so success screen can render complete details at once
-    const rawItems = (ord.items && ord.items.length > 0) ? ord.items : items;
+    // Capture this seller's items; other sellers' unpaid items must stay in cart.
+    const rawItems = (ord.items && ord.items.length > 0) ? ord.items : displayItems;
     const resolvedItems = rawItems.map((item) => {
       const match = items.find((ci) => (ci.templateId || ci.id) === (item.template_id || item.id));
       return {
@@ -332,18 +363,10 @@ export default function Checkout() {
     });
     setPurchasedTemplates(resolvedItems);
 
+    const downloadToken = authToken || await getToken();
     for (const item of resolvedItems) {
       try {
-        const res = await api.post(`/templates/${item.template_id}/download?format=zip`, {}, authToken);
-        if (res?.download_url) {
-          let downloadUrl = res.download_url;
-          const link = document.createElement("a");
-          link.href = downloadUrl;
-          link.download = "";
-          document.body.appendChild(link);
-          link.click();
-          document.body.removeChild(link);
-        }
+        await api.download(`/templates/${item.template_id}/download-package?format=zip&license=regular`, downloadToken, `template-${item.template_id}.zip`);
       } catch (e) {
         console.error("Auto-download failed for template " + item.template_id, e);
       }
@@ -354,7 +377,7 @@ export default function Checkout() {
     qc.invalidateQueries({ queryKey: ["purchased-templates"] });
 
     setPaymentStep("success");
-    clearCart();
+    removePurchasedCartItems(resolvedItems);
   };
 
   // Create Order Mutation with automatic country_code
@@ -369,7 +392,8 @@ export default function Checkout() {
           })),
           coupon_code: couponCode || undefined,
           country_code: countryCode,
-          creator_slug: activeCreatorSlug || undefined,
+          creator_slug: sellerCheckoutSlug || undefined,
+          marketplace_cart_checkout: true,
         },
         authToken ?? undefined
       ),
@@ -428,15 +452,14 @@ export default function Checkout() {
       key: targetPay.key_id,
       amount: targetPay.amount,
       currency: targetPay.currency || "INR",
-      name: creatorStorefront?.brand_name || "Site Studio",
+      name: "Site Studio",
       description: `Order #${targetOrder.order_number || targetOrder.id?.slice(0, 8)}`,
       order_id: targetPay.gateway_order_id,
       prefill: {
         name: user?.name || user?.full_name || user?.email?.split("@")[0] || "",
         email: user?.email || "",
-        method: paymentMethod === "netbanking" ? "netbanking" : paymentMethod === "card" ? "card" : "upi",
       },
-      theme: { color: "#c89666" },
+      theme: { color: "#f94406" },
       handler: async function (response) {
         setIsProcessing(true);
         try {
@@ -502,11 +525,20 @@ export default function Checkout() {
 
   const handleCheckout = async () => {
     if (!hasCartItems) return;
+    if (isMixedCurrencyCart) {
+      setCheckoutNotice("Checkout requires items in one currency. Split USD and INR items into separate orders.");
+      return;
+    }
+    if (!directCheckoutItem && !["USD", "INR"].includes(orderCurrency)) {
+      setCheckoutNotice("Site Studio checkout currently supports USD and INR orders.");
+      return;
+    }
     if (!authToken) {
       const returnUrl = typeof window !== "undefined" ? (window.location.pathname + window.location.search) : "/checkout";
       router.push(`/sign-in?from=${encodeURIComponent(returnUrl)}`);
       return;
     }
+    setCheckoutNotice("");
     setIsProcessing(true);
 
     try {
@@ -539,7 +571,7 @@ export default function Checkout() {
             window.location.href = payInfo.checkout_url;
             return;
           }
-          alert("There is some issue connecting to Stripe right now. Please try again later.");
+          setCheckoutNotice("Stripe did not return a checkout link. Check the Site Studio Stripe configuration and try again.");
           setIsProcessing(false);
           return;
         }
@@ -555,7 +587,7 @@ export default function Checkout() {
 
       // If order is free or completed, skip payment gateway entirely
       if (order?.status === "completed" || Number(order?.total || 0) === 0 || Number(cartTotal || 0) === 0) {
-        clearCart();
+        removePurchasedCartItems(order.items || displayItems);
         setPaymentStep("success");
         setIsProcessing(false);
         return;
@@ -568,7 +600,7 @@ export default function Checkout() {
       setInitiatedPayment(payInfo);
 
       if (payInfo?.status === "completed" || payInfo?.free) {
-        clearCart();
+        removePurchasedCartItems(order.items || displayItems);
         setPaymentStep("success");
         setIsProcessing(false);
         return;
@@ -579,7 +611,7 @@ export default function Checkout() {
           window.location.href = payInfo.checkout_url;
           return;
         }
-        alert("There is some issue connecting to Stripe right now. Please try again later.");
+        setCheckoutNotice("Stripe did not return a checkout link. Check the Site Studio Stripe configuration and try again.");
         setIsProcessing(false);
         return;
       }
@@ -587,7 +619,12 @@ export default function Checkout() {
       await handleOpenRazorpay(order, payInfo);
     } catch (err) {
       console.error("Checkout submission failed:", err);
-      alert(err?.response?.data?.detail || err?.message || "Order creation failed. Please try again.");
+      const message = err?.data?.detail || err?.response?.data?.detail || err?.message || "Order creation failed. Please try again.";
+      if (paymentGateway === "stripe") {
+        setCheckoutNotice(message);
+      } else {
+        alert(message);
+      }
       setIsProcessing(false);
     }
   };
@@ -675,13 +712,40 @@ export default function Checkout() {
   }
 
   const hasCartItems = Boolean(directCheckoutItem || displayItems.length > 0);
+  const cartCurrencies = new Set(displayItems.map((item) => String(item.price_currency || "USD").toUpperCase()));
+  const isMixedCurrencyCart = !directCheckoutItem && cartCurrencies.size > 1;
+  const orderCurrency = String(
+    directCheckoutItem?.price_currency || displayItems[0]?.price_currency || "USD"
+  ).toUpperCase();
+  const sellerStripeEnabled = !isCreatorStoreGroup || Boolean(sellerPaymentOptions?.stripe?.enabled);
+  const sellerRazorpayEnabled = !isCreatorStoreGroup || Boolean(sellerPaymentOptions?.razorpay?.enabled);
+  const stripeSupported = sellerStripeEnabled && orderCurrency === "USD" && (isCreatorStoreGroup || countryCode !== "IN");
+  const razorpaySupported = sellerRazorpayEnabled && ["USD", "INR"].includes(orderCurrency) && (isCreatorStoreGroup || countryCode === "IN" || orderCurrency === "INR");
+  const sellerPrimaryGateway = sellerPaymentOptions?.primary;
+  const currencyGateway = isCreatorStoreGroup
+    ? sellerPrimaryGateway === "razorpay" && razorpaySupported
+      ? "razorpay"
+      : sellerPrimaryGateway === "stripe" && stripeSupported
+      ? "stripe"
+      : countryCode === "IN" && razorpaySupported
+      ? "razorpay"
+      : stripeSupported
+      ? "stripe"
+      : razorpaySupported
+      ? "razorpay"
+      : "razorpay"
+    : orderCurrency === "INR" || countryCode === "IN" ? "razorpay" : "stripe";
+  const selectedGatewaySupported = paymentMethod === "stripe" ? stripeSupported : razorpaySupported;
+
+  useEffect(() => {
+    setPaymentGateway(currencyGateway);
+    setPaymentMethod(currencyGateway);
+  }, [currencyGateway]);
 
   // Pricing calculation - strictly template fee (zero extra tax)
   const cartSubtotal = directCheckoutItem
     ? directCheckoutItem.price
-    : activeCreatorSlug
-    ? displayItems.reduce((sum, i) => sum + (Number(i.price) || 0) * (i.quantity || 1), 0)
-    : subtotal();
+    : displayItems.reduce((sum, i) => sum + (Number(i.price) || 0) * (i.quantity || 1), 0);
   const cartTax = 0;
   const cartTotal = cartSubtotal;
   const totalItemCount = directCheckoutItem ? 1 : displayItems.reduce((sum, i) => sum + (i.quantity || 1), 0);
@@ -689,7 +753,9 @@ export default function Checkout() {
 
   // Active currency dynamically based on detected country (or UPI gateway)
   const activeCurrency = (
-    paymentGateway === "upi"
+    paymentGateway === "stripe"
+      ? "USD"
+      : paymentGateway === "upi" || paymentGateway === "razorpay" || countryCode === "IN"
       ? "INR"
       : userCurrency || taxDetails?.currency || "USD"
   ).toUpperCase();
@@ -713,7 +779,7 @@ export default function Checkout() {
     const num = Number(usdAmount) || 0;
     const curr = activeCurrency;
     const rate = exchangeRates[curr] || 1.0;
-    const converted = num * rate;
+    const converted = orderCurrency === "INR" ? num : num * rate;
 
     if (curr === "INR") {
       return `₹${converted.toLocaleString("en-IN", {
@@ -768,7 +834,7 @@ export default function Checkout() {
   };
 
   const formattedTotalString = formatMoney(cartTotal);
-  const inrAmountVal = cartTotal * liveRate;
+  const inrAmountVal = orderCurrency === "INR" ? cartTotal : cartTotal * liveRate;
   const inrAmountString = `₹${inrAmountVal.toLocaleString("en-IN", {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
@@ -802,15 +868,7 @@ export default function Checkout() {
 
   return (
     <>
-      {activeCreatorSlug ? (
-        <CreatorStorefrontNavbar
-          storefront={creatorStorefront}
-          creatorSlug={activeCreatorSlug}
-          cartItems={displayItems}
-        />
-      ) : (
-        <Navbar />
-      )}
+      <Navbar />
       <div className="checkout-page">
         {/* Ambient Radial Background Glows */}
         <div className="cart-ambient-glow top-left" />
@@ -822,21 +880,17 @@ export default function Checkout() {
           <div className="cart-top-bar">
             <div className="cart-top-left-group">
               <Link
-                href={activeCreatorSlug ? `/creator/${activeCreatorSlug}` : "/marketplace"}
+                href="/marketplace"
                 className="cart-continue-btn"
               >
                 <ArrowLeft size={13} />
                 <span>
-                  {activeCreatorSlug
-                    ? `Back to ${creatorStorefront?.brand_name || "Storefront"}`
-                    : "Continue Shopping"}
+                  Continue Shopping
                 </span>
               </Link>
               <div className="cart-title-inline-group">
                 <h1 className="cart-heading-title">
-                  {activeCreatorSlug
-                    ? `${creatorStorefront?.brand_name || "Creator"}'s Cart`
-                    : "Your Shopping Cart"}
+                  Your Shopping Cart
                 </h1>
                 <span className="cart-heading-separator">•</span>
                 <p className="cart-heading-subtitle">
@@ -847,15 +901,15 @@ export default function Checkout() {
             </div>
           </div>
 
-          {stripeNotice && (
-            <div className="mb-6 p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs font-semibold flex items-center justify-between gap-3 animate-fade-in">
+          {checkoutNotice && (
+            <div className="mb-6 p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-800 text-xs font-semibold flex items-center justify-between gap-3 animate-fade-in">
               <div className="flex items-center gap-2.5">
                 <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
-                <span>{stripeNotice}</span>
+                <span>{checkoutNotice}</span>
               </div>
               <button
                 type="button"
-                onClick={() => setStripeNotice("")}
+                onClick={() => setCheckoutNotice("")}
                 className="text-muted-foreground hover:text-foreground cursor-pointer p-1"
                 aria-label="Dismiss message"
               >
@@ -868,7 +922,7 @@ export default function Checkout() {
             <div className="success-screen-wrapper">
               <div className="success-hero">
                 <div className="success-badge-glow">
-                  <Zap className="w-10 h-10 text-emerald-400" />
+                  <Zap className="w-10 h-10 text-emerald-600" />
                 </div>
                 <div className="success-pill-status">
                   <CheckCircle2 className="w-4 h-4" />
@@ -888,7 +942,7 @@ export default function Checkout() {
                   href="/studio/deploy"
                   className="success-footer-btn-primary"
                 >
-                  <Zap className="w-4 h-4 text-[#dfb180]" />
+                  <Zap className="w-4 h-4 text-[#f94406]" />
                   <span>Open Deployment Studio</span>
                 </Link>
 
@@ -914,7 +968,7 @@ export default function Checkout() {
               {/* 1. Header Banner */}
               <div className="success-hero">
                 <div className="success-badge-glow">
-                  <ShieldCheck className="w-10 h-10 text-emerald-400" />
+                  <ShieldCheck className="w-10 h-10 text-emerald-600" />
                 </div>
                 <div className="success-pill-status">
                   <CheckCircle2 className="w-4 h-4" />
@@ -933,7 +987,7 @@ export default function Checkout() {
                 <div className="success-cert-header">
                   <div className="success-cert-brand">
                     <div className="success-cert-shield">
-                      <Shield className="w-5 h-5 text-emerald-400" />
+                      <Shield className="w-5 h-5 text-emerald-600" />
                     </div>
                     <div>
                       <h3 className="success-cert-title">Commercial License Certificate</h3>
@@ -956,7 +1010,7 @@ export default function Checkout() {
                   </div>
                   <div className="success-cert-cell">
                     <span className="success-cell-label">Studio Preview Access</span>
-                    <span className="success-cell-val" style={{ color: "#dfb180" }}>Interactive Editor Unlocked</span>
+                    <span className="success-cell-val" style={{ color: "#f94406" }}>Interactive Editor Unlocked</span>
                   </div>
                 </div>
               </div>
@@ -965,7 +1019,7 @@ export default function Checkout() {
               <div style={{ marginBottom: "2.5rem" }}>
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "1.25rem" }}>
                   <h2 className="text-foreground" style={{ fontSize: "1.1rem", fontWeight: 800, display: "flex", alignItems: "center", gap: "0.5rem", margin: 0 }}>
-                    <Sparkles className="w-4 h-4 text-[#dfb180]" />
+                    <Sparkles className="w-4 h-4 text-[#f94406]" />
                     <span>Your Purchased Templates ({purchasedTemplates.length || 1})</span>
                   </h2>
                   <span className="text-muted-foreground" style={{ fontSize: "0.8rem" }}>All files and live editor ready</span>
@@ -1031,7 +1085,7 @@ export default function Checkout() {
                       {/* License Key Bar */}
                       <div className="success-key-box">
                         <div className="success-key-left">
-                          <Tag className="w-4 h-4 text-[#dfb180] shrink-0" />
+                          <Tag className="w-4 h-4 text-[#f94406] shrink-0" />
                           <span style={{ fontSize: "0.75rem", fontWeight: 600, color: "#94a3b8" }}>License Key:</span>
                           <code className="success-key-text">{licenseKey}</code>
                         </div>
@@ -1042,7 +1096,7 @@ export default function Checkout() {
                         >
                           {copiedKeyId === targetId ? (
                             <>
-                              <Check className="w-3.5 h-3.5 text-emerald-400" />
+                              <Check className="w-3.5 h-3.5 text-emerald-600" />
                               <span style={{ color: "#34d399" }}>Copied!</span>
                             </>
                           ) : (
@@ -1060,15 +1114,15 @@ export default function Checkout() {
                           <span className="success-inclusions-title">Included in this Package</span>
                           <ul className="success-inclusions-list">
                             <li>
-                              <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                              <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                               <span>100% clean standalone source code (Zero watermarks)</span>
                             </li>
                             <li>
-                              <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                              <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                               <span>Production build configs, assets, and responsive styles</span>
                             </li>
                             <li>
-                              <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                              <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                               <span>Interactive live canvas editing in Studio Editor</span>
                             </li>
                           </ul>
@@ -1106,7 +1160,7 @@ export default function Checkout() {
                             >
                               {copiedCmdId === targetId ? (
                                 <>
-                                  <Check className="w-3 h-3 text-emerald-400" />
+                                  <Check className="w-3 h-3 text-emerald-600" />
                                   <span style={{ color: "#34d399" }}>Copied!</span>
                                 </>
                               ) : (
@@ -1131,19 +1185,29 @@ export default function Checkout() {
 
               {/* 4. Bottom Action Footer */}
               <div className="success-footer-nav">
+                {items.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={continueWithRemainingCart}
+                    className="success-footer-btn-primary"
+                  >
+                    <ShoppingCart className="w-4 h-4 text-[#f94406]" />
+                    <span>Continue checkout for {items.length} remaining cart item{items.length === 1 ? "" : "s"}</span>
+                  </button>
+                )}
                 <Link
                   href="/dashboard?tab=buyer-templates"
                   className="success-footer-btn-primary"
                 >
-                  <ShoppingBag className="w-4 h-4 text-[#dfb180]" />
+                  <ShoppingBag className="w-4 h-4 text-[#f94406]" />
                   <span>Go to My Dashboard Purchases</span>
                 </Link>
 
                 <Link
-                  href={activeCreatorSlug ? `/creator/${activeCreatorSlug}` : "/marketplace"}
+                  href="/marketplace"
                   className="success-footer-link"
                 >
-                  <span>{activeCreatorSlug ? `Return to ${creatorStorefront?.brand_name || "Storefront"}` : "Browse More Templates"}</span>
+                  <span>Browse More Templates</span>
                   <ArrowRight className="w-4 h-4" />
                 </Link>
               </div>
@@ -1184,17 +1248,15 @@ export default function Checkout() {
                       </p>
                       <div className="flex gap-3 flex-wrap justify-center">
                         <Link
-                          href={activeCreatorSlug ? `/creator/${activeCreatorSlug}` : "/marketplace"}
+                          href="/marketplace"
                           className="cart-browse-btn"
                         >
-                          {activeCreatorSlug
-                            ? `Browse ${creatorStorefront?.brand_name || "Creator"}'s Templates →`
-                            : "Browse Marketplace →"}
+                          Browse Marketplace →
                         </Link>
                         <button
                           type="button"
                           onClick={addSampleTemplates}
-                          className="px-4 py-2 rounded-xl text-xs font-semibold text-amber-700 dark:text-[#dfb180] bg-[#c89666]/10 border border-[#c89666]/30 hover:bg-[#c89666]/20 cursor-pointer"
+                          className="px-4 py-2 rounded-xl text-xs font-semibold text-[#f94406] bg-[#fff8f4] border border-[#f94406]/25 hover:bg-[#ffe7dc] cursor-pointer"
                         >
                           + Add Sample Items from Mockup
                         </button>
@@ -1212,10 +1274,10 @@ export default function Checkout() {
                           </div>
                           <div className="cart-item-details">
                             <div className="flex items-center gap-2 mb-1">
-                              <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-[#c89666]/15 text-[#dfb180] border border-[#c89666]/30">
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-[#fff3ed] text-[#f94406] border border-[#f94406]/25">
                                 {directCheckoutItem.badge}
                               </span>
-                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-700 border border-emerald-500/30">
                                 Authenticated & Locked
                               </span>
                             </div>
@@ -1223,7 +1285,7 @@ export default function Checkout() {
                             <p className="cart-item-subtitle">{directCheckoutItem.subtitle}</p>
                             <div className="cart-item-badges mt-2">
                               <span className="cart-badge-lifetime">
-                                <Zap size={12} className="text-[#dfb180]" />
+                                <Zap size={12} className="text-[#f94406]" />
                                 <span>Instant Activation</span>
                               </span>
                               <span className="cart-badge-framework">
@@ -1266,14 +1328,14 @@ export default function Checkout() {
                                   </p>
                                   <div className="cart-item-badges">
                                     {alreadyPurchased ? (
-                                      <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40 flex items-center gap-1">
+                                      <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-500/40 flex items-center gap-1">
                                         <Check size={11} className="text-amber-400" /> Already Purchased &amp; Owned
                                       </span>
                                     ) : (
                                       <>
                                         {item.creator_brand_name && (
-                                          <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-[#dfb180]/15 text-[#dfb180] border border-[#dfb180]/30 flex items-center gap-1">
-                                            <Store size={11} className="text-[#dfb180]" /> Creator: {item.creator_brand_name}
+                                          <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-[#fff3ed] text-[#f94406] border border-[#f94406]/25 flex items-center gap-1">
+                                            <Store size={11} className="text-[#f94406]" /> Creator: {item.creator_brand_name}
                                           </span>
                                         )}
                                         <span className="cart-badge-lifetime">
@@ -1283,7 +1345,7 @@ export default function Checkout() {
                                         <span className="cart-badge-framework">
                                           {item.framework || "HTML5 / CSS / JS"}
                                         </span>
-                                        <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                                        <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-500/15 text-emerald-600 border border-emerald-500/30">
                                           ✦ Commercial License (Zero Watermark)
                                         </span>
                                       </>
@@ -1310,21 +1372,21 @@ export default function Checkout() {
 
                             {alreadyPurchased && (
                               <div className="mt-2.5 p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
-                                <div className="flex items-center gap-2 text-amber-300 font-semibold">
+                                <div className="flex items-center gap-2 text-amber-800 font-semibold">
                                   <AlertCircle size={15} className="shrink-0 text-amber-400" />
                                   <span>You already own this template! Download is available in your library.</span>
                                 </div>
                                 <div className="flex items-center gap-2 shrink-0">
                                   <Link
                                     href={`/marketplace/${item.slug || item.templateId || item.id}`}
-                                    className="px-3 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 font-bold text-[11px] transition-colors"
+                                    className="px-3 py-1 rounded-lg bg-amber-100 hover:bg-amber-500/30 text-amber-800 font-bold text-[11px] transition-colors"
                                   >
                                     Go to Download ↗
                                   </Link>
                                   <button
                                     type="button"
                                     onClick={() => removeItem(item.templateId || item.id)}
-                                    className="px-3 py-1 rounded-lg bg-red-500/20 hover:bg-red-500/30 text-red-300 font-bold text-[11px] transition-colors cursor-pointer"
+                                    className="px-3 py-1 rounded-lg bg-red-100 hover:bg-red-500/30 text-red-700 font-bold text-[11px] transition-colors cursor-pointer"
                                   >
                                     Remove from Cart
                                   </button>
@@ -1342,7 +1404,7 @@ export default function Checkout() {
                 {/* 3. Select Payment Method Card */}
                 {hasCartItems && Number(cartTotal || 0) === 0 ? (
                   <div className="cart-glass-card p-5 rounded-2xl border border-emerald-500/40 bg-emerald-500/10 space-y-2">
-                    <div className="flex items-center gap-2 text-emerald-400 font-bold text-base">
+                    <div className="flex items-center gap-2 text-emerald-600 font-bold text-base">
                       <Check className="w-5 h-5 shrink-0" />
                       <span>100% Free Marketplace Download</span>
                     </div>
@@ -1360,182 +1422,110 @@ export default function Checkout() {
                         </div>
                         <div>
                           <h4 className="text-sm font-bold text-foreground">Select Payment Method</h4>
-                          <p className="text-[11px] text-muted-foreground">Choose your preferred payment method &amp; gateway</p>
+                          <p className="text-[11px] text-muted-foreground">
+                            {isCreatorStoreGroup ? "Choose from this seller's connected payment methods" : "Choose your preferred payment gateway"}
+                          </p>
                         </div>
                       </div>
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 flex items-center gap-1">
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-600 border border-emerald-500/30 flex items-center gap-1">
                         <ShieldCheck className="w-3 h-3" /> 256-Bit SSL Encrypted
                       </span>
                     </div>
 
-                    {/* 4 Interactive Payment Method Cards */}
+                    {sellerGroupCount > 1 && !directCheckoutItem && (
+                      <div className="rounded-xl border border-primary/25 bg-primary/5 px-3 py-2.5 text-xs text-muted-foreground">
+                        Your cart has {sellerGroupCount} sellers. This checkout covers {displayItems[0]?.creator_brand_name || sellerStorefront?.brand_name || "one seller"}; each seller is paid in a separate checkout. Unpaid sellers' items stay in your cart.
+                      </div>
+                    )}
+
+                    {(sellerPaymentOptionsFailed || (isCreatorStoreGroup && !sellerStripeEnabled && !sellerRazorpayEnabled)) && (
+                      <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-800">
+                        {sellerPaymentOptionsFailed
+                          ? "This seller's payment settings could not be loaded. Checkout is paused so payment is not sent to the wrong account. Please reload and try again."
+                          : isLoadingSellerPaymentOptions
+                          ? "Loading this seller's connected payment methods…"
+                          : sellerStorefront?.payout_status_message || "This seller has no connected storefront gateway available for checkout."}
+                      </div>
+                    )}
+
                     <div className="payment-method-grid">
-                      {/* 1. UPI & QR Code */}
-                      <button
-                        type="button"
-                        aria-pressed={paymentMethod === "upi"}
-                        data-selected={paymentMethod === "upi"}
-                        onClick={() => handleSelectPaymentMethod("upi")}
-                        className={`payment-method-option relative p-3.5 rounded-xl border text-left transition-all duration-200 cursor-pointer flex items-start gap-3 ${
-                          paymentMethod === "upi"
-                            ? "border-[#c89666] bg-[#c89666]/10 dark:bg-[#c89666]/15 ring-2 ring-[#c89666]/35 shadow-sm"
-                            : "border-border/60 bg-card/60 hover:border-border hover:bg-card/90"
-                        }`}
-                      >
-                        <div className="w-9 h-9 rounded-lg bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5">
-                          <Smartphone className="w-4 h-4" />
-                        </div>
-                        <div className="payment-method-content flex-1 min-w-0 pr-6">
-                          <div className="payment-method-title-row flex flex-wrap items-center gap-1.5">
-                            <span className="payment-method-title text-xs font-bold text-foreground">UPI / QR Code</span>
-                            <span className="payment-method-badge text-[9px] font-extrabold px-1.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25">
-                              Instant • 0% Fee
-                            </span>
-                          </div>
-                          <p className="payment-method-detail text-[11px] text-muted-foreground mt-0.5 truncate">
-                            Google Pay, PhonePe, Paytm, BHIM
-                          </p>
-                          <span className="payment-method-amount text-xs font-bold text-emerald-700 dark:text-emerald-400 block mt-1.5">
-                            {inrAmountString}
-                          </span>
-                        </div>
-                        <div className="payment-method-indicator absolute top-3.5 right-3.5 flex items-center justify-center">
-                          <div className={`w-4 h-4 rounded-full border flex items-center justify-center transition-all ${
-                            paymentMethod === "upi"
-                              ? "border-[#c89666] bg-[#c89666] text-white"
-                              : "border-muted-foreground/35 bg-transparent"
-                          }`}>
-                            {paymentMethod === "upi" && <Check className="w-2.5 h-2.5 stroke-[3]" />}
-                          </div>
-                        </div>
-                      </button>
-
-                      {/* 2. Domestic Credit / Debit Cards */}
-                      <button
-                        type="button"
-                        aria-pressed={paymentMethod === "card"}
-                        data-selected={paymentMethod === "card"}
-                        onClick={() => handleSelectPaymentMethod("card")}
-                        className={`payment-method-option relative p-3.5 rounded-xl border text-left transition-all duration-200 cursor-pointer flex items-start gap-3 ${
-                          paymentMethod === "card"
-                            ? "border-[#c89666] bg-[#c89666]/10 dark:bg-[#c89666]/15 ring-2 ring-[#c89666]/35 shadow-sm"
-                            : "border-border/60 bg-card/60 hover:border-border hover:bg-card/90"
-                        }`}
-                      >
-                        <div className="w-9 h-9 rounded-lg bg-blue-500/15 border border-blue-500/30 flex items-center justify-center text-blue-600 dark:text-blue-400 shrink-0 mt-0.5">
-                          <CreditCard className="w-4 h-4" />
-                        </div>
-                        <div className="payment-method-content flex-1 min-w-0 pr-6">
-                          <div className="payment-method-title-row flex flex-wrap items-center gap-1.5">
-                            <span className="payment-method-title text-xs font-bold text-foreground">Cards (Domestic)</span>
-                            <span className="payment-method-badge text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-blue-500/10 text-blue-700 dark:text-blue-300 border border-blue-500/25">
-                              INR
-                            </span>
-                          </div>
-                          <p className="payment-method-detail text-[11px] text-muted-foreground mt-0.5 truncate">
-                            RuPay, Visa, Mastercard in India
-                          </p>
-                          <span className="payment-method-amount text-xs font-bold text-blue-700 dark:text-blue-400 block mt-1.5">
-                            {inrAmountString}
-                          </span>
-                        </div>
-                        <div className="payment-method-indicator absolute top-3.5 right-3.5 flex items-center justify-center">
-                          <div className={`w-4 h-4 rounded-full border flex items-center justify-center transition-all ${
-                            paymentMethod === "card"
-                              ? "border-[#c89666] bg-[#c89666] text-white"
-                              : "border-muted-foreground/35 bg-transparent"
-                          }`}>
-                            {paymentMethod === "card" && <Check className="w-2.5 h-2.5 stroke-[3]" />}
-                          </div>
-                        </div>
-                      </button>
-
-                      {/* 3. NetBanking */}
-                      <button
-                        type="button"
-                        aria-pressed={paymentMethod === "netbanking"}
-                        data-selected={paymentMethod === "netbanking"}
-                        onClick={() => handleSelectPaymentMethod("netbanking")}
-                        className={`payment-method-option relative p-3.5 rounded-xl border text-left transition-all duration-200 cursor-pointer flex items-start gap-3 ${
-                          paymentMethod === "netbanking"
-                            ? "border-[#c89666] bg-[#c89666]/10 dark:bg-[#c89666]/15 ring-2 ring-[#c89666]/35 shadow-sm"
-                            : "border-border/60 bg-card/60 hover:border-border hover:bg-card/90"
-                        }`}
-                      >
-                        <div className="w-9 h-9 rounded-lg bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-700 dark:text-amber-400 shrink-0 mt-0.5">
-                          <Building2 className="w-4 h-4" />
-                        </div>
-                        <div className="payment-method-content flex-1 min-w-0 pr-6">
-                          <div className="payment-method-title-row flex flex-wrap items-center gap-1.5">
-                            <span className="payment-method-title text-xs font-bold text-foreground">NetBanking</span>
-                            <span className="payment-method-badge text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/25">
-                              50+ Banks
-                            </span>
-                          </div>
-                          <p className="payment-method-detail text-[11px] text-muted-foreground mt-0.5 truncate">
-                            SBI, HDFC, ICICI, Axis, Kotak
-                          </p>
-                          <span className="payment-method-amount text-xs font-bold text-amber-700 dark:text-amber-400 block mt-1.5">
-                            {inrAmountString}
-                          </span>
-                        </div>
-                        <div className="payment-method-indicator absolute top-3.5 right-3.5 flex items-center justify-center">
-                          <div className={`w-4 h-4 rounded-full border flex items-center justify-center transition-all ${
-                            paymentMethod === "netbanking"
-                              ? "border-[#c89666] bg-[#c89666] text-white"
-                              : "border-muted-foreground/35 bg-transparent"
-                          }`}>
-                            {paymentMethod === "netbanking" && <Check className="w-2.5 h-2.5 stroke-[3]" />}
-                          </div>
-                        </div>
-                      </button>
-
-                      {/* 4. International Cards & Apple Pay (Stripe) */}
-                      <button
-                        type="button"
-                        aria-pressed={paymentMethod === "stripe"}
-                        data-selected={paymentMethod === "stripe"}
-                        onClick={() => handleSelectPaymentMethod("stripe")}
-                        className={`payment-method-option relative p-3.5 rounded-xl border text-left transition-all duration-200 cursor-pointer flex items-start gap-3 ${
-                          paymentMethod === "stripe"
-                            ? "border-indigo-500 bg-indigo-500/10 dark:bg-indigo-500/15 ring-2 ring-indigo-500/35 shadow-sm"
-                            : "border-border/60 bg-card/60 hover:border-border hover:bg-card/90"
-                        }`}
-                      >
-                        <div className="w-9 h-9 rounded-lg bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5">
-                          <Globe className="w-4 h-4" />
-                        </div>
-                        <div className="payment-method-content flex-1 min-w-0 pr-6">
-                          <div className="payment-method-title-row flex flex-wrap items-center gap-1.5">
-                            <span className="payment-method-title text-xs font-bold text-foreground">Stripe Global</span>
-                            <span className="payment-method-badge text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-500/25">
-                              International
-                            </span>
-                          </div>
-                          <p className="payment-method-detail text-[11px] text-muted-foreground mt-0.5 truncate">
-                            Visa, Amex, Apple / Google Pay
-                          </p>
-                          <span className="payment-method-amount text-xs font-bold text-indigo-700 dark:text-indigo-400 block mt-1.5">
-                            {usdAmountString}
-                          </span>
-                        </div>
-                        <div className="payment-method-indicator absolute top-3.5 right-3.5 flex items-center justify-center">
-                          <div className={`w-4 h-4 rounded-full border flex items-center justify-center transition-all ${
-                            paymentMethod === "stripe"
-                              ? "border-indigo-500 bg-indigo-500 text-white"
-                              : "border-muted-foreground/35 bg-transparent"
-                          }`}>
-                            {paymentMethod === "stripe" && <Check className="w-2.5 h-2.5 stroke-[3]" />}
-                          </div>
-                        </div>
-                      </button>
+                      {[
+                        {
+                          id: "razorpay",
+                          label: "Razorpay",
+                          badge: "India • INR",
+                          detail: orderCurrency === "INR" ? "UPI, cards, netbanking and wallets" : "Pay in INR at the current exchange rate",
+                          amount: inrAmountString,
+                          Icon: Smartphone,
+                        },
+                        {
+                          id: "stripe",
+                          label: "Stripe",
+                          badge: "International",
+                          detail: "Seller-enabled methods available for this order",
+                          amount: usdAmountString,
+                          Icon: Globe,
+                        },
+                      ].filter(({ id }) =>
+                        !isCreatorStoreGroup || Boolean(sellerPaymentOptions?.[id]?.enabled)
+                      ).map(({ id, label, badge, detail, amount, Icon }) => {
+                        const selected = paymentMethod === id;
+                        const stripe = id === "stripe";
+                        const sellerEnabled = stripe ? sellerStripeEnabled : sellerRazorpayEnabled;
+                        const supported = stripe ? stripeSupported : razorpaySupported;
+                        const methodDetail = !sellerEnabled
+                          ? "Not connected by this seller"
+                          : stripe && orderCurrency !== "USD"
+                          ? "USD orders only"
+                          : detail;
+                        return (
+                          <button
+                            key={id}
+                            type="button"
+                            disabled={!supported}
+                            aria-pressed={selected}
+                            data-selected={selected}
+                            onClick={() => handleSelectPaymentMethod(id)}
+                            className={`payment-method-option relative p-3.5 rounded-xl border text-left transition-all duration-200 cursor-pointer flex items-start gap-3 ${
+                              !supported
+                                ? "opacity-45 cursor-not-allowed border-border/50 bg-muted/30"
+                                : selected
+                                ? stripe
+                                  ? "border-indigo-500 bg-indigo-500/10 dark:bg-indigo-500/15 ring-2 ring-indigo-500/35 shadow-sm"
+                                  : "border-[#f94406] bg-[#fff3ed] ring-2 ring-[#f94406]/25 shadow-sm"
+                                : "border-border/60 bg-card/60 hover:border-border hover:bg-card/90"
+                            }`}
+                          >
+                            <div className={`w-9 h-9 rounded-lg border flex items-center justify-center shrink-0 mt-0.5 ${stripe ? "bg-indigo-500/15 border-indigo-500/30 text-indigo-600 dark:text-indigo-400" : "bg-emerald-500/15 border-emerald-500/30 text-emerald-600 dark:text-emerald-600"}`}>
+                              <Icon className="w-4 h-4" />
+                            </div>
+                            <div className="payment-method-content flex-1 min-w-0 pr-6">
+                              <div className="payment-method-title-row flex flex-wrap items-center gap-1.5">
+                                <span className="payment-method-title text-xs font-bold text-foreground">{label}</span>
+                                <span className={`payment-method-badge text-[9px] font-bold px-1.5 py-0.5 rounded-full border ${stripe ? "bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border-indigo-500/25" : "bg-emerald-500/10 text-emerald-700 dark:text-emerald-700 border-emerald-500/25"}`}>
+                                  {badge}
+                                </span>
+                              </div>
+                              <p className="payment-method-detail text-[11px] text-muted-foreground mt-0.5 truncate">{methodDetail}</p>
+                              <span className={`payment-method-amount text-xs font-bold block mt-1.5 ${stripe ? "text-indigo-700 dark:text-indigo-400" : "text-emerald-700 dark:text-emerald-600"}`}>
+                                {amount}
+                              </span>
+                            </div>
+                            <div className="payment-method-indicator absolute top-3.5 right-3.5 flex items-center justify-center">
+                              <div className={`w-4 h-4 rounded-full border flex items-center justify-center transition-all ${selected ? stripe ? "border-indigo-500 bg-indigo-500 text-white" : "border-[#f94406] bg-[#f94406] text-white" : "border-muted-foreground/35 bg-transparent"}`}>
+                                {selected && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                              </div>
+                            </div>
+                          </button>
+                        );
+                      })}
                     </div>
 
                     {/* Trust and encryption note */}
                     <div className="flex items-center gap-2 p-3 rounded-xl bg-emerald-500/5 dark:bg-emerald-500/10 border border-emerald-500/20 text-xs text-muted-foreground">
-                      <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                      <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-600 shrink-0" />
                       <span className="text-[11px] leading-relaxed">
-                        Clicking <strong>{paymentMethod === "stripe" ? "Pay with Stripe" : paymentMethod === "upi" ? "Pay via UPI" : paymentMethod === "netbanking" ? "Pay via NetBanking" : "Pay via Card"}</strong> will open the secure 256-bit payment gateway. Clean, watermark-free source code and full commercial license unlocked immediately.
+                        Clicking <strong>{paymentMethod === "stripe" ? "Pay with Stripe" : "Pay with Razorpay"}</strong> opens the selected secure gateway. Stripe displays the seller account's enabled methods that support this currency and buyer location. The order's license is unlocked after payment is verified.
                       </span>
                     </div>
                   </div>
@@ -1547,7 +1537,7 @@ export default function Checkout() {
                 {/* Order Summary Card */}
                 <div className="cart-glass-card cart-summary-card">
                   <div className="cart-summary-header">
-                    <ClipboardList size={20} className="text-[#dfb180]" />
+                    <ClipboardList size={20} className="text-[#f94406]" />
                     <span>Order Summary</span>
                   </div>
 
@@ -1560,7 +1550,7 @@ export default function Checkout() {
                       <div className="cart-delivery-content">
                         <div className="cart-delivery-top-row">
                           <span className="cart-delivery-label">Instant Delivery</span>
-                          <span className="cart-auto-detect-pill text-emerald-400">All-Inclusive</span>
+                          <span className="cart-auto-detect-pill text-emerald-600">All-Inclusive</span>
                         </div>
                         <span className="cart-delivery-country">
                           Zero Extra Fees &bull; Instant Code Download
@@ -1577,12 +1567,12 @@ export default function Checkout() {
                     <div className="cart-summary-line">
                       <span>Subtotal ({totalItemCount} {totalItemCount === 1 ? "item" : "items"})</span>
                       <span className="cart-summary-line-val">
-                        {formatMoney(activeCreatorSlug ? cartSubtotal : grossSubtotal())}
+                        {formatMoney(cartSubtotal)}
                       </span>
                     </div>
 
                     {discountAmount() > 0 && (
-                      <div className="cart-summary-line text-emerald-400">
+                      <div className="cart-summary-line text-emerald-600">
                         <span>Discount ({couponCode})</span>
                         <span className="font-bold">- {formatMoney(discountAmount())}</span>
                       </div>
@@ -1607,7 +1597,7 @@ export default function Checkout() {
                   <button
                     type="button"
                     onClick={handleCheckout}
-                    disabled={!hasCartItems || isProcessing}
+                    disabled={!hasCartItems || isProcessing || Boolean(sellerLookupKey && (isLoadingSellerPaymentOptions || sellerPaymentOptionsFailed)) || (Number(cartTotal || 0) > 0 && !selectedGatewaySupported)}
                     className="cart-checkout-cta-btn"
                   >
                     {isProcessing ? (
@@ -1633,11 +1623,7 @@ export default function Checkout() {
                         <span>
                           {paymentMethod === "stripe"
                             ? `Pay with Stripe (${usdAmountString})`
-                            : paymentMethod === "upi"
-                            ? `Pay via UPI (${inrAmountString})`
-                            : paymentMethod === "netbanking"
-                            ? `Pay via NetBanking (${inrAmountString})`
-                            : `Pay via Card (${inrAmountString})`}
+                            : `Pay with Razorpay (${inrAmountString})`}
                         </span>
                         <ChevronRight size={16} />
                       </>

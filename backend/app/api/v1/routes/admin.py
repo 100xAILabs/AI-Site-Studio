@@ -11,7 +11,7 @@ from sqlalchemy import select, func, or_, and_
 
 from app.core.database import get_db
 from app.core.dependencies import require_admin
-from app.models.user import User
+from app.models.user import User, UserRole
 from app.models.template import Template
 from app.models.order import Order
 from app.repositories.user_repo import UserRepository
@@ -403,6 +403,13 @@ async def update_user(
     from fastapi import HTTPException
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
+    admin_role = getattr(_admin.role, "value", _admin.role)
+    target_role = getattr(data.role, "value", data.role) if data.role is not None else None
+    user_role = getattr(user.role, "value", user.role)
+    if str(admin_role).lower() != UserRole.SUPER_ADMIN.value and (
+        target_role == UserRole.SUPER_ADMIN.value or user_role == UserRole.SUPER_ADMIN.value
+    ):
+        raise HTTPException(status_code=403, detail="Only a super admin can assign or edit a super-admin account.")
     user = await repo.update(user, data)
     return UserResponse.model_validate(user)
 

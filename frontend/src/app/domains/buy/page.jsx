@@ -346,7 +346,7 @@ export default function DomainPurchasePage() {
   }, [registrantProfile.address.country]);
 
   return (
-    <div className="min-h-screen bg-[#09090b] text-[#fafafa] flex flex-col font-sans selection:bg-[#c89666]/30">
+    <div className="min-h-screen bg-[#f7f3ec] text-[#111111] flex flex-col font-sans selection:bg-[#f94406]/20">
       <Navbar />
 
       <main className="flex-1 domain-buy-container mt-16">
@@ -358,11 +358,11 @@ export default function DomainPurchasePage() {
             className="domain-back-btn"
             title="Go back to previous page"
           >
-            <ArrowLeft className="w-4 h-4 text-[#c89666]" />
+            <ArrowLeft className="w-4 h-4 text-[#f94406]" />
             <span>Return to My Websites</span>
           </button>
-          <div className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#18181d] border border-[#33333a] text-[#dfb180] text-xs font-bold">
-            <Shield className="w-3.5 h-3.5 text-[#c89666]" />
+          <div className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white border border-zinc-200 text-[#f94406] text-xs font-bold shadow-xs">
+            <Shield className="w-3.5 h-3.5 text-[#f94406]" />
             <span>GoDaddy Verified Registry</span>
           </div>
         </div>
@@ -375,14 +375,14 @@ export default function DomainPurchasePage() {
             className="domain-header-back-btn"
             title="Go back to previous page"
           >
-            <ArrowLeft className="w-5 h-5 text-[#dfb180]" />
+            <ArrowLeft className="w-5 h-5 text-[#f94406]" />
           </button>
           <div>
-            <h1 className="text-xl sm:text-2xl font-black text-white tracking-tight flex items-center gap-2.5">
-              <Globe className="w-6 h-6 text-[#c89666]" />
+            <h1 className="text-2xl sm:text-3xl font-normal font-serif text-[#111111] tracking-tight flex items-center gap-2.5" style={{ fontFamily: "var(--fonts--secondary-family)" }}>
+              <Globe className="w-6 h-6 text-[#f94406]" />
               <span>Register &amp; Connect Custom Domain</span>
             </h1>
-            <p className="text-xs text-[#a8a29e] mt-1">
+            <p className="text-xs text-[#52525b] mt-1">
               Complete ICANN legal registration through GoDaddy. Once registered, this domain will automatically link to your website.
             </p>
           </div>
@@ -392,23 +392,23 @@ export default function DomainPurchasePage() {
         {targetDeployment && (
           <div className="domain-target-banner">
             <div className="domain-target-banner-header">
-              <span className="text-[10px] font-bold text-[#c89666] uppercase tracking-wider flex items-center gap-1.5 truncate">
-                <Sparkles className="w-3.5 h-3.5 text-[#c89666] shrink-0" /> Target Website For Custom Domain:
+              <span className="text-[10px] font-bold text-[#f94406] uppercase tracking-wider flex items-center gap-1.5 truncate">
+                <Sparkles className="w-3.5 h-3.5 text-[#f94406] shrink-0" /> Target Website For Custom Domain:
               </span>
-              <span className="whitespace-nowrap shrink-0 text-[10px] font-bold px-2.5 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
+              <span className="whitespace-nowrap shrink-0 text-[10px] font-bold px-2.5 py-0.5 rounded bg-emerald-500/10 text-emerald-600 border border-emerald-500/30">
                 Zero-Downtime SSL Routing
               </span>
             </div>
 
             <div className="domain-target-banner-body">
               <div className="flex items-center gap-2 min-w-0">
-                <span className="text-sm font-extrabold text-white truncate" title={targetDeployment.project_name}>
+                <span className="text-sm font-extrabold text-[#111111] truncate" title={targetDeployment.project_name}>
                   {targetDeployment.project_name || "Active Project"}
                 </span>
-                <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-[#09090b] text-[#dfb180] border border-[#2e2e38] shrink-0">
+                <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-[#fff3ed] text-[#f94406] border border-[#f94406]/25 shrink-0">
                   {targetDeployment.site_id || "SITE-DEPLOYED"}
                 </span>
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 shrink-0">
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-600 border border-emerald-500/30 shrink-0">
                   ● Live
                 </span>
               </div>
@@ -417,12 +417,12 @@ export default function DomainPurchasePage() {
                 href={targetDeployment.live_url || `http://localhost:8000/sites/${targetDeployment.site_id}/`}
                 target="_blank"
                 rel="noopener noreferrer"
-                style={{ color: "#dfb180", textDecoration: "none" }}
+                style={{ color: "#f94406", textDecoration: "none" }}
                 className="domain-live-link text-[11px] font-mono hover:underline flex items-center gap-1.5 truncate shrink-0"
                 title="Open live website"
               >
-                <ExternalLink className="w-3.5 h-3.5 text-[#c89666] shrink-0" />
-                <span className="truncate" style={{ color: "#dfb180" }}>{targetDeployment.live_url || `http://localhost:8000/sites/${targetDeployment.site_id}/`}</span>
+                <ExternalLink className="w-3.5 h-3.5 text-[#f94406] shrink-0" />
+                <span className="truncate" style={{ color: "#f94406" }}>{targetDeployment.live_url || `http://localhost:8000/sites/${targetDeployment.site_id}/`}</span>
               </a>
             </div>
           </div>
@@ -430,22 +430,22 @@ export default function DomainPurchasePage() {
 
         {/* If no domain was specified in URL, render domain search card */}
         {!activeDomain ? (
-          <div className="rounded-2xl bg-[#121216] border border-[#27272a] p-6 space-y-5 shadow-xl">
-            <div className="flex items-center gap-3 border-b border-[#27272a] pb-4">
-              <div className="w-10 h-10 rounded-xl bg-[#c89666]/15 border border-[#c89666]/35 text-[#c89666] flex items-center justify-center font-bold">
+          <div className="rounded-2xl bg-white border border-zinc-200 p-6 space-y-5 shadow-sm">
+            <div className="flex items-center gap-3 border-b border-zinc-200 pb-4">
+              <div className="w-10 h-10 rounded-xl bg-[#c89666]/15 border border-[#c89666]/35 text-[#f94406] flex items-center justify-center font-bold">
                 <Search className="w-5 h-5" />
               </div>
               <div>
-                <h3 className="text-base font-bold text-white">Search &amp; Select Domain to Buy</h3>
-                <p className="text-xs text-[#a8a29e]">Search GoDaddy registry wholesale pricing to register a custom domain</p>
+                <h3 className="text-base font-bold text-[#111111]">Search &amp; Select Domain to Buy</h3>
+                <p className="text-xs text-[#52525b]">Search GoDaddy registry wholesale pricing to register a custom domain</p>
               </div>
             </div>
 
             <div className="space-y-1.5">
-              <label className="text-xs font-bold text-white">Search Domain Keyword</label>
+              <label className="text-xs font-bold text-[#111111]">Search Domain Keyword</label>
               <div className="flex items-center gap-2">
                 <div className="relative flex-1">
-                  <Search className="w-4 h-4 text-[#a8a29e] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <Search className="w-4 h-4 text-[#52525b] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="text"
                     placeholder="e.g. nb-official.com or mycompany"
@@ -465,7 +465,7 @@ export default function DomainPurchasePage() {
                   type="button"
                   onClick={() => handleSearchDomainOnBuyPage(domainSearchInput)}
                   disabled={searchingDomain || !domainSearchInput}
-                  className="px-4 py-2.5 rounded-xl bg-[#c89666] hover:bg-[#dfb180] text-[#09090b] text-xs font-black shrink-0 disabled:opacity-50 cursor-pointer transition shadow-md flex items-center gap-1.5"
+                  className="px-4 py-2.5 rounded-xl bg-[#f94406] hover:bg-[#e03c04] text-white text-xs font-black shrink-0 disabled:opacity-50 cursor-pointer transition shadow-md flex items-center gap-1.5"
                 >
                   {searchingDomain ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
                   <span>Search</span>
@@ -475,7 +475,7 @@ export default function DomainPurchasePage() {
 
             {searchDomainResults.length > 0 && (
               <div className="space-y-2 pt-2">
-                <span className="text-xs font-bold text-[#a8a29e]">Available Domains:</span>
+                <span className="text-xs font-bold text-[#52525b]">Available Domains:</span>
                 <div className="space-y-2">
                   {searchDomainResults.map((sug, idx) => {
                     const domName = sug.domain || sug.name;
@@ -483,18 +483,18 @@ export default function DomainPurchasePage() {
                     return (
                       <div
                         key={idx}
-                        className="p-3 rounded-xl border border-[#27272a] bg-[#16161b] hover:border-[#c89666]/40 flex items-center justify-between gap-3 transition"
+                        className="p-3 rounded-xl border border-zinc-200 bg-[#f7f7f5] hover:border-[#f94406]/40 flex items-center justify-between gap-3 transition"
                       >
                         <div>
-                          <div className="font-mono font-bold text-sm text-white">{domName}</div>
-                          <div className="text-xs text-[#a8a29e] mt-0.5">
-                            <strong className="text-white">${priceVal}</strong>/yr &bull; Available
+                          <div className="font-mono font-bold text-sm text-[#111111]">{domName}</div>
+                          <div className="text-xs text-[#52525b] mt-0.5">
+                            <strong className="text-[#111111]">${priceVal}</strong>/yr &bull; Available
                           </div>
                         </div>
                         <button
                           type="button"
                           onClick={() => handleSelectDomainToBuy(sug)}
-                          className="px-4 py-2 rounded-xl bg-[#c89666] hover:bg-[#dfb180] text-[#09090b] text-xs font-black transition cursor-pointer shadow-md"
+                          className="px-4 py-2 rounded-xl bg-[#f94406] hover:bg-[#e03c04] text-white text-xs font-black transition cursor-pointer shadow-md"
                         >
                           Select Domain &rarr;
                         </button>
@@ -506,11 +506,11 @@ export default function DomainPurchasePage() {
             )}
           </div>
         ) : quoteError ? (
-          <div className="p-8 rounded-2xl bg-rose-950/20 border border-rose-800/40 text-center space-y-4">
-            <AlertCircle className="w-10 h-10 text-rose-400 mx-auto" />
+          <div className="p-8 rounded-2xl bg-rose-50 border border-rose-200 text-center space-y-4">
+            <AlertCircle className="w-10 h-10 text-rose-600 mx-auto" />
             <div>
-              <h3 className="text-base font-bold text-rose-200">Domain Notice</h3>
-              <p className="text-xs text-rose-300 mt-1 max-w-md mx-auto">{quoteError}</p>
+              <h3 className="text-base font-bold text-rose-900">Domain Notice</h3>
+              <p className="text-xs text-rose-700 mt-1 max-w-md mx-auto">{quoteError}</p>
             </div>
             <div className="flex items-center justify-center gap-3">
               <button
@@ -519,14 +519,14 @@ export default function DomainPurchasePage() {
                   setActiveDomain("");
                   setQuoteError("");
                 }}
-                className="px-5 py-2.5 rounded-xl bg-[#c89666] hover:bg-[#dfb180] text-[#09090b] font-black text-xs cursor-pointer transition shadow-md"
+                className="px-5 py-2.5 rounded-xl bg-[#f94406] hover:bg-[#e03c04] text-white font-black text-xs cursor-pointer transition shadow-md"
               >
                 Search Another Domain
               </button>
               <button
                 type="button"
                 onClick={() => navigate(returnUrl)}
-                className="px-5 py-2.5 rounded-xl bg-[#18181d] hover:bg-[#222228] text-white font-bold text-xs cursor-pointer transition border border-[#2e2e36]"
+                className="px-5 py-2.5 rounded-xl bg-white hover:bg-zinc-50 text-[#111111] font-bold text-xs cursor-pointer transition border border-zinc-200"
               >
                 Return to My Websites
               </button>
@@ -536,11 +536,11 @@ export default function DomainPurchasePage() {
           <form onSubmit={handleCompletePurchase} className="space-y-6">
             {/* 1. Domain & Price Summary Card */}
             <div className="domain-card">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-[#27272a]">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-zinc-200">
                 <div>
-                  <span className="text-xs font-bold text-[#c89666] uppercase tracking-wider">Target Domain Name</span>
-                  <div className="text-2xl font-black font-mono text-white mt-0.5">{activeDomain}</div>
-                  <div className="text-xs text-[#a8a29e] mt-1 flex items-center gap-2">
+                  <span className="text-xs font-bold text-[#f94406] uppercase tracking-wider">Target Domain Name</span>
+                  <div className="text-2xl font-black font-mono text-[#111111] mt-0.5">{activeDomain}</div>
+                  <div className="text-xs text-[#52525b] mt-1 flex items-center gap-2">
                     <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
                     <span>Live &amp; Available to Register &bull; 1 Year Term</span>
                   </div>
@@ -548,13 +548,13 @@ export default function DomainPurchasePage() {
                 <div className="sm:text-right">
                   {hasFreeDomainPerk ? (
                     <div>
-                      <span className="text-xs font-bold text-emerald-400 uppercase tracking-wider flex items-center sm:justify-end gap-1">
-                        <Sparkles className="w-3.5 h-3.5 text-[#c89666]" /> {freePerkTier} Included
+                      <span className="text-xs font-bold text-emerald-600 uppercase tracking-wider flex items-center sm:justify-end gap-1">
+                        <Sparkles className="w-3.5 h-3.5 text-[#f94406]" /> {freePerkTier} Included
                       </span>
-                      <div className="text-3xl font-black font-mono text-emerald-400 flex items-baseline sm:justify-end gap-1.5">
+                      <div className="text-3xl font-black font-mono text-emerald-600 flex items-baseline sm:justify-end gap-1.5">
                         <span>100% FREE</span>
                       </div>
-                      <div className="text-xs text-[#a8a29e] mt-0.5 line-through">
+                      <div className="text-xs text-[#52525b] mt-0.5 line-through">
                         Standard: {currSymbol}{displayTotal} {isINR ? `(~$${usdEquiv} USD)` : ""}
                       </div>
                       <div className="text-[11px] text-[#71717a] mt-0.5">
@@ -563,13 +563,13 @@ export default function DomainPurchasePage() {
                     </div>
                   ) : (
                     <div>
-                      <span className="text-xs font-bold text-[#a8a29e] uppercase tracking-wider">Registration Total</span>
-                      <div className="text-3xl font-black font-mono text-white flex items-baseline sm:justify-end gap-1.5">
+                      <span className="text-xs font-bold text-[#52525b] uppercase tracking-wider">Registration Total</span>
+                      <div className="text-3xl font-black font-mono text-[#111111] flex items-baseline sm:justify-end gap-1.5">
                         <span>{currSymbol}{displayTotal}</span>
-                        <span className="text-xs font-normal text-[#a8a29e]">/ yr</span>
+                        <span className="text-xs font-normal text-[#52525b]">/ yr</span>
                       </div>
                       {isINR && (
-                        <div className="text-xs font-semibold text-[#c89666] mt-0.5">
+                        <div className="text-xs font-semibold text-[#f94406] mt-0.5">
                           &asymp; ${usdEquiv} USD / yr
                         </div>
                       )}
@@ -585,15 +585,15 @@ export default function DomainPurchasePage() {
               {/* Inclusions */}
               <div className="domain-inclusions-grid">
                 <div className="domain-inclusion-item">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                   <span>Free Let's Encrypt TLS/SSL</span>
                 </div>
                 <div className="domain-inclusion-item">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                   <span>Automated Cloud Edge DNS</span>
                 </div>
                 <div className="domain-inclusion-item">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                   <span>GoDaddy Official ICANN License</span>
                 </div>
               </div>
@@ -603,10 +603,10 @@ export default function DomainPurchasePage() {
             <div className="domain-card">
               <div className="flex items-center justify-between">
                 <div>
-                  <h3 className="text-sm font-bold text-white uppercase tracking-wider">Connect Domain to Website</h3>
-                  <p className="text-xs text-[#a8a29e]">Select which website will be hosted under this new domain.</p>
+                  <h3 className="text-sm font-bold text-[#111111] uppercase tracking-wider">Connect Domain to Website</h3>
+                  <p className="text-xs text-[#52525b]">Select which website will be hosted under this new domain.</p>
                 </div>
-                <Server className="w-5 h-5 text-[#c89666]" />
+                <Server className="w-5 h-5 text-[#f94406]" />
               </div>
 
               <select
@@ -616,17 +616,17 @@ export default function DomainPurchasePage() {
               >
                 {userDeployments.length > 0 ? (
                   userDeployments.map((d) => (
-                    <option key={d.id} value={d.id} style={{ backgroundColor: "#121216", color: "#ffffff" }}>
+                    <option key={d.id} value={d.id} style={{ backgroundColor: "#ffffff", color: "#111111" }}>
                       Connect to: {d.project_name} ({d.site_id} &bull; {d.subdomain ? `${d.subdomain}.site-studio.live` : "Live Edge"})
                     </option>
                   ))
                 ) : (
-                  <option value="" style={{ backgroundColor: "#121216", color: "#ffffff" }}>
+                  <option value="" style={{ backgroundColor: "#ffffff", color: "#111111" }}>
                     Reserve domain under account (connect website later)
                   </option>
                 )}
                 {userDeployments.length > 0 && (
-                  <option value="" style={{ backgroundColor: "#121216", color: "#ffffff" }}>
+                  <option value="" style={{ backgroundColor: "#ffffff", color: "#111111" }}>
                     Reserve domain under account (connect website later)
                   </option>
                 )}
@@ -634,11 +634,11 @@ export default function DomainPurchasePage() {
             </div>
 
             {/* 3. Independent Ownership Notice */}
-            <div className="flex items-start gap-3 p-4 rounded-xl bg-[#141418] border border-[#c89666]/30 text-xs text-[#d4d4d8] shadow-md">
-              <ShieldCheck className="w-5 h-5 text-[#c89666] shrink-0 mt-0.5" />
+            <div className="flex items-start gap-3 p-4 rounded-xl bg-[#fff8f4] border border-[#f94406]/25 text-xs text-[#52525b] shadow-xs">
+              <ShieldCheck className="w-5 h-5 text-[#f94406] shrink-0 mt-0.5" />
               <div>
-                <strong className="text-white block font-bold text-sm">100% Independent Legal Registrar Ownership</strong>
-                <p className="mt-0.5 text-[#a8a29e] leading-relaxed">
+                <strong className="text-[#111111] block font-bold text-sm">100% Independent Legal Registrar Ownership</strong>
+                <p className="mt-0.5 text-[#52525b] leading-relaxed">
                   Per ICANN standards, this domain is registered directly under your legal registrant name and contact details. You retain absolute legal ownership and can export your EPP Authorization Code or push the domain to your personal GoDaddy account at any time.
                 </p>
               </div>
@@ -646,12 +646,12 @@ export default function DomainPurchasePage() {
 
             {/* 4. GoDaddy Required Registrant Legal Details */}
             <div className="domain-card">
-              <div className="flex items-center justify-between border-b border-[#27272a] pb-3.5">
+              <div className="flex items-center justify-between border-b border-zinc-200 pb-3.5">
                 <div>
-                  <h3 className="text-sm font-bold text-white uppercase tracking-wider">Domain Registrant Legal Contact</h3>
-                  <p className="text-xs text-[#a8a29e]">Required by ICANN and GoDaddy for WHOIS legal ownership.</p>
+                  <h3 className="text-sm font-bold text-[#111111] uppercase tracking-wider">Domain Registrant Legal Contact</h3>
+                  <p className="text-xs text-[#52525b]">Required by ICANN and GoDaddy for WHOIS legal ownership.</p>
                 </div>
-                <span className="text-[10px] font-bold px-2.5 py-1 rounded bg-[#18181d] text-[#dfb180] border border-[#2e2e36]">
+                <span className="text-[10px] font-bold px-2.5 py-1 rounded bg-[#fff3ed] text-[#f94406] border border-[#f94406]/25">
                   ICANN Standard
                 </span>
               </div>
@@ -800,7 +800,7 @@ export default function DomainPurchasePage() {
                     className="domain-input font-medium cursor-pointer"
                   >
                     {SUPPORTED_COUNTRIES.map((c) => (
-                      <option key={c.code} value={c.code} style={{ backgroundColor: "#121216", color: "#ffffff" }}>
+                      <option key={c.code} value={c.code} style={{ backgroundColor: "#ffffff", color: "#111111" }}>
                         {c.name}
                       </option>
                     ))}
@@ -810,7 +810,7 @@ export default function DomainPurchasePage() {
             </div>
 
             {/* 5. Mandatory Registry Agreements */}
-            <div className="rounded-2xl bg-[#16161b] border border-[#27272a] p-5 space-y-3 text-xs text-[#a8a29e] shadow-lg">
+            <div className="rounded-2xl bg-white border border-zinc-200 p-5 space-y-3 text-xs text-[#52525b] shadow-sm">
               {(domainQuote?.requiredAgreements || [
                 { agreementType: "DNRA", title: "GoDaddy Domain Name Registration Agreement", url: "https://www.godaddy.com/legal/agreements/domain-name-registration-agreement" },
                 { agreementType: "UTOS", title: "Universal Terms of Service", url: "https://www.godaddy.com/legal/agreements/universal-terms-of-service-agreement" }
@@ -826,11 +826,11 @@ export default function DomainPurchasePage() {
                           : curr.filter((t) => t !== agr.agreementType)
                       );
                     }}
-                    className="mt-0.5 rounded accent-[#c89666] bg-[#09090b] border-[#27272a]"
+                    className="mt-0.5 rounded accent-[#f94406] bg-white border-zinc-300"
                   />
                   <span>
                     I accept the{" "}
-                    <a href={agr.url} target="_blank" rel="noreferrer" className="underline font-bold text-[#dfb180] hover:text-[#c89666]">
+                    <a href={agr.url} target="_blank" rel="noreferrer" className="underline font-bold text-[#f94406] hover:text-[#e03c04]">
                       {agr.title || agr.agreementType}
                     </a>
                     .
@@ -838,33 +838,33 @@ export default function DomainPurchasePage() {
                 </label>
               ))}
 
-              <label className="flex items-start gap-2.5 cursor-pointer pt-2 border-t border-[#27272a]">
+              <label className="flex items-start gap-2.5 cursor-pointer pt-2 border-t border-zinc-200">
                 <input
                   type="checkbox"
                   checked={acceptedTerms}
                   onChange={(e) => setAcceptedTerms(e.target.checked)}
-                  className="mt-0.5 rounded accent-[#c89666] bg-[#09090b] border-[#27272a]"
+                  className="mt-0.5 rounded accent-[#f94406] bg-white border-zinc-300"
                 />
                 <span>
-                  I authorize registration of <strong className="text-white font-mono">{activeDomain}</strong> for 1 year {hasFreeDomainPerk ? "(100% Free under your subscription plan)" : `at ${currSymbol}${displayTotal}${isINR ? ` (~$${usdEquiv} USD)` : ""}`}. I understand domain registrations are non-refundable per ICANN registry policy once provisioned.
+                  I authorize registration of <strong className="text-[#111111] font-mono">{activeDomain}</strong> for 1 year {hasFreeDomainPerk ? "(100% Free under your subscription plan)" : `at ${currSymbol}${displayTotal}${isINR ? ` (~$${usdEquiv} USD)` : ""}`}. I understand domain registrations are non-refundable per ICANN registry policy once provisioned.
                 </span>
               </label>
 
               {/* Automatic Renewal Authority */}
-              <div className="pt-2.5 border-t border-[#27272a]">
+              <div className="pt-2.5 border-t border-zinc-200">
                 <label className="flex items-start gap-2.5 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={autoRenewAuthorized}
                     onChange={(e) => setAutoRenewAuthorized(e.target.checked)}
-                    className="mt-0.5 w-4 h-4 rounded accent-[#c89666] bg-[#09090b] border-[#27272a] cursor-pointer"
+                    className="mt-0.5 w-4 h-4 rounded accent-[#f94406] bg-white border-zinc-300 cursor-pointer"
                   />
                   <div className="space-y-0.5">
-                    <span className="font-bold text-white flex items-center gap-1.5">
-                      <ShieldCheck className="w-3.5 h-3.5 text-[#c89666]" />
+                    <span className="font-bold text-[#111111] flex items-center gap-1.5">
+                      <ShieldCheck className="w-3.5 h-3.5 text-[#f94406]" />
                       Authorize Automatic Annual Renewal ({currSymbol}{displayRenewal}/yr)
                     </span>
-                    <span className="text-[#a8a29e] text-[11px] leading-relaxed block">
+                    <span className="text-[#52525b] text-[11px] leading-relaxed block">
                       Give authority to automatically renew your domain annually and collect the renewal fee from your authorized account/card before expiry so your website never goes offline. You can revoke this authority anytime in your dashboard.
                     </span>
                   </div>
@@ -877,28 +877,28 @@ export default function DomainPurchasePage() {
               <button
                 type="button"
                 onClick={() => navigate(returnUrl)}
-                className="w-full sm:w-auto px-6 py-3 rounded-xl border border-[#27272a] bg-[#141417] hover:bg-[#1e1e24] text-white text-xs font-bold transition cursor-pointer"
+                className="w-full sm:w-auto px-6 py-3 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 text-[#111111] text-xs font-bold transition cursor-pointer"
               >
                 Cancel &amp; Return
               </button>
               <button
                 type="submit"
                 disabled={purchasing || quoteLoading}
-                className="w-full sm:w-auto px-8 py-3 rounded-xl bg-gradient-to-r from-[#c89666] to-[#b5804f] hover:from-[#dfb180] hover:to-[#c89666] disabled:opacity-50 text-[#09090b] font-black text-xs flex items-center justify-center gap-2 shadow-lg shadow-[#c89666]/25 transition cursor-pointer"
+                className="w-full sm:w-auto px-8 py-3 rounded-xl bg-gradient-to-r from-[#f94406] to-[#ff6b2b] hover:opacity-95 disabled:opacity-50 text-white font-black text-xs flex items-center justify-center gap-2 shadow-lg shadow-[#f94406]/25 transition cursor-pointer"
               >
                 {purchasing ? (
                   <>
-                    <RefreshCw className="w-4 h-4 animate-spin text-[#09090b]" />
+                    <RefreshCw className="w-4 h-4 animate-spin text-white" />
                     <span>Registering with GoDaddy...</span>
                   </>
                 ) : hasFreeDomainPerk ? (
                   <>
-                    <Sparkles className="w-4 h-4 text-[#09090b]" />
+                    <Sparkles className="w-4 h-4 text-white" />
                     <span>Claim Free Domain &amp; Complete Registration</span>
                   </>
                 ) : (
                   <>
-                    <ShoppingCart className="w-4 h-4 text-[#09090b]" />
+                    <ShoppingCart className="w-4 h-4 text-white" />
                     <span>Pay {currSymbol}{displayTotal}{isINR ? ` (~$${usdEquiv} USD)` : ""} &amp; Complete Registration</span>
                   </>
                 )}

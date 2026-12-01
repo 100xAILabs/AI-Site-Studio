@@ -7,13 +7,10 @@ atomic zero-downtime version switching, and automated HTTP health checking.
 import os
 import shutil
 import asyncio
-import platform
 import logging
 import uuid
-import subprocess
 import io
 import zipfile
-from collections import deque
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Dict, Any, Tuple, Optional
 import httpx
@@ -30,29 +27,8 @@ os.makedirs(_DEPLOYMENTS_ROOT, exist_ok=True)
 
 
 def _run_process(command: list[str], cwd: str, env: Dict[str, str], timeout: int = 180) -> Tuple[int, list[str]]:
-    """Run a build command in a worker thread with strict timeout and retain only its final log lines."""
-    output_lines = deque(maxlen=600)
-    with subprocess.Popen(
-        command,
-        cwd=cwd,
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        bufsize=1,
-    ) as process:
-        try:
-            if process.stdout is not None:
-                for line in process.stdout:
-                    output_lines.append(line.rstrip())
-            return_code = process.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            output_lines.append(f"❌ Process killed after exceeding {timeout}s timeout limit.")
-            return -1, list(output_lines)
-    return return_code, list(output_lines)
+    """Compatibility guard: untrusted builds must run through StudioRuntime."""
+    raise RuntimeError("Direct project subprocess execution is disabled; use the isolated Studio runtime.")
 
 
 class LocalDeploymentProvider(DeploymentProvider):
@@ -108,49 +84,15 @@ class LocalDeploymentProvider(DeploymentProvider):
         env_vars: Optional[Dict[str, str]] = None,
         deployment_id: str = "temp",
     ) -> Tuple[bool, str, str]:
-        """Build a static project using npm with a reduced environment."""
-        is_windows = platform.system() == "Windows"
-        npm_cmd = "npm.cmd" if is_windows else "npm"
+        """Build a static project in a disposable, network-isolated container."""
         logs = []
         output_path = PurePosixPath(output_dir)
         if output_path.is_absolute() or PureWindowsPath(output_dir).is_absolute() or ".." in output_path.parts or ".." in PureWindowsPath(output_dir).parts:
             return False, "Output directory must be a safe relative path inside the project.", ""
 
-        # 1. Prepare sanitized tenant environment (strictly isolated from platform .env)
-        tenant_clean_env = {
-            "PATH": os.environ.get("PATH", ""),
-            "NODE_ENV": "production",
-            "SYSTEMROOT": os.environ.get("SYSTEMROOT", "C:\\Windows"),
-            "TEMP": os.environ.get("TEMP", ""),
-            "TMP": os.environ.get("TMP", ""),
-            "DEPLOYMENT_ID": str(deployment_id),
-        }
-        if is_windows:
-            # npm.cmd is a Windows batch wrapper and cannot be launched directly
-            # with CreateProcess. Preserve only the non-secret Windows profile
-            # variables npm needs, then invoke the wrapper through cmd.exe.
-            for key in ("USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH", "PATHEXT", "WINDIR"):
-                value = os.environ.get(key)
-                if value:
-                    tenant_clean_env[key] = value
-            cmd_exe = os.path.join(tenant_clean_env["SYSTEMROOT"], "System32", "cmd.exe")
-            tenant_clean_env["COMSPEC"] = os.environ.get("COMSPEC", cmd_exe)
-
-        # Share npm's content-addressed package cache across framework previews.
-        # npm still links each project's exact dependency versions in its own
-        # node_modules, while downloads are reused from this common cache box.
-        npm_cache_dir = Path(settings.NPM_CACHE_DIR).resolve()
-        npm_cache_dir.mkdir(parents=True, exist_ok=True)
-        tenant_clean_env["npm_config_cache"] = str(npm_cache_dir)
-        tenant_clean_env["npm_config_prefer_offline"] = "true"
-        tenant_clean_env["npm_config_include"] = "dev"
-
-        def npm_process_args(*args: str) -> list[str]:
-            if is_windows:
-                command = " ".join(subprocess.list2cmdline([arg]) for arg in args)
-                return [cmd_exe, "/d", "/c", command]
-            return list(args)
-        # Inject tenant-specified public environment variables (with strict security allowlisting)
+        # Only creator-provided build values cross into the sandbox; platform
+        # process environment and provider/database credentials never do.
+        tenant_build_env = {"NODE_ENV": "production", "DEPLOYMENT_ID": str(deployment_id)}
         _BLOCKED_ENV_PREFIXES = ("NODE_", "NPM_", "npm_config_", "PYTHON", "PERL", "RUBY")
         _BLOCKED_ENV_NAMES = {
             "NODE_OPTIONS", "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH",
@@ -166,7 +108,7 @@ class LocalDeploymentProvider(DeploymentProvider):
                     and k_clean.upper() not in _BLOCKED_ENV_NAMES
                     and not any(k_clean.upper().startswith(p.upper()) for p in _BLOCKED_ENV_PREFIXES)
                 ):
-                    tenant_clean_env[k_clean] = v
+                    tenant_build_env[k_clean] = v
 
         # Locate root directory containing package.json
         project_root = source_path
@@ -201,45 +143,8 @@ class LocalDeploymentProvider(DeploymentProvider):
                 logs.append(f"✓ Detected verified pre-compiled production build at '{d}/'.")
                 return True, "\n".join(logs), candidate_path
 
-        # 3. Install from the shared npm cache. Run subprocess work in a thread:
-        # asyncio subprocess transports are not implemented by every Windows loop.
-        # Include dev dependencies because build tools such as Vite, react-scripts,
-        # Next, Angular CLI, and tsc are normally declared there.
-        logs.append("📦 Installing project dependencies from the shared npm cache...")
-        try:
-            install_code, install_output = await asyncio.to_thread(
-                _run_process,
-                npm_process_args(npm_cmd, "install", "--ignore-scripts", "--include=dev", "--no-audit", "--no-fund"),
-                project_root,
-                tenant_clean_env,
-            )
-            logs.extend("  " + line for line in install_output)
-
-            if install_code != 0:
-                # Attempt self-healing missing packages
-                try:
-                    from app.services.deployment_readiness_auditor import deployment_readiness_auditor
-                    healed, _ = deployment_readiness_auditor.diagnose_and_heal_build_failure("\n".join(install_output), project_root)
-                    if healed:
-                        install_code, install_output = await asyncio.to_thread(
-                            _run_process,
-                            npm_process_args(npm_cmd, "install", "--ignore-scripts", "--include=dev", "--no-audit", "--no-fund"),
-                            project_root,
-                            tenant_clean_env,
-                        )
-                except Exception:
-                    pass
-
-            if install_code != 0:
-                logs.append(f"❌ npm install failed with exit code {install_code}")
-                return False, "\n".join(logs), ""
-            logs.append("✓ Dependencies installed successfully.")
-        except Exception as e:
-            logger.exception("Preview dependency installation could not start in %s", project_root)
-            logs.append(f"❌ Dependency install error: {e!r}")
-            return False, "\n".join(logs), ""
-
-        # 4. Run build script (enforce safe npm build arguments & inspect package.json scripts)
+        # Inspect scripts for obvious hazards as defense in depth; execution is
+        # still isolated even when static analysis does not recognize a pattern.
         import json as json_lib
         import re as re_lib
         try:
@@ -270,58 +175,45 @@ class LocalDeploymentProvider(DeploymentProvider):
             safe_build = "npm run build"
             cmd_parts = ["npm", "run", "build"]
 
-        logs.append(f"🚀 Executing build command: {safe_build}")
+        script_name = cmd_parts[2] if len(cmd_parts) >= 3 and cmd_parts[1] in ("run", "run-script") else "build"
+        logs.append(f"📦 Installing dependencies and building '{script_name}' in the isolated Studio runtime...")
         try:
-            if len(cmd_parts) >= 3 and cmd_parts[1] == "run":
-                build_args = npm_process_args(npm_cmd, "run", cmd_parts[2])
-            else:
-                build_args = npm_process_args(npm_cmd, "run", "build")
-            build_code, build_output = await asyncio.to_thread(
-                _run_process, build_args, project_root, tenant_clean_env
+            from app.services.studio_runtime import studio_runtime
+            runtime_result = await asyncio.to_thread(
+                studio_runtime.run_project_build_sync,
+                project_root,
+                script_name=script_name,
+                timeout_seconds=int(getattr(settings, "STUDIO_BUILD_TIMEOUT_SECONDS", 900)),
+                output_dir=output_dir,
+                env_vars=tenant_build_env,
             )
-            logs.extend("  " + line for line in build_output)
+            logs.extend("  " + line for line in runtime_result.logs.splitlines())
 
-            if build_code != 0:
-                combined_err = "\n".join(build_output)
-                # If node_modules or build tool binary was corrupted or missing from disk
-                if "err_module_not_found" in combined_err.lower() or "cannot find module" in combined_err.lower():
-                    nm_dir = os.path.join(project_root, "node_modules")
-                    if os.path.isdir(nm_dir):
-                        logs.append("🧹 Detected corrupted build tool dependency — performing fresh install...")
-                        shutil.rmtree(nm_dir, ignore_errors=True)
-                        await asyncio.to_thread(
-                            _run_process,
-                            npm_process_args(npm_cmd, "install", "--include=dev", "--no-audit", "--no-fund"),
+            if runtime_result.exit_code != 0:
+                try:
+                    from app.services.deployment_readiness_auditor import deployment_readiness_auditor
+                    healed, _ = deployment_readiness_auditor.diagnose_and_heal_build_failure(runtime_result.logs, project_root)
+                    if healed:
+                        logs.append("🔄 Re-attempting the isolated build after automated healing...")
+                        runtime_result = await asyncio.to_thread(
+                            studio_runtime.run_project_build_sync,
                             project_root,
-                            tenant_clean_env,
+                            script_name=script_name,
+                            timeout_seconds=int(getattr(settings, "STUDIO_BUILD_TIMEOUT_SECONDS", 900)),
+                            output_dir=output_dir,
+                            env_vars=tenant_build_env,
                         )
-                        logs.append("🔄 Re-attempting build after fresh dependency installation...")
-                        build_code, build_output = await asyncio.to_thread(
-                            _run_process, build_args, project_root, tenant_clean_env
-                        )
-                        logs.extend("  " + line for line in build_output)
+                        logs.extend("  " + line for line in runtime_result.logs.splitlines())
+                except Exception as heal_error:
+                    logger.info("Isolated build repair skipped: %s", type(heal_error).__name__)
 
-                # Attempt autonomous build diagnosis and repair
-                if build_code != 0:
-                    try:
-                        from app.services.deployment_readiness_auditor import deployment_readiness_auditor
-                        healed, _ = deployment_readiness_auditor.diagnose_and_heal_build_failure("\n".join(build_output), project_root)
-                        if healed:
-                            logs.append("🔄 Re-attempting build after automated healing...")
-                            build_code, build_output = await asyncio.to_thread(
-                                _run_process, build_args, project_root, tenant_clean_env
-                            )
-                            logs.extend("  " + line for line in build_output)
-                    except Exception:
-                        pass
-
-            if build_code != 0:
-                logs.append(f"❌ Build failed with exit code {build_code}")
+            if runtime_result.exit_code != 0:
+                logs.append(f"❌ Isolated build failed with exit code {runtime_result.exit_code}")
                 return False, "\n".join(logs), ""
             logs.append("✓ Build completed successfully.")
         except Exception as e:
-            logger.exception("Preview build command could not start in %s", project_root)
-            logs.append(f"❌ Build execution error: {e!r}")
+            logger.exception("Isolated project build could not start for %s", project_root)
+            logs.append(f"❌ Isolated build error: {type(e).__name__}: {e}")
             return False, "\n".join(logs), ""
 
         # 5. Locate compiled artifact directory containing index.html

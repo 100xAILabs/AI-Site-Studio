@@ -2,8 +2,8 @@
 
 .cr-checkout-page {
   min-height: 100vh;
-  background-color: #0c0d0e;
-  color: #f4f4f5;
+  background-color: #f7f3ec;
+  color: #111111;
   display: flex;
   flex-direction: column;
   position: relative;
@@ -18,7 +18,7 @@
   transform: translateX(-50%);
   width: 900px;
   height: 400px;
-  background: radial-gradient(circle, rgba(223, 177, 128, 0.08) 0%, rgba(12, 13, 14, 0) 70%);
+  background: radial-gradient(circle, rgba(249, 68, 6, 0.08) 0%, rgba(247, 243, 236, 0) 70%);
   pointer-events: none;
   z-index: 0;
 }
@@ -42,9 +42,9 @@
   gap: 8px;
   padding: 8px 16px;
   border-radius: 100px;
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  color: #a1a1aa;
+  background: #f7f7f5;
+  border: 1px solid rgba(17, 17, 17, 0.08);
+  color: #52525b;
   font-size: 13px;
   font-weight: 500;
   text-decoration: none;
@@ -52,9 +52,9 @@
 }
 
 .cr-checkout-back-link:hover {
-  background: rgba(255, 255, 255, 0.08);
-  color: #ffffff;
-  border-color: rgba(255, 255, 255, 0.16);
+  background: #f7f7f5;
+  color: #111111;
+  border-color: rgba(17, 17, 17, 0.12);
 }
 
 .cr-checkout-header {
@@ -69,10 +69,14 @@
 }
 
 .cr-checkout-title {
+  font-family: var(--fonts--secondary-family);
+  font-weight: 400;
+  font-size: 32px;
+  word-spacing: 0.04em;
   font-size: 28px;
   font-weight: 800;
-  color: #ffffff;
-  letter-spacing: -0.02em;
+  color: #111111;
+  letter-spacing: -0.01em;
 }
 
 .cr-checkout-badge {
@@ -81,16 +85,16 @@
   gap: 5px;
   padding: 4px 10px;
   border-radius: 100px;
-  background: rgba(223, 177, 128, 0.12);
-  border: 1px solid rgba(223, 177, 128, 0.25);
-  color: #dfb180;
+  background: rgba(249, 68, 6, 0.12);
+  border: 1px solid rgba(249, 68, 6, 0.25);
+  color: #f94406;
   font-size: 11px;
   font-weight: 600;
 }
 
 .cr-checkout-subtitle {
   font-size: 14px;
-  color: #94a3b8;
+  color: #52525b;
 }
 
 /* Two-column grid layout */
@@ -114,17 +118,17 @@
 }
 
 .cr-checkout-card {
-  background: #121620;
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: #ffffff;
+  border: 1px solid rgba(17, 17, 17, 0.12);
   border-radius: 18px;
   padding: 24px;
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.6);
+  box-shadow: 0 16px 40px rgba(17, 17, 17, 0.08);
 }
 
 .cr-card-title {
   font-size: 16px;
   font-weight: 700;
-  color: #ffffff;
+  color: #111111;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -145,14 +149,14 @@
   gap: 16px;
   padding: 14px;
   border-radius: 14px;
-  background: rgba(255, 255, 255, 0.03);
-  border: 1px solid rgba(255, 255, 255, 0.06);
+  background: #f7f7f5;
+  border: 1px solid rgba(17, 17, 17, 0.08);
   transition: all 0.2s ease;
 }
 
 .cr-item-row:hover {
-  background: rgba(255, 255, 255, 0.05);
-  border-color: rgba(255, 255, 255, 0.1);
+  background: #f7f7f5;
+  border-color: rgba(17, 17, 17, 0.12);
 }
 
 .cr-item-left {
@@ -170,7 +174,7 @@
   overflow: hidden;
   background: #000;
   flex-shrink: 0;
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(17, 17, 17, 0.08);
 }
 
 .cr-item-thumb img {
@@ -189,7 +193,7 @@
 .cr-item-name {
   font-size: 14px;
   font-weight: 600;
-  color: #ffffff;
+  color: #111111;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -200,14 +204,14 @@
   align-items: center;
   gap: 8px;
   font-size: 11px;
-  color: #94a3b8;
+  color: #52525b;
 }
 
 .cr-item-badge {
   padding: 2px 6px;
   border-radius: 4px;
-  background: rgba(223, 177, 128, 0.12);
-  color: #dfb180;
+  background: rgba(249, 68, 6, 0.12);
+  color: #f94406;
   font-weight: 600;
   font-size: 10px;
 }
@@ -222,7 +226,7 @@
 .cr-item-price {
   font-size: 16px;
   font-weight: 700;
-  color: #ffffff;
+  color: #111111;
 }
 
 .cr-item-del-btn {
@@ -239,7 +243,7 @@
 
 .cr-item-del-btn:hover {
   background: rgba(239, 68, 68, 0.15);
-  color: #f87171;
+  color: #dc2626;
 }
 
 /* Payment Methods Selector */
@@ -258,9 +262,9 @@
   gap: 6px;
   padding: 14px 10px;
   border-radius: 12px;
-  background: rgba(255, 255, 255, 0.03);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  color: #a1a1aa;
+  background: #f7f7f5;
+  border: 1px solid rgba(17, 17, 17, 0.08);
+  color: #52525b;
   cursor: pointer;
   transition: all 0.2s ease;
   font-size: 12px;
@@ -268,25 +272,25 @@
 }
 
 .cr-pay-method-btn:hover {
-  background: rgba(255, 255, 255, 0.06);
-  color: #ffffff;
-  border-color: rgba(255, 255, 255, 0.15);
+  background: #f7f7f5;
+  color: #111111;
+  border-color: rgba(17, 17, 17, 0.12);
 }
 
 .cr-pay-method-btn.active {
-  background: rgba(223, 177, 128, 0.12);
-  border-color: #dfb180;
-  color: #ffffff;
-  box-shadow: 0 0 0 1px #dfb180;
+  background: rgba(249, 68, 6, 0.12);
+  border-color: #f94406;
+  color: #111111;
+  box-shadow: 0 0 0 1px #f94406;
 }
 
 .cr-pay-notice {
   font-size: 12px;
-  color: #94a3b8;
+  color: #52525b;
   padding: 10px 14px;
   border-radius: 10px;
-  background: rgba(255, 255, 255, 0.03);
-  border: 1px solid rgba(255, 255, 255, 0.06);
+  background: #f7f7f5;
+  border: 1px solid rgba(17, 17, 17, 0.08);
   display: flex;
   align-items: center;
   gap: 8px;
@@ -300,11 +304,11 @@
 }
 
 .cr-summary-card {
-  background: #121620;
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: #ffffff;
+  border: 1px solid rgba(17, 17, 17, 0.12);
   border-radius: 18px;
   padding: 24px;
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.6);
+  box-shadow: 0 16px 40px rgba(17, 17, 17, 0.08);
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -315,15 +319,15 @@
   align-items: center;
   justify-content: space-between;
   font-size: 13px;
-  color: #94a3b8;
+  color: #52525b;
 }
 
 .cr-summary-row.total {
   font-size: 18px;
   font-weight: 700;
-  color: #ffffff;
+  color: #111111;
   padding-top: 12px;
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  border-top: 1px solid rgba(17, 17, 17, 0.08);
   margin-top: 4px;
 }
 
@@ -331,8 +335,8 @@
   width: 100%;
   padding: 14px 20px;
   border-radius: 12px;
-  background: #dfb180;
-  color: #121620;
+  background: #f94406;
+  color: #ffffff;
   font-size: 14px;
   font-weight: 700;
   border: none;
@@ -346,8 +350,8 @@
 }
 
 .cr-pay-cta-btn:hover:not(:disabled) {
-  background: #ebd2b0;
-  box-shadow: 0 6px 20px rgba(223, 177, 128, 0.35);
+  background: #e03c04;
+  box-shadow: 0 6px 20px rgba(249, 68, 6, 0.35);
   transform: translateY(-1px);
 }
 
@@ -380,7 +384,7 @@
   width: 56px;
   height: 56px;
   border-radius: 50%;
-  background: rgba(255, 255, 255, 0.04);
+  background: #f7f7f5;
   color: #71717a;
   display: flex;
   align-items: center;
@@ -390,12 +394,12 @@
 .cr-empty-heading {
   font-size: 18px;
   font-weight: 700;
-  color: #ffffff;
+  color: #111111;
 }
 
 .cr-empty-subtext {
   font-size: 13px;
-  color: #94a3b8;
+  color: #52525b;
   max-width: 380px;
 }
 
@@ -405,8 +409,8 @@
   gap: 8px;
   padding: 10px 20px;
   border-radius: 100px;
-  background: #dfb180;
-  color: #121620;
+  background: #f94406;
+  color: #ffffff;
   font-size: 13px;
   font-weight: 600;
   text-decoration: none;
@@ -414,19 +418,19 @@
 }
 
 .cr-browse-btn:hover {
-  background: #ebd2b0;
+  background: #e03c04;
 }
 
 /* Success View */
 .cr-success-box {
-  background: #121620;
-  border: 1px solid rgba(223, 177, 128, 0.25);
+  background: #ffffff;
+  border: 1px solid rgba(249, 68, 6, 0.25);
   border-radius: 20px;
   padding: 40px 32px;
   text-align: center;
   max-width: 600px;
   margin: 0 auto;
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.8);
+  box-shadow: 0 24px 60px rgba(17, 17, 17, 0.08);
 }
 
 .cr-success-icon {
@@ -445,13 +449,13 @@
 .cr-success-title {
   font-size: 24px;
   font-weight: 800;
-  color: #ffffff;
+  color: #111111;
   margin-bottom: 8px;
 }
 
 .cr-success-sub {
   font-size: 14px;
-  color: #94a3b8;
+  color: #52525b;
   line-height: 1.5;
   margin-bottom: 24px;
 }
@@ -468,8 +472,8 @@
   margin-top: 14px;
   padding: 12px 14px;
   border-radius: 12px;
-  background: rgba(223, 177, 128, 0.06);
-  border: 1px dashed rgba(223, 177, 128, 0.25);
+  background: rgba(249, 68, 6, 0.06);
+  border: 1px dashed rgba(249, 68, 6, 0.25);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -483,9 +487,9 @@
   gap: 6px;
   padding: 6px 12px;
   border-radius: 8px;
-  background: rgba(223, 177, 128, 0.15);
-  border: 1px solid rgba(223, 177, 128, 0.35);
-  color: #dfb180;
+  background: rgba(249, 68, 6, 0.15);
+  border: 1px solid rgba(249, 68, 6, 0.35);
+  color: #f94406;
   font-size: 11px;
   font-weight: 700;
   text-decoration: none;
@@ -493,8 +497,8 @@
 }
 
 .cr-stripe-direct-btn:hover {
-  background: #dfb180;
-  color: #121620;
+  background: #f94406;
+  color: #ffffff;
 }
 
 /* Interactive UPI Box */
@@ -502,8 +506,8 @@
   margin-top: 18px;
   padding: 20px;
   border-radius: 16px;
-  background: #0f131a;
-  border: 1px solid rgba(223, 177, 128, 0.2);
+  background: #ffffff;
+  border: 1px solid rgba(249, 68, 6, 0.2);
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -514,7 +518,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  border-bottom: 1px solid rgba(17, 17, 17, 0.08);
   padding-bottom: 12px;
 }
 
@@ -523,7 +527,7 @@
   border-radius: 100px;
   background: rgba(16, 185, 129, 0.12);
   border: 1px solid rgba(16, 185, 129, 0.25);
-  color: #34d399;
+  color: #059669;
   font-size: 12px;
   font-weight: 700;
 }
@@ -534,9 +538,9 @@
   align-items: center;
   justify-content: center;
   padding: 16px;
-  background: rgba(255, 255, 255, 0.02);
+  background: #f7f7f5;
   border-radius: 14px;
-  border: 1px solid rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(17, 17, 17, 0.08);
 }
 
 .cr-upi-qr-img {
@@ -545,7 +549,7 @@
   border-radius: 12px;
   background: #ffffff;
   padding: 8px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 8px 24px rgba(17, 17, 17, 0.08);
 }
 
 .cr-upi-vpa-row {
@@ -555,8 +559,8 @@
   gap: 12px;
   padding: 10px 14px;
   border-radius: 10px;
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: #f7f7f5;
+  border: 1px solid rgba(17, 17, 17, 0.08);
 }
 
 .cr-upi-vpa-info {
@@ -572,9 +576,9 @@
   gap: 5px;
   padding: 6px 12px;
   border-radius: 8px;
-  background: rgba(223, 177, 128, 0.12);
-  border: 1px solid rgba(223, 177, 128, 0.3);
-  color: #dfb180;
+  background: rgba(249, 68, 6, 0.12);
+  border: 1px solid rgba(249, 68, 6, 0.3);
+  color: #f94406;
   font-size: 11px;
   font-weight: 600;
   cursor: pointer;
@@ -583,7 +587,7 @@
 }
 
 .cr-upi-copy-btn:hover {
-  background: rgba(223, 177, 128, 0.22);
+  background: rgba(249, 68, 6, 0.22);
 }
 
 .cr-upi-intent-link {
@@ -593,9 +597,9 @@
   gap: 8px;
   padding: 10px 14px;
   border-radius: 10px;
-  background: #18202f;
+  background: #f7f7f5;
   border: 1px solid rgba(59, 130, 246, 0.3);
-  color: #60a5fa;
+  color: #2563eb;
   font-size: 12px;
   font-weight: 600;
   text-decoration: none;
@@ -603,30 +607,30 @@
 }
 
 .cr-upi-intent-link:hover {
-  background: #1e293b;
-  border-color: #60a5fa;
+  background: #eff6ff;
+  border-color: #2563eb;
 }
 
 .cr-upi-confirm-box {
   padding-top: 10px;
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  border-top: 1px solid rgba(17, 17, 17, 0.08);
 }
 
 .cr-upi-utr-input {
   flex: 1;
   padding: 10px 12px;
   border-radius: 10px;
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  color: #ffffff;
+  background: #f7f7f5;
+  border: 1px solid rgba(17, 17, 17, 0.12);
+  color: #111111;
   font-size: 12px;
   outline: none;
   transition: all 0.15s ease;
 }
 
 .cr-upi-utr-input:focus {
-  border-color: #dfb180;
-  background: rgba(255, 255, 255, 0.08);
+  border-color: #f94406;
+  background: #f7f7f5;
 }
 
 .cr-upi-verify-btn {
@@ -635,8 +639,8 @@
   gap: 6px;
   padding: 10px 16px;
   border-radius: 10px;
-  background: #dfb180;
-  color: #121620;
+  background: #f94406;
+  color: #ffffff;
   font-size: 12px;
   font-weight: 700;
   border: none;
@@ -646,7 +650,7 @@
 }
 
 .cr-upi-verify-btn:hover:not(:disabled) {
-  background: #ebd2b0;
+  background: #e03c04;
 }
 
 .cr-upi-verify-btn:disabled {
@@ -657,9 +661,9 @@
 .cr-bank-transfer-box {
   margin-top: 18px;
   padding: 20px;
-  border: 1px solid rgba(223, 177, 128, 0.28);
+  border: 1px solid rgba(249, 68, 6, 0.28);
   border-radius: 14px;
-  background: linear-gradient(145deg, rgba(223, 177, 128, 0.07), rgba(11, 12, 14, 0.88));
+  background: #fff8f4;
 }
 .cr-bank-transfer-header {
   display: flex;
@@ -671,19 +675,19 @@
 .cr-bank-transfer-header h3,
 .cr-bank-transfer-pending h3 {
   margin: 0 0 4px;
-  color: #f4f1ea;
+  color: #111111;
   font-size: 15px;
   font-weight: 700;
 }
 .cr-bank-transfer-header p,
 .cr-bank-transfer-pending p {
   margin: 0;
-  color: #aaa79f;
+  color: #52525b;
   font-size: 12px;
   line-height: 1.55;
 }
 .cr-bank-transfer-header > strong {
-  color: #e8bd91;
+  color: #f94406;
   white-space: nowrap;
   font-size: 15px;
 }
@@ -699,19 +703,19 @@
   gap: 4px;
   min-width: 0;
   padding: 10px 12px;
-  border: 1px solid rgba(255, 255, 255, 0.075);
+  border: 1px solid rgba(17, 17, 17, 0.08);
   border-radius: 9px;
-  background: rgba(0, 0, 0, 0.2);
+  background: #f7f7f5;
 }
 .cr-bank-transfer-row span,
 .cr-bank-transfer-label {
-  color: #9c9992;
+  color: #52525b;
   font-size: 11px;
   font-weight: 600;
 }
 .cr-bank-transfer-row code {
   overflow-wrap: anywhere;
-  color: #f2eee7;
+  color: #111111;
   font: 600 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 .cr-bank-transfer-submit { display: flex; gap: 8px; margin-top: 7px; }
@@ -719,10 +723,10 @@
   flex: 1;
   min-width: 0;
   padding: 10px 12px;
-  color: #f4f1ea;
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #111111;
+  border: 1px solid rgba(17, 17, 17, 0.12);
   border-radius: 9px;
-  background: rgba(0, 0, 0, 0.25);
+  background: #f7f7f5;
 }
 .cr-bank-transfer-submit button {
   display: inline-flex;
@@ -730,18 +734,18 @@
   justify-content: center;
   min-width: 145px;
   padding: 10px 14px;
-  color: #141414;
+  color: #ffffff;
   border: 0;
   border-radius: 9px;
-  background: #dfb180;
+  background: #f94406;
   font-size: 12px;
   font-weight: 700;
   cursor: pointer;
 }
 .cr-bank-transfer-submit button:disabled { opacity: 0.6; cursor: wait; }
-.cr-bank-transfer-footnote { margin: 8px 0 0; color: #88857f; font-size: 10px; line-height: 1.5; }
+.cr-bank-transfer-footnote { margin: 8px 0 0; color: #52525b; font-size: 10px; line-height: 1.5; }
 .cr-bank-transfer-pending { display: flex; align-items: flex-start; gap: 12px; }
-.cr-bank-transfer-pending h3 { color: #6ee7b7; }
+.cr-bank-transfer-pending h3 { color: #059669; }
 @media (max-width: 640px) {
   .cr-bank-transfer-box { padding: 15px; }
   .cr-bank-transfer-header { flex-direction: column; gap: 8px; }

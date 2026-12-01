@@ -30,7 +30,7 @@
   width: 45vw;
   height: 45vw;
   max-width: 500px;
-  background: radial-gradient(circle, rgba(212, 163, 115, 0.05) 0%, transparent 70%);
+  background: radial-gradient(circle, rgba(249, 68, 6, 0.05) 0%, transparent 70%);
   filter: blur(80px);
   pointer-events: none;
   z-index: 0;
@@ -94,7 +94,8 @@
   font-size: 2.75rem;
   font-weight: 800;
   line-height: 1.15;
-  letter-spacing: -0.03em;
+  letter-spacing: -0.015em;
+  word-spacing: 0.04em;
   color: hsl(var(--foreground));
   margin-bottom: 1.5rem;
 }
@@ -156,7 +157,8 @@
   font-size: 2.25rem;
   font-weight: 800;
   color: hsl(var(--foreground));
-  letter-spacing: -0.02em;
+  letter-spacing: -0.015em;
+  word-spacing: 0.04em;
 }
 
 .stat-label {
@@ -195,7 +197,8 @@
 .section-heading {
   font-size: 2rem;
   font-weight: 800;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.015em;
+  word-spacing: 0.04em;
   color: hsl(var(--foreground));
 }
 
@@ -274,7 +277,8 @@
 .section-heading-center {
   font-size: 2rem;
   font-weight: 800;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.015em;
+  word-spacing: 0.04em;
   color: hsl(var(--foreground));
 }
 

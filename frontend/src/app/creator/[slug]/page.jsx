@@ -101,7 +101,7 @@ const PAYMENT_METHOD_INFO = {
   venmo: { label: "Venmo", icon: DollarSign, color: "#008cff", desc: "US Peer-to-Peer Transfer" },
   paystack: { label: "Paystack", icon: Zap, color: "#00c3f7", desc: "African Cards & Bank Transfer" },
   flutterwave: { label: "Flutterwave", icon: Zap, color: "#fb9129", desc: "Global & African Payments" },
-  custom: { label: "Custom Instructions", icon: SlidersHorizontal, color: "#dfb180", desc: "Creator-Specific Instructions" },
+  custom: { label: "Custom Instructions", icon: SlidersHorizontal, color: "#f94406", desc: "Creator-Specific Instructions" },
 };
 
 export default function CreatorStorefrontPage() {
@@ -343,14 +343,14 @@ export default function CreatorStorefrontPage() {
     return (
       <div className="storefront-page">
         <div className="storefront-loading">
-          <Loader2 className="w-10 h-10 animate-spin text-[#dfb180]" />
+          <Loader2 className="w-10 h-10 animate-spin text-[#f94406]" />
           <p>Loading creator storefront on our domain...</p>
         </div>
       </div>
     );
   }
 
-  if (isError || !storefront) {
+  if (isError || !storefront || !storefront.has_creator_store) {
     return (
       <div className="storefront-page">
         <div className="storefront-not-found">
@@ -409,11 +409,11 @@ export default function CreatorStorefrontPage() {
                         }}
                       />
                     ) : (
-                      <Store className="w-8 h-8 text-[#dfb180]" />
+                      <Store className="w-8 h-8 text-[#f94406]" />
                     )}
                     {storefront.is_verified && (
                       <div className="sf-verified-mini-badge" title="Verified Creator & Publisher">
-                        <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+                        <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" />
                       </div>
                     )}
                   </div>
@@ -427,7 +427,7 @@ export default function CreatorStorefrontPage() {
                         title="Copy Creator ID"
                       >
                         <span>@{storefront.store_slug}</span>
-                        {copiedId ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                        {copiedId ? <Check className="w-3 h-3 text-emerald-700" /> : <Copy className="w-3 h-3" />}
                       </button>
                     </div>
                     <p className="sf-catalog-tagline">
@@ -436,25 +436,25 @@ export default function CreatorStorefrontPage() {
                     </p>
                     <div className="sf-catalog-meta-strip">
                       <span className="sf-meta-pill">
-                        <LayoutGrid className="w-3 h-3 text-[#dfb180]" />
+                        <LayoutGrid className="w-3 h-3 text-[#f94406]" />
                         <strong>{templates.length}</strong> Templates
                       </span>
                       <span className="sf-meta-pill">
-                        <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
+                        <Star className="w-3 h-3 fill-amber-400 text-amber-700" />
                         <strong>{Number(storefront.stats?.average_rating || 5.0).toFixed(1)}</strong> Rating
                       </span>
                       <span className="sf-meta-pill">
-                        <ShieldCheck className="w-3 h-3 text-emerald-400" />
+                        <ShieldCheck className="w-3 h-3 text-emerald-700" />
                         Verified Clean Code
                       </span>
                       {storefront.is_bank_connected === false ? (
-                        <span className="sf-meta-pill" style={{ color: "#fbbf24", borderColor: "rgba(245, 158, 11, 0.3)", background: "rgba(245, 158, 11, 0.1)" }}>
-                          <AlertCircle className="w-3 h-3 text-amber-400" />
+                        <span className="sf-meta-pill" style={{ color: "#b45309", borderColor: "rgba(245, 158, 11, 0.3)", background: "rgba(245, 158, 11, 0.1)" }}>
+                          <AlertCircle className="w-3 h-3 text-amber-700" />
                           Purchasing Paused (Bank Not Linked)
                         </span>
                       ) : (
-                        <span className="sf-meta-pill" style={{ color: "#34d399", borderColor: "rgba(16, 185, 129, 0.3)", background: "rgba(16, 185, 129, 0.1)" }}>
-                          <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+                        <span className="sf-meta-pill" style={{ color: "#047857", borderColor: "rgba(16, 185, 129, 0.3)", background: "rgba(16, 185, 129, 0.1)" }}>
+                          <CheckCircle2 className="w-3 h-3 text-emerald-700" />
                           Direct Payouts Active
                         </span>
                       )}
@@ -479,7 +479,7 @@ export default function CreatorStorefrontPage() {
                   >
                     {copiedLink ? (
                       <>
-                        <Check className="w-3.5 h-3.5 text-emerald-400 mr-1.5" />
+                        <Check className="w-3.5 h-3.5 text-emerald-700 mr-1.5" />
                         <span>Link Copied</span>
                       </>
                     ) : (
@@ -512,7 +512,7 @@ export default function CreatorStorefrontPage() {
               {/* Search, Category, and Sort Row */}
               <div className="storefront-controls-row">
                 <div className="sf-search-wrap">
-                  <Search className="w-4 h-4 text-zinc-400 absolute left-3.5" />
+                  <Search className="w-4 h-4 text-[#71717a] absolute left-3.5" />
                   <input
                     type="text"
                     placeholder={`Search in ${storefront.brand_name}'s templates...`}
@@ -598,14 +598,14 @@ export default function CreatorStorefrontPage() {
             {/* Trust & Guarantee Section */}
             <div className="storefront-trust-section">
               <div className="sf-trust-item">
-                <ShieldCheck className="w-5 h-5 text-emerald-400 shrink-0" />
+                <ShieldCheck className="w-5 h-5 text-emerald-700 shrink-0" />
                 <div>
                   <strong>100% Verified Production Code</strong>
                   <span> Clean source code delivered instantly upon completed purchase.</span>
                 </div>
               </div>
               <div className="sf-trust-item">
-                <Eye className="w-5 h-5 text-[#dfb180] shrink-0" />
+                <Eye className="w-5 h-5 text-[#f94406] shrink-0" />
                 <div>
                   <strong>Free Interactive Live Demos</strong>
                   <span> Preview responsive desktop, tablet, and mobile views in real time.</span>
@@ -617,7 +617,7 @@ export default function CreatorStorefrontPage() {
                 role="button"
                 tabIndex={0}
               >
-                <CreditCard className="w-5 h-5 text-[#dfb180] shrink-0" />
+                <CreditCard className="w-5 h-5 text-[#f94406] shrink-0" />
                 <div>
                   <strong>Multiple Accepted Payment Methods</strong>
                   <span>
@@ -639,7 +639,7 @@ export default function CreatorStorefrontPage() {
             {/* Dedicated Page Header Banner */}
             <div className="sf-page-header-banner">
               <div className="sf-editorial-badge">
-                <User className="w-3.5 h-3.5 text-[#dfb180]" />
+                <User className="w-3.5 h-3.5 text-[#f94406]" />
                 <span>Creator Story &amp; Brand Profile</span>
               </div>
               <h2>About {storefront.brand_name}</h2>
@@ -661,11 +661,11 @@ export default function CreatorStorefrontPage() {
                         className="sf-author-avatar-img"
                       />
                     ) : (
-                      <Store className="w-12 h-12 text-[#dfb180]" />
+                      <Store className="w-12 h-12 text-[#f94406]" />
                     )}
                     {storefront.is_verified && (
                       <div className="sf-author-badge-pill" title="Verified Creator">
-                        <BadgeCheck className="w-4 h-4 text-emerald-400" />
+                        <BadgeCheck className="w-4 h-4 text-emerald-700" />
                       </div>
                     )}
                   </div>
@@ -679,13 +679,13 @@ export default function CreatorStorefrontPage() {
                       className="sf-author-id-copy"
                       title="Copy ID"
                     >
-                      {copiedId ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                      {copiedId ? <Check className="w-3 h-3 text-emerald-700" /> : <Copy className="w-3 h-3" />}
                     </button>
                   </div>
 
                   {storefront.creator_name && (
                     <div className="sf-author-creator-name">
-                      <User className="w-3.5 h-3.5 text-zinc-400 inline mr-1" />
+                      <User className="w-3.5 h-3.5 text-[#71717a] inline mr-1" />
                       <span>{storefront.creator_name}</span>
                     </div>
                   )}
@@ -698,7 +698,7 @@ export default function CreatorStorefrontPage() {
                     <div className="sf-author-stat-row">
                       <span>Rating:</span>
                       <strong className="flex items-center gap-1">
-                        <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400 inline" />
+                        <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-700 inline" />
                         {Number(storefront.stats?.average_rating || 5.0).toFixed(1)} / 5.0
                       </strong>
                     </div>
@@ -733,7 +733,7 @@ export default function CreatorStorefrontPage() {
                       rel="noopener noreferrer"
                       className="sf-author-website-link"
                     >
-                      <Globe className="w-4 h-4 text-blue-400" />
+                      <Globe className="w-4 h-4 text-blue-600" />
                       <span className="truncate">{storefront.website.replace(/^https?:\/\//, "")}</span>
                       <ExternalLink className="w-3 h-3 text-zinc-500" />
                     </a>
@@ -767,7 +767,7 @@ export default function CreatorStorefrontPage() {
                   {storefront.bio ? (
                     <p className="sf-about-bio-text">{storefront.bio}</p>
                   ) : (
-                    <p className="sf-about-bio-text text-zinc-400 italic">
+                    <p className="sf-about-bio-text text-[#71717a] italic">
                       {storefront.brand_name} focuses on delivering pristine, production-tested website templates. Every codebase is vetted for zero layout shift, semantic markup, and optimal Lighthouse performance.
                     </p>
                   )}
@@ -779,7 +779,7 @@ export default function CreatorStorefrontPage() {
                   <div className="sf-standards-grid">
                     <div className="sf-standard-card">
                       <div className="sf-standard-icon-box">
-                        <ShieldCheck className="w-6 h-6 text-emerald-400" />
+                        <ShieldCheck className="w-6 h-6 text-emerald-700" />
                       </div>
                       <h4>Verified Publisher</h4>
                       <p>Certified developer with verified code generation license rights and escrow security.</p>
@@ -787,7 +787,7 @@ export default function CreatorStorefrontPage() {
 
                     <div className="sf-standard-card">
                       <div className="sf-standard-icon-box">
-                        <Code2 className="w-6 h-6 text-[#dfb180]" />
+                        <Code2 className="w-6 h-6 text-[#f94406]" />
                       </div>
                       <h4>100% Production Code</h4>
                       <p>Clean structure, semantic HTML5, zero bloat, and standalone REST APIs with SQLite/Postgres.</p>
@@ -795,7 +795,7 @@ export default function CreatorStorefrontPage() {
 
                     <div className="sf-standard-card">
                       <div className="sf-standard-icon-box">
-                        <Smartphone className="w-6 h-6 text-sky-400" />
+                        <Smartphone className="w-6 h-6 text-sky-600" />
                       </div>
                       <h4>Flawless Responsiveness</h4>
                       <p>No horizontal overflow, mobile drawer navigation, clamp() fluid typography, 44px+ touch targets.</p>
@@ -803,7 +803,7 @@ export default function CreatorStorefrontPage() {
 
                     <div className="sf-standard-card">
                       <div className="sf-standard-icon-box">
-                        <Zap className="w-6 h-6 text-amber-400" />
+                        <Zap className="w-6 h-6 text-amber-700" />
                       </div>
                       <h4>Instant Asset Delivery</h4>
                       <p>Complete source files, ready-to-run package.json, and interactive live demo canvas.</p>
@@ -818,7 +818,7 @@ export default function CreatorStorefrontPage() {
                     {["React 19", "Vue 3", "Next.js", "Nuxt", "Svelte", "Tailwind CSS", "Vanilla CSS Modules", "FastAPI (Python)", "Node.js / Express", "SQLite / PostgreSQL"].map(
                       (tech) => (
                         <span key={tech} className="sf-skill-pill">
-                          <CheckCircle2 className="w-3.5 h-3.5 text-[#dfb180]" />
+                          <CheckCircle2 className="w-3.5 h-3.5 text-[#f94406]" />
                           <span>{tech}</span>
                         </span>
                       )
@@ -864,7 +864,7 @@ export default function CreatorStorefrontPage() {
             {/* Dedicated Page Header Banner */}
             <div className="sf-page-header-banner">
               <div className="sf-editorial-badge">
-                <Send className="w-3.5 h-3.5 text-[#dfb180]" />
+                <Send className="w-3.5 h-3.5 text-[#f94406]" />
                 <span>Direct Creator Inquiries</span>
               </div>
               <h2>Get in Touch with {storefront.brand_name}</h2>
@@ -880,7 +880,7 @@ export default function CreatorStorefrontPage() {
                 {storefront.support_email && (
                   <div className="sf-contact-card">
                     <div className="sf-contact-card-icon">
-                      <Mail className="w-5 h-5 text-[#dfb180]" />
+                      <Mail className="w-5 h-5 text-[#f94406]" />
                     </div>
                     <div className="sf-contact-card-content">
                       <h4>Official Support Email</h4>
@@ -898,7 +898,7 @@ export default function CreatorStorefrontPage() {
                       >
                         {copiedEmail ? (
                           <>
-                            <Check className="w-3.5 h-3.5 text-emerald-400 mr-1.5" />
+                            <Check className="w-3.5 h-3.5 text-emerald-700 mr-1.5" />
                             <span>Copied to Clipboard</span>
                           </>
                         ) : (
@@ -915,7 +915,7 @@ export default function CreatorStorefrontPage() {
                 {/* Storefront ID Card */}
                 <div className="sf-contact-card">
                   <div className="sf-contact-card-icon">
-                    <Store className="w-5 h-5 text-[#dfb180]" />
+                    <Store className="w-5 h-5 text-[#f94406]" />
                   </div>
                   <div className="sf-contact-card-content">
                     <h4>Verified Storefront ID</h4>
@@ -928,7 +928,7 @@ export default function CreatorStorefrontPage() {
                     >
                       {copiedId ? (
                         <>
-                          <Check className="w-3.5 h-3.5 text-emerald-400 mr-1.5" />
+                          <Check className="w-3.5 h-3.5 text-emerald-700 mr-1.5" />
                           <span>ID Copied</span>
                         </>
                       ) : (
@@ -943,7 +943,7 @@ export default function CreatorStorefrontPage() {
 
                 {/* Response SLA Badge */}
                 <div className="sf-sla-card">
-                  <Clock className="w-5 h-5 text-amber-400 shrink-0" />
+                  <Clock className="w-5 h-5 text-amber-700 shrink-0" />
                   <div>
                     <strong>Average Response Time</strong>
                     <p>Usually responds within 24 hours on business days.</p>
@@ -952,7 +952,7 @@ export default function CreatorStorefrontPage() {
 
                 {/* Direct Payment Channels Link */}
                 <div className="sf-payment-channels-promo">
-                  <CreditCard className="w-5 h-5 text-[#dfb180] shrink-0" />
+                  <CreditCard className="w-5 h-5 text-[#f94406] shrink-0" />
                   <div className="flex-1">
                     <strong>Accepted Payment Channels</strong>
                     <p>
@@ -975,7 +975,7 @@ export default function CreatorStorefrontPage() {
                 {contactSubmitted ? (
                   <div className="sf-form-success-card">
                     <div className="sf-success-icon-wrap">
-                      <CheckCircle2 className="w-12 h-12 text-emerald-400" />
+                      <CheckCircle2 className="w-12 h-12 text-emerald-700" />
                     </div>
                     <h3>Inquiry Dispatched Successfully!</h3>
                     <p>
@@ -1117,7 +1117,7 @@ export default function CreatorStorefrontPage() {
             {/* Dedicated Page Header Banner */}
             <div className="sf-page-header-banner">
               <div className="sf-editorial-badge">
-                <CreditCard className="w-3.5 h-3.5 text-[#dfb180]" />
+                <CreditCard className="w-3.5 h-3.5 text-[#f94406]" />
                 <span>Accepted Payment Channels</span>
               </div>
               <h2>Payment Options for {storefront.brand_name}</h2>
@@ -1164,7 +1164,7 @@ export default function CreatorStorefrontPage() {
                             onClick={() => handleCopyPaymentInfo("Stripe Email", paymentOptions.stripe.email)}
                             className="sf-copy-btn"
                           >
-                            {copiedPaymentField === "Stripe Email" ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                            {copiedPaymentField === "Stripe Email" ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <Copy className="w-3.5 h-3.5" />}
                           </button>
                         </div>
                       </div>
@@ -1203,7 +1203,7 @@ export default function CreatorStorefrontPage() {
                             onClick={() => handleCopyPaymentInfo("Razorpay VPA", paymentOptions.razorpay.vpa)}
                             className="sf-copy-btn"
                           >
-                            {copiedPaymentField === "Razorpay VPA" ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                            {copiedPaymentField === "Razorpay VPA" ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <Copy className="w-3.5 h-3.5" />}
                           </button>
                         </div>
                       </div>
@@ -1242,7 +1242,7 @@ export default function CreatorStorefrontPage() {
                             onClick={() => handleCopyPaymentInfo("UPI VPA", paymentOptions.upi.vpa)}
                             className="sf-copy-btn"
                           >
-                            {copiedPaymentField === "UPI VPA" ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                            {copiedPaymentField === "UPI VPA" ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <Copy className="w-3.5 h-3.5" />}
                           </button>
                         </div>
                       </div>
@@ -1302,7 +1302,7 @@ export default function CreatorStorefrontPage() {
                             onClick={() => handleCopyPaymentInfo("Wallet Address", paymentOptions.crypto.wallet_address)}
                             className="sf-copy-btn"
                           >
-                            {copiedPaymentField === "Wallet Address" ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                            {copiedPaymentField === "Wallet Address" ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <Copy className="w-3.5 h-3.5" />}
                           </button>
                         </div>
                       </div>
@@ -1318,7 +1318,7 @@ export default function CreatorStorefrontPage() {
 
             {/* Escrow & Trust Guarantee */}
             <div className="sf-payments-guarantee-box">
-              <ShieldCheck className="w-6 h-6 text-emerald-400 shrink-0" />
+              <ShieldCheck className="w-6 h-6 text-emerald-700 shrink-0" />
               <div>
                 <h4>100% Protected Platform Guarantee</h4>
                 <p>
@@ -1337,7 +1337,7 @@ export default function CreatorStorefrontPage() {
             {/* Header Banner */}
             <div className="sf-page-header-banner">
               <div className="sf-editorial-badge">
-                <FolderGit2 className="w-3.5 h-3.5 text-[#dfb180]" />
+                <FolderGit2 className="w-3.5 h-3.5 text-[#f94406]" />
                 <span>My Purchased Websites</span>
               </div>
               <h2>My Proj • {storefront.brand_name}</h2>
@@ -1363,7 +1363,7 @@ export default function CreatorStorefrontPage() {
               </div>
             ) : purchasesLoading ? (
               <div className="sf-proj-loading">
-                <Loader2 className="w-6 h-6 animate-spin mx-auto text-[#dfb180]" />
+                <Loader2 className="w-6 h-6 animate-spin mx-auto text-[#f94406]" />
                 <p>Loading your purchased templates...</p>
               </div>
             ) : myPurchases.length === 0 ? (
@@ -1452,7 +1452,7 @@ export default function CreatorStorefrontPage() {
             {/* Header Banner */}
             <div className="sf-page-header-banner">
               <div className="sf-editorial-badge">
-                <Users className="w-3.5 h-3.5 text-[#dfb180]" />
+                <Users className="w-3.5 h-3.5 text-[#f94406]" />
                 <span>Creator Client CRM &amp; Audience</span>
               </div>
               <h2>Clients &amp; Customers for {storefront.brand_name}</h2>
@@ -1466,7 +1466,7 @@ export default function CreatorStorefrontPage() {
               <div className="sf-crm-metric-card">
                 <div className="sf-crm-metric-header">
                   <span>Total Registered Clients</span>
-                  <Users className="w-4 h-4 text-[#dfb180]" />
+                  <Users className="w-4 h-4 text-[#f94406]" />
                 </div>
                 <div className="sf-crm-metric-value">
                   {creatorCustomers.length}
@@ -1477,7 +1477,7 @@ export default function CreatorStorefrontPage() {
               <div className="sf-crm-metric-card">
                 <div className="sf-crm-metric-header">
                   <span>Template Purchases</span>
-                  <ShoppingBag className="w-4 h-4 text-emerald-400" />
+                  <ShoppingBag className="w-4 h-4 text-emerald-700" />
                 </div>
                 <div className="sf-crm-metric-value">
                   {creatorCustomers.reduce((sum, c) => sum + (c.orders_count || 0), 0)}
@@ -1488,7 +1488,7 @@ export default function CreatorStorefrontPage() {
               <div className="sf-crm-metric-card">
                 <div className="sf-crm-metric-header">
                   <span>Total Direct Revenue</span>
-                  <DollarSign className="w-4 h-4 text-amber-400" />
+                  <DollarSign className="w-4 h-4 text-amber-700" />
                 </div>
                 <div className="sf-crm-metric-value">
                   ${creatorCustomers.reduce((sum, c) => sum + (Number(c.total_spent) || 0), 0).toFixed(2)}
@@ -1501,10 +1501,10 @@ export default function CreatorStorefrontPage() {
             <div className="sf-crm-table-container">
               <div className="sf-crm-table-header">
                 <h3>
-                  <Users className="w-4 h-4 text-[#dfb180]" />
+                  <Users className="w-4 h-4 text-[#f94406]" />
                   <span>Customer Directory ({creatorCustomers.length})</span>
                 </h3>
-                <span className="text-xs text-zinc-400">
+                <span className="text-xs text-[#71717a]">
                   Storefront ID: <code>@{storefront.store_slug}</code>
                 </span>
               </div>
@@ -1514,11 +1514,11 @@ export default function CreatorStorefrontPage() {
                   <div className="sf-crm-empty-icon">
                     <Users className="w-6 h-6" />
                   </div>
-                  <h4 className="text-base font-semibold text-white mb-1">No Clients Registered Yet</h4>
-                  <p className="text-xs text-zinc-400 max-w-md mx-auto mb-4">
+                  <h4 className="text-base font-semibold text-[#111111] mb-1">No Clients Registered Yet</h4>
+                  <p className="text-xs text-[#71717a] max-w-md mx-auto mb-4">
                     Share your official creator portal link with clients. Any user who signs up or buys templates from your storefront will be tracked under your account:
                   </p>
-                  <code className="px-3 py-1.5 rounded-lg bg-black/40 border border-white/10 text-xs text-[#dfb180] inline-block">
+                  <code className="px-3 py-1.5 rounded-lg bg-black/40 border border-zinc-200 text-xs text-[#f94406] inline-block">
                     {typeof window !== "undefined" ? window.location.origin : ""}/creator/{storefront.store_slug}/register
                   </code>
                 </div>
@@ -1544,8 +1544,8 @@ export default function CreatorStorefrontPage() {
                                 {(cust.name || cust.email || "C").charAt(0).toUpperCase()}
                               </div>
                               <div className="min-w-0">
-                                <div className="font-semibold text-white truncate">{cust.name || "Customer"}</div>
-                                <div className="text-[11px] text-zinc-400 truncate">{cust.email}</div>
+                                <div className="font-semibold text-[#111111] truncate">{cust.name || "Customer"}</div>
+                                <div className="text-[11px] text-[#71717a] truncate">{cust.email}</div>
                               </div>
                             </div>
                           </td>
@@ -1559,7 +1559,7 @@ export default function CreatorStorefrontPage() {
                             {cust.templates_owned && cust.templates_owned.length > 0 ? (
                               <div className="flex flex-wrap gap-1">
                                 {cust.templates_owned.map((t, idx) => (
-                                  <span key={idx} className="px-1.5 py-0.5 rounded bg-white/[0.06] text-[10px] text-zinc-200">
+                                  <span key={idx} className="px-1.5 py-0.5 rounded bg-[#f7f7f5] text-[10px] text-[#52525b]">
                                     {typeof t === "string" ? t : t.title || "Template"}
                                   </span>
                                 ))}
@@ -1568,10 +1568,10 @@ export default function CreatorStorefrontPage() {
                               <span className="text-zinc-500">—</span>
                             )}
                           </td>
-                          <td className="text-zinc-300 font-medium">
+                          <td className="text-[#52525b] font-medium">
                             {cust.orders_count || 0}
                           </td>
-                          <td className="text-emerald-400 font-semibold">
+                          <td className="text-emerald-700 font-semibold">
                             ${(Number(cust.total_spent) || 0).toFixed(2)}
                           </td>
                           <td className="text-zinc-500">
@@ -1603,7 +1603,7 @@ export default function CreatorStorefrontPage() {
                       className="sf-footer-logo-img"
                     />
                   ) : (
-                    <Store className="w-5 h-5 text-[#dfb180]" />
+                    <Store className="w-5 h-5 text-[#f94406]" />
                   )}
                 </div>
                 <div>
@@ -1618,7 +1618,7 @@ export default function CreatorStorefrontPage() {
                   `Official creator storefront of ${storefront.brand_name}. High quality production-ready website templates.`}
               </p>
               <div className="sf-footer-author-pill">
-                <User className="w-3.5 h-3.5 text-zinc-400" />
+                <User className="w-3.5 h-3.5 text-[#71717a]" />
                 <span>
                   Author: <strong>{storefront.creator_name || storefront.brand_name}</strong>
                 </span>
@@ -1667,7 +1667,7 @@ export default function CreatorStorefrontPage() {
               </p>
               {storefront.support_email && (
                 <div className="sf-footer-email-box">
-                  <Mail className="w-4 h-4 text-[#dfb180] shrink-0" />
+                  <Mail className="w-4 h-4 text-[#f94406] shrink-0" />
                   <a
                     href={`mailto:${storefront.support_email}`}
                     className="sf-footer-email-link"
@@ -1681,7 +1681,7 @@ export default function CreatorStorefrontPage() {
                     title="Copy Email"
                   >
                     {copiedEmail ? (
-                      <Check className="w-3.5 h-3.5 text-emerald-400" />
+                      <Check className="w-3.5 h-3.5 text-emerald-700" />
                     ) : (
                       <Copy className="w-3.5 h-3.5" />
                     )}
@@ -1741,7 +1741,7 @@ export default function CreatorStorefrontPage() {
                 )}
               </div>
               <div className="sf-footer-engine-tag">
-                <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+                <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
                 <span>
                   Storefront hosted on <strong>AI Site Studio</strong> domain with verified licensing &amp; automated checkout.
                 </span>

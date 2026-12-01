@@ -208,9 +208,14 @@ class DeploymentService:
                 return
         async with AsyncSessionLocal() as db:
             service = DeploymentService(db)
-            res = await db.execute(select(Deployment).where(Deployment.id == deployment_id))
+            res = await db.execute(
+                select(Deployment).where(Deployment.id == deployment_id).with_for_update()
+            )
             deployment = res.scalar_one_or_none()
             if not deployment:
+                return
+            if deployment.status != "building" or deployment.current_version != version_str:
+                logger.info("Deployment pipeline skipped because its durable claim is stale: %s", deployment_id)
                 return
             service = DeploymentService(db, deployment.provider)
 
@@ -514,11 +519,13 @@ class DeploymentService:
 
     async def redeploy(self, user: User, deployment_id: uuid.UUID) -> Deployment:
         """Triggers a fresh deployment pipeline, incrementing the version."""
-        stmt = select(Deployment).where(Deployment.id == deployment_id, Deployment.user_id == user.id)
+        stmt = select(Deployment).where(Deployment.id == deployment_id, Deployment.user_id == user.id).with_for_update()
         res = await self.db.execute(stmt)
         deployment = res.scalar_one_or_none()
         if not deployment:
             raise Exception("Deployment not found or access denied.")
+        if deployment.status in {"queued", "building"}:
+            raise Exception("This site already has a deployment in progress.")
         self.provider = get_deployment_provider(deployment.provider)
 
         # Calculate next version (e.g. v1.0 -> v1.1)
@@ -530,6 +537,7 @@ class DeploymentService:
         else:
             next_ver = "v1.1"
 
+        deployment.current_version = next_ver
         deployment.status = "queued"
         deployment.logs = f"[{datetime.now().strftime('%H:%M:%S')}] [INFO] Redeployment queued for {next_ver}...\n"
         await self.db.commit()

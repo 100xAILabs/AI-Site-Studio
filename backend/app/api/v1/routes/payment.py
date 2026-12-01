@@ -9,7 +9,7 @@ import logging
 import re
 import uuid
 from datetime import datetime, timezone
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Optional, Any
 
 ALLOWED_PAYLOAD_KEYS = {
@@ -35,18 +35,18 @@ def sanitize_gateway_payload(payload: Any) -> Any:
         return [sanitize_gateway_payload(item) for item in payload]
     return payload
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy import select, or_, and_, func
+from sqlalchemy import select, func
 from sqlalchemy.orm import selectinload
 
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.dependencies import get_current_user, get_current_user_optional
+from app.core.security import authenticate_order_checkout_token
 from app.models.user import User
-from app.models.template import Template
 from app.models.order import Order, OrderItem, OrderStatus
 from app.models.payment import Payment, PaymentGateway, PaymentStatus
 from app.models.deployment import Deployment, Domain
@@ -58,9 +58,21 @@ from app.schemas.payment import (
     PurchaseTokensRequest,
     PurchasePlanRequest,
 )
+from app.services.gateway_provisioning import (  # noqa: E402 - local payload sanitizer is declared above application imports.
+    is_razorpay_creator_checkout_ready,
+    is_razorpay_route_account_id,
+)
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+
+
+def _mock_payments_allowed() -> bool:
+    """Keep simulated gateway confirmations out of staging and production."""
+    environment = str(settings.ENVIRONMENT or "").strip().lower()
+    if environment in {"test", "testing"}:
+        return True
+    return environment in {"development", "local"} and bool(settings.ALLOW_MOCK_PAYMENTS)
 
 
 def _require_secret(secret: Optional[str]) -> str:
@@ -125,8 +137,80 @@ def calculate_order_inr_amount(order: Order, usd_to_inr_rate: float) -> Decimal:
     return raw_inr.quantize(Decimal("0.01"))
 
 
+def creator_commission_percent(price: Decimal, currency: str, usd_to_inr_rate: float) -> Decimal:
+    """Seller storefront commission: <=$50 15%, $50-$100 10%, >$100 20%."""
+    amount = Decimal(str(price))
+    normalized_currency = str(currency or "USD").upper()
+    usd_amount = amount / Decimal(str(usd_to_inr_rate)) if normalized_currency == "INR" else amount
+    if usd_amount <= Decimal("50.00"):
+        return Decimal("15.00")
+    if usd_amount <= Decimal("100.00"):
+        return Decimal("10.00")
+    return Decimal("20.00")
+
+
+def build_creator_commission_snapshot(
+    order: Order,
+    settlement_currency: str,
+    usd_to_inr_rate: float,
+) -> dict:
+    """Freeze per-template commission and seller net for this checkout attempt."""
+    currency = str(settlement_currency or "USD").upper()
+    rate = Decimal(str(usd_to_inr_rate))
+    item_snapshots = {}
+    total_fee = Decimal("0.00")
+    for item in order.items or []:
+        listed_currency = str(getattr(item.template, "price_currency", "USD") or "USD").upper()
+        unit_price = Decimal(str(item.price))
+        listed_amount = unit_price * Decimal(str(max(1, item.quantity or 1)))
+        percent = creator_commission_percent(unit_price, listed_currency, usd_to_inr_rate)
+        if currency == "INR":
+            gross = listed_amount if listed_currency == "INR" else listed_amount * rate
+        else:
+            gross = listed_amount if listed_currency == "USD" else listed_amount / rate
+        gross = gross.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        fee = (gross * percent / Decimal("100.00")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        item_snapshots[str(item.id)] = {
+            "percent": str(percent),
+            "gross": str(gross),
+            "fee": str(fee),
+            "currency": currency,
+        }
+        total_fee += fee
+
+    return {
+        "items": item_snapshots,
+        "total_fee": str(total_fee.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
+        "currency": currency,
+        "usd_to_inr_rate": str(rate),
+    }
+
+
 _cached_rates = {}
 _cached_time = 0.0
+
+
+async def _resolve_order_buyer(
+    request: Request,
+    db: AsyncSession,
+    order: Order,
+    current_user: Optional[User],
+) -> User:
+    """Authorize the owner with either an account session or this order's guest capability."""
+    if current_user:
+        if current_user.id != order.user_id:
+            raise HTTPException(status_code=404, detail="Order not found")
+        return current_user
+
+    auth_header = request.headers.get("authorization", "")
+    token = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
+    if not token:
+        raise HTTPException(status_code=401, detail="Sign in or use the checkout session for this order.")
+
+    guest_user = await authenticate_order_checkout_token(db, token, order.id)
+    if guest_user.id != order.user_id:
+        raise HTTPException(status_code=404, detail="Order not found")
+    return guest_user
 
 
 async def get_all_exchange_rates() -> dict:
@@ -229,6 +313,7 @@ async def get_country_tax_rates():
 @router.post("/initiate", response_model=PaymentInitResponse)
 async def initiate_payment(
     data: PaymentInitRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     current_user: Optional[User] = Depends(get_current_user_optional),
 ):
@@ -241,22 +326,32 @@ async def initiate_payment(
         select(Order)
         .options(selectinload(Order.items).selectinload(OrderItem.template))
         .where(Order.id == order_uuid)
+        .with_for_update()
     )
     order = result.scalar_one_or_none()
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
-    authenticated_buyer = current_user is not None
-    if not current_user:
-        current_user = await db.scalar(select(User).where(User.id == order.user_id))
-    if not current_user or order.user_id != current_user.id:
-        raise HTTPException(status_code=403, detail="Access denied")
+    current_user = await _resolve_order_buyer(request, db, order, current_user)
+    authenticated_buyer = True
+    order_currency = str((order.extra_metadata or {}).get("currency") or "USD").upper()
+    order_metadata = order.extra_metadata or {}
+    # Only dedicated storefront checkouts use seller-direct settlement. Standard
+    # marketplace listings are paid through the Site Studio platform account.
+    is_creator_store_order = bool(order_metadata.get("creator_slug"))
+    if is_creator_store_order and data.gateway not in (PaymentGateway.STRIPE, PaymentGateway.RAZORPAY):
+        raise HTTPException(status_code=409, detail="Creator storefront checkout requires connected Stripe or Razorpay so the seller payment and Site Studio commission can be split automatically.")
+    if not is_creator_store_order and data.gateway not in (PaymentGateway.STRIPE, PaymentGateway.RAZORPAY):
+        raise HTTPException(
+            status_code=400,
+            detail="Site Studio checkout supports Razorpay and Stripe. Creator storefront payment methods are configured separately.",
+        )
 
     creator_id_meta = (order.extra_metadata or {}).get("creator_id")
     if creator_id_meta:
         try:
             c_res = await db.execute(select(User).where(User.id == uuid.UUID(creator_id_meta)))
             c_user = c_res.scalar_one_or_none()
-            if c_user and not getattr(c_user, "is_payout_setup_completed", False):
+            if c_user and not is_creator_store_order and not getattr(c_user, "is_payout_setup_completed", False):
                 # Inform creator dashboard to connect their bank / payout method
                 try:
                     c_meta = dict(c_user.extra_metadata or {})
@@ -288,17 +383,22 @@ async def initiate_payment(
             order.status = OrderStatus.COMPLETED
             await db.commit()
         return PaymentInitResponse(
-            gateway=PaymentGateway.RAZORPAY,
+            gateway=data.gateway,
             gateway_order_id="free_completed",
             amount=0,
-            currency="INR",
+            currency=order_currency,
             key_id="free",
             order_id=str(order.id),
         )
     if order.status != OrderStatus.PENDING:
         raise HTTPException(status_code=400, detail="Order is not in PENDING state")
 
-    is_mock_allowed = (settings.ENVIRONMENT == "test") or getattr(settings, "ALLOW_MOCK_PAYMENTS", False)
+    if data.gateway == PaymentGateway.STRIPE and order_currency != "USD":
+        raise HTTPException(status_code=400, detail="Stripe checkout is configured for USD orders. Choose Razorpay for this order's currency.")
+    if data.gateway == PaymentGateway.RAZORPAY and order_currency not in {"USD", "INR"}:
+        raise HTTPException(status_code=400, detail="Razorpay checkout supports USD-listed and INR-listed orders only.")
+
+    is_mock_allowed = _mock_payments_allowed()
 
     # Resolve seller attribution for marketplace payment routing & earning split
     seller = None
@@ -320,11 +420,80 @@ async def initiate_payment(
                     seller_id = str(seller.id)
                     break
 
-    # Earning split & fee calculation:
-    # Extreme creator / retailing subscribers have 0% platform fee (waived)
-    # Standard creators have 10% platform commission fee
-    is_extreme = bool(getattr(seller, "is_extreme_subscriber", False) or getattr(seller, "can_retail_templates", False))
-    platform_fee_rate = Decimal("0.0") if is_extreme else Decimal("0.10")
+    if is_creator_store_order and not seller:
+        raise HTTPException(status_code=409, detail="This storefront order has no valid seller account. Payment cannot be routed safely.")
+
+    existing_payment_result = await db.execute(
+        select(Payment).where(Payment.order_id == order.id).with_for_update()
+    )
+    current_payment = existing_payment_result.scalar_one_or_none()
+    if (
+        current_payment
+        and current_payment.gateway != data.gateway
+        and current_payment.status in (PaymentStatus.PENDING, PaymentStatus.AUTHORIZED, PaymentStatus.CAPTURED)
+    ):
+        if current_payment.status != PaymentStatus.PENDING:
+            raise HTTPException(status_code=409, detail="A payment has already been authorized for this order. Wait for confirmation before retrying.")
+        # Stripe Checkout sessions can be safely closed before changing methods.
+        # For other open methods there is no safe remote cancellation path, so do
+        # not create a second payable checkout for the same order.
+        if (
+            current_payment.gateway == PaymentGateway.STRIPE
+            and current_payment.gateway_order_id
+            and current_payment.gateway_order_id.startswith("cs_")
+            and settings.STRIPE_SECRET_KEY
+        ):
+            try:
+                import stripe
+                stripe.api_key = settings.STRIPE_SECRET_KEY
+                old_options = {}
+                if is_creator_store_order and seller:
+                    old_options["stripe_account"] = (seller.creator_payout_details or {}).get("stripe_account_id")
+                old_session = await asyncio.to_thread(stripe.checkout.Session.retrieve, current_payment.gateway_order_id, **old_options)
+                old_status = getattr(old_session, "status", None)
+                if old_status == "open":
+                    await asyncio.to_thread(stripe.checkout.Session.expire, current_payment.gateway_order_id)
+                elif old_status != "expired":
+                    raise ValueError("Stripe session is no longer open")
+                current_payment.status = PaymentStatus.FAILED
+                await db.flush()
+            except Exception:
+                raise HTTPException(status_code=409, detail="A Stripe checkout is still active for this order. Finish or cancel it before choosing another payment method.")
+        else:
+            raise HTTPException(
+                status_code=409,
+                detail="A payment attempt is already open for this order. Finish or cancel it before choosing another payment method.",
+            )
+
+    # Enforce creator storefront payment settings on the API as well as in the
+    # browser. Platform-owned Site Studio orders remain limited to its own two
+    # gateways above; storefront gateways must be connected by that creator.
+    if is_creator_store_order and seller and settings.ENVIRONMENT != "test":
+        seller_payout = dict(seller.creator_payout_details or {})
+        accepted = set(seller_payout.get("enabled_methods") or [])
+        if not accepted and seller.payout_method:
+            accepted.add(str(seller.payout_method))
+        gateway_name = str(getattr(data.gateway, "value", data.gateway)).lower()
+        if gateway_name not in accepted:
+            raise HTTPException(status_code=409, detail="This payment method is not enabled for the creator storefront.")
+        if data.gateway == PaymentGateway.STRIPE:
+            stripe_id = str(seller_payout.get("stripe_account_id") or "")
+            if not (
+                stripe_id.startswith("acct_")
+                and seller_payout.get("stripe_details_submitted")
+                and seller_payout.get("stripe_charges_enabled")
+            ):
+                raise HTTPException(status_code=409, detail="The creator's Stripe account is not fully connected for storefront checkout.")
+        elif data.gateway == PaymentGateway.RAZORPAY:
+            if not is_razorpay_creator_checkout_ready(seller, seller_payout):
+                raise HTTPException(
+                    status_code=409,
+                    detail="The creator must complete Razorpay setup (Bank/UPI settlement or Razorpay Route linked account) before storefront checkout.",
+                )
+        elif data.gateway == PaymentGateway.UPI and not (
+            seller.payout_razorpay_vpa or seller_payout.get("upi_id") or seller_payout.get("razorpay_vpa")
+        ):
+            raise HTTPException(status_code=409, detail="The creator has not configured a UPI account for this storefront.")
 
     # Offline bank transfers reveal creator bank details only to the authenticated
     # buyer who owns this order. Orders stay pending until the creator reconciles the
@@ -370,6 +539,7 @@ async def initiate_payment(
             payment.gateway_order_id = f"bank_{order.id}"
             payment.amount = order.total
             payment.currency = currency
+            payment.settlement_mode = "external"
         elif payment and payment.status == PaymentStatus.FAILED:
             payment.status = PaymentStatus.PENDING
             payment.gateway_payment_id = None
@@ -382,6 +552,7 @@ async def initiate_payment(
                 gateway_order_id=f"bank_{order.id}",
                 amount=order.total,
                 currency=currency,
+                settlement_mode="external",
             )
             db.add(payment)
         await db.commit()
@@ -412,6 +583,24 @@ async def initiate_payment(
         existing_payment = existing_result.scalar_one_or_none()
         if (
             existing_payment
+            and existing_payment.gateway == PaymentGateway.RAZORPAY
+            and existing_payment.status == PaymentStatus.PENDING
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="A Razorpay checkout is already open for this order. Finish or cancel that checkout before choosing Stripe.",
+            )
+        if (
+            existing_payment
+            and existing_payment.gateway != PaymentGateway.STRIPE
+            and existing_payment.status == PaymentStatus.PENDING
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="A payment attempt is already open for this order. Finish or cancel it before choosing Stripe.",
+            )
+        if (
+            existing_payment
             and existing_payment.gateway == PaymentGateway.STRIPE
             and existing_payment.gateway_order_id
             and existing_payment.gateway_order_id.startswith("cs_")
@@ -420,7 +609,10 @@ async def initiate_payment(
             try:
                 import stripe
                 stripe.api_key = settings.STRIPE_SECRET_KEY
-                existing_sess = await asyncio.to_thread(stripe.checkout.Session.retrieve, existing_payment.gateway_order_id)
+                existing_options = {}
+                if is_creator_store_order and seller:
+                    existing_options["stripe_account"] = (seller.creator_payout_details or {}).get("stripe_account_id")
+                existing_sess = await asyncio.to_thread(stripe.checkout.Session.retrieve, existing_payment.gateway_order_id, **existing_options)
                 if getattr(existing_sess, "status", None) == "open" and getattr(existing_sess, "url", None):
                     return PaymentInitResponse(
                         gateway=PaymentGateway.STRIPE,
@@ -443,49 +635,23 @@ async def initiate_payment(
         stripe_session_id = None
         checkout_url = None
 
-        # Check for Stripe Connected Account transfer for instant automated payout
-        seller_stripe_account_id = None
-        if seller:
-            seller_stripe_account_id = (
-                getattr(seller, "stripe_connect_account_id", None)
-                or getattr(seller, "payout_stripe_account_id", None)
-                or (seller.creator_payout_details or {}).get("stripe_account_id")
-            )
-
-        # Check for seller direct Stripe link
-        seller_stripe_payment_link = (
-            (seller.creator_payout_details or {}).get("stripe_payment_link")
-            if seller else None
-        )
-
-        app_fee_cents = int(round(amount_in_cents * float(platform_fee_rate)))
-        payment_intent_data = None
-
-        # Verify whether the seller Stripe account ID is a syntactically valid Stripe connected account (e.g. acct_1234567890ABCDEF)
-        # and not a test placeholder string like 'acct_test_creator_payout_id'
-        is_real_stripe_acct = bool(
-            seller_stripe_account_id
-            and str(seller_stripe_account_id).strip().startswith("acct_")
-            and not any(x in str(seller_stripe_account_id).lower() for x in ("test", "mock", "placeholder", "dummy", "creator_payout"))
-            and re.match(r"^acct_[a-zA-Z0-9]{14,30}$", str(seller_stripe_account_id).strip())
-        )
-
-        if is_real_stripe_acct:
-            payment_intent_data = {
-                "transfer_data": {
-                    "destination": str(seller_stripe_account_id).strip(),
-                },
-                "metadata": {
-                    "order_id": str(order.id),
-                    "seller_id": str(seller_id) if seller_id else "",
-                    "creator_brand": getattr(seller, "creator_brand_name", "") or getattr(seller, "username", ""),
-                }
+        creator_direct_checkout = bool(is_creator_store_order and seller and settings.ENVIRONMENT != "test")
+        creator_commission_snapshot = None
+        if creator_direct_checkout:
+            fx_rate = await get_usd_to_inr_rate()
+            creator_commission_snapshot = build_creator_commission_snapshot(order, "USD", fx_rate)
+            order.extra_metadata = {
+                **(order.extra_metadata or {}),
+                "creator_commission_snapshot": creator_commission_snapshot,
             }
-            if app_fee_cents > 0:
-                payment_intent_data["application_fee_amount"] = app_fee_cents
+            seller_payout = dict(seller.creator_payout_details or {})
+            stripe_account_id = str(seller_payout.get("stripe_account_id") or "")
+            if not stripe_account_id.startswith("acct_"):
+                raise HTTPException(status_code=409, detail="The creator's connected Stripe account is not available.")
 
         creator_slug_meta = (order.extra_metadata or {}).get("creator_slug")
-        if creator_slug_meta:
+        marketplace_cart_checkout = bool((order.extra_metadata or {}).get("marketplace_cart_checkout"))
+        if creator_slug_meta and not marketplace_cart_checkout:
             success_url = f"{settings.FRONTEND_URL}/creator/{creator_slug_meta}/checkout?success=true&order_id={order.id}&session_id={{CHECKOUT_SESSION_ID}}"
             cancel_url = f"{settings.FRONTEND_URL}/creator/{creator_slug_meta}/checkout?cancelled=true"
             mock_checkout_url = f"{settings.FRONTEND_URL}/creator/{creator_slug_meta}/checkout?mock_stripe=true&order_id={order.id}"
@@ -516,17 +682,29 @@ async def initiate_payment(
                     "success_url": success_url,
                     "cancel_url": cancel_url,
                     "metadata": {
+                        "purchase_type": "marketplace_order",
                         "order_id": str(order.id),
                         "order_number": str(order.order_number),
                         "user_id": str(current_user.id),
                         "seller_id": str(seller_id) if seller_id else "",
                     }
                 }
-                if payment_intent_data:
-                    session_params["payment_intent_data"] = payment_intent_data
-
+                if creator_direct_checkout:
+                    session_params["payment_intent_data"] = {
+                        "application_fee_amount": _minor(Decimal(creator_commission_snapshot["total_fee"])),
+                        "metadata": {
+                            "order_id": str(order.id),
+                            "seller_id": str(seller.id),
+                            "site_studio_commission_percent": "tiered",
+                        },
+                    }
                 try:
-                    session = await asyncio.to_thread(stripe.checkout.Session.create, **session_params)
+                    if creator_direct_checkout:
+                        session = await asyncio.to_thread(
+                            stripe.checkout.Session.create, **session_params, stripe_account=stripe_account_id
+                        )
+                    else:
+                        session = await asyncio.to_thread(stripe.checkout.Session.create, **session_params)
                     stripe_session_id = session.id
                     checkout_url = session.url
                 except Exception as create_err:
@@ -535,7 +713,6 @@ async def initiate_payment(
                     # Only retry on platform account if this is a platform-owned order without an external creator.
                     if not seller and ("destination" in err_msg.lower() or "transfer_data" in err_msg.lower() or "payment method" in err_msg.lower()):
                         logger.warning(f"Platform Stripe retry triggered: {err_msg}. Retrying Checkout on the platform account with Dashboard-configured payment methods...")
-                        session_params.pop("payment_intent_data", None)
                         session = await asyncio.to_thread(stripe.checkout.Session.create, **session_params)
                         stripe_session_id = session.id
                         checkout_url = session.url
@@ -545,8 +722,9 @@ async def initiate_payment(
                 err_text = str(s_err)
                 logger.warning(f"Stripe session creation failed: {err_text}")
 
-                # Inform creator dashboard to update their payment methods
-                if seller:
+                # Only creator-storefront payments should create seller alerts.
+                # Standard marketplace checkout always uses Site Studio's Stripe account.
+                if seller and creator_slug_meta:
                     try:
                         s_meta = dict(seller.extra_metadata or {})
                         existing_alerts = list(s_meta.get("payout_alerts") or [])
@@ -583,39 +761,42 @@ async def initiate_payment(
                 if is_mock_allowed:
                     mock_pi = f"pi_mock_{uuid.uuid4().hex[:12]}"
                     stripe_session_id = f"{mock_pi}_secret_{uuid.uuid4().hex[:12]}"
-                    checkout_url = (
-                        seller_stripe_payment_link
-                        if seller_stripe_payment_link
-                        else mock_checkout_url
-                    )
+                    checkout_url = mock_checkout_url
                 else:
+                    error_type = type(s_err).__name__
+                    if error_type in ("AuthenticationError", "PermissionError"):
+                        detail = "Site Studio Stripe credentials were rejected. Check the platform STRIPE_SECRET_KEY configuration."
+                    elif "no valid payment method types" in err_text.lower():
+                        detail = "Site Studio Stripe has no payment method enabled for USD. Enable Cards or another USD-compatible method in the platform Stripe Dashboard under Settings → Payments."
+                    elif error_type == "InvalidRequestError":
+                        detail = "Stripe rejected this checkout configuration. Check the platform account's Checkout and currency settings."
+                    else:
+                        detail = "Stripe could not create checkout right now. Check the Site Studio Stripe API logs and try again."
                     raise HTTPException(
                         status_code=502,
-                        detail="There is some issue processing your Stripe payment right now. Please try again later.",
+                        detail=detail,
                     )
         else:
             if is_mock_allowed:
                 mock_pi = f"pi_mock_{uuid.uuid4().hex[:12]}"
                 stripe_session_id = f"{mock_pi}_secret_{uuid.uuid4().hex[:12]}"
-                checkout_url = (
-                    seller_stripe_payment_link
-                    if seller_stripe_payment_link
-                    else mock_checkout_url
-                )
-            elif seller_stripe_payment_link and str(seller_stripe_payment_link).startswith(("https://buy.stripe.com/", "https://checkout.stripe.com/")):
-                stripe_session_id = f"plink_{uuid.uuid4().hex[:16]}"
-                checkout_url = str(seller_stripe_payment_link).strip()
+                checkout_url = mock_checkout_url
             else:
                 raise HTTPException(
                     status_code=503,
-                    detail="There is some issue connecting to Stripe right now. Please try again later.",
+                    detail="Site Studio Stripe is not configured. Add the platform Stripe API credentials to the backend environment.",
                 )
 
         if existing_payment:
             existing_payment.gateway = PaymentGateway.STRIPE
             existing_payment.gateway_order_id = stripe_session_id
+            existing_payment.gateway_payment_id = None
+            existing_payment.gateway_signature = None
+            existing_payment.gateway_response = None
             existing_payment.amount = usd_amount
             existing_payment.currency = "USD"
+            existing_payment.status = PaymentStatus.PENDING
+            existing_payment.settlement_mode = "external" if creator_direct_checkout else "platform"
         else:
             payment = Payment(
                 order_id=order.id,
@@ -623,6 +804,7 @@ async def initiate_payment(
                 gateway_order_id=stripe_session_id,
                 amount=usd_amount,
                 currency="USD",
+                settlement_mode="external" if (order.extra_metadata or {}).get("creator_slug") else "platform",
             )
             db.add(payment)
         await db.flush()
@@ -690,6 +872,7 @@ async def initiate_payment(
             existing_payment.gateway_order_id = f"upi_{order.id}"
             existing_payment.amount = inr_amount
             existing_payment.currency = "INR"
+            existing_payment.settlement_mode = "external"
         else:
             payment = Payment(
                 order_id=order.id,
@@ -698,6 +881,7 @@ async def initiate_payment(
                 amount=inr_amount,
                 currency="INR",
                 status=PaymentStatus.PENDING,
+                settlement_mode="external",
             )
             db.add(payment)
 
@@ -720,15 +904,39 @@ async def initiate_payment(
     usd_to_inr_rate = await get_usd_to_inr_rate()
     inr_amount = calculate_order_inr_amount(order, usd_to_inr_rate)
     amount_in_paise = int(inr_amount * 100)
+    creator_direct_checkout = bool(is_creator_store_order and seller and settings.ENVIRONMENT != "test")
+    creator_commission_snapshot = None
+    seller_payout = dict(seller.creator_payout_details or {}) if (creator_direct_checkout and seller) else {}
+    has_route_linked_account = bool(
+        creator_direct_checkout
+        and is_razorpay_route_account_id(seller_payout.get("razorpay_account_id"))
+        and str(seller_payout.get("razorpay_status") or "").lower() != "error"
+    )
+    if creator_direct_checkout:
+        creator_commission_snapshot = build_creator_commission_snapshot(order, "INR", usd_to_inr_rate)
+        order.extra_metadata = {
+            **(order.extra_metadata or {}),
+            "creator_commission_snapshot": creator_commission_snapshot,
+        }
+        if not is_razorpay_creator_checkout_ready(seller, seller_payout):
+            raise HTTPException(
+                status_code=409,
+                detail="The creator must complete Razorpay setup (Bank/UPI settlement or Razorpay Route linked account) before storefront checkout.",
+            )
 
     # Re-use existing Razorpay payment record if already initiated
     existing_result = await db.execute(select(Payment).where(Payment.order_id == order.id))
     existing_payment = existing_result.scalar_one_or_none()
-    if existing_payment and existing_payment.gateway_order_id:
-        existing_payment.gateway = PaymentGateway.RAZORPAY
-        existing_payment.amount = inr_amount
-        existing_payment.currency = "INR"
-        await db.commit()
+    if (
+        existing_payment
+        and existing_payment.gateway == PaymentGateway.RAZORPAY
+        and existing_payment.gateway_order_id
+    ):
+        # A Razorpay order's amount is immutable. Reuse the original quoted amount
+        # for retries instead of updating the DB to a new FX rate that the gateway
+        # order does not actually charge.
+        inr_amount = Decimal(str(existing_payment.amount)).quantize(Decimal("0.01"))
+        amount_in_paise = _minor(inr_amount)
         return PaymentInitResponse(
             gateway=PaymentGateway.RAZORPAY,
             gateway_order_id=existing_payment.gateway_order_id,
@@ -740,6 +948,39 @@ async def initiate_payment(
                 else (settings.RAZORPAY_KEY_ID or "rzp_test_mockkey")
             ),
             order_id=str(order.id),
+        )
+
+    if (
+        existing_payment
+        and existing_payment.gateway == PaymentGateway.STRIPE
+        and existing_payment.status == PaymentStatus.PENDING
+        and existing_payment.gateway_order_id
+        and existing_payment.gateway_order_id.startswith("cs_")
+    ):
+        if not settings.STRIPE_SECRET_KEY:
+            raise HTTPException(status_code=409, detail="A Stripe checkout is already open for this order. Finish or cancel it before choosing Razorpay.")
+        try:
+            import stripe
+            stripe.api_key = settings.STRIPE_SECRET_KEY
+            options = {}
+            if is_creator_store_order and seller:
+                options["stripe_account"] = (seller.creator_payout_details or {}).get("stripe_account_id")
+            await asyncio.to_thread(stripe.checkout.Session.expire, existing_payment.gateway_order_id, **options)
+            existing_payment.status = PaymentStatus.FAILED
+            await db.flush()
+        except Exception:
+            raise HTTPException(
+                status_code=409,
+                detail="A Stripe checkout is still open for this order. Finish or cancel it before choosing Razorpay.",
+            )
+    elif (
+        existing_payment
+        and existing_payment.gateway != PaymentGateway.RAZORPAY
+        and existing_payment.status == PaymentStatus.PENDING
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="A payment attempt is already open for this order. Finish or cancel it before choosing Razorpay.",
         )
 
     # Mocking check for sandbox/local test execution
@@ -757,14 +998,25 @@ async def initiate_payment(
                 detail="There is some issue connecting to Razorpay right now. Please try again later.",
             )
         mock_order_id = f"rzp_mock_{uuid.uuid4().hex[:12]}"
-        payment = Payment(
-            order_id=order.id,
-            gateway=PaymentGateway.RAZORPAY,
-            gateway_order_id=mock_order_id,
-            amount=inr_amount,
-            currency="INR",
-        )
-        db.add(payment)
+        if existing_payment:
+            existing_payment.gateway = PaymentGateway.RAZORPAY
+            existing_payment.gateway_order_id = mock_order_id
+            existing_payment.gateway_payment_id = None
+            existing_payment.gateway_signature = None
+            existing_payment.gateway_response = None
+            existing_payment.amount = inr_amount
+            existing_payment.currency = "INR"
+            existing_payment.status = PaymentStatus.PENDING
+            existing_payment.settlement_mode = "external" if has_route_linked_account else "platform"
+        else:
+            db.add(Payment(
+                order_id=order.id,
+                gateway=PaymentGateway.RAZORPAY,
+                gateway_order_id=mock_order_id,
+                amount=inr_amount,
+                currency="INR",
+                settlement_mode="external" if has_route_linked_account else "platform",
+            ))
         await db.flush()
         await db.commit()
         return PaymentInitResponse(
@@ -777,16 +1029,6 @@ async def initiate_payment(
         )
 
     rz_order_id = None
-    seller_rzp_account_id = (
-        (seller.creator_payout_details or {}).get("razorpay_account_id")
-        if seller else None
-    )
-    is_valid_route_acc = bool(
-        seller_rzp_account_id
-        and str(seller_rzp_account_id).strip().startswith("acc_")
-        and not any(x in str(seller_rzp_account_id).lower() for x in ("test", "mock", "placeholder"))
-    )
-
     try:
         import warnings
         with warnings.catch_warnings():
@@ -800,36 +1042,21 @@ async def initiate_payment(
             "notes": {
                 "order_id": str(order.id),
                 "order_number": order.order_number,
-                "user_email": current_user.email,
                 "seller_id": str(seller_id) if seller_id else "",
             }
         }
-        if is_valid_route_acc:
-            transfer_paise = int(round(amount_in_paise * (1.0 - float(platform_fee_rate))))
-            if transfer_paise > 0:
-                rzp_order_payload["transfers"] = [{
-                    "account": str(seller_rzp_account_id).strip(),
-                    "amount": transfer_paise,
-                    "currency": "INR",
-                    "notes": {
-                        "order_id": str(order.id),
-                        "seller_id": str(seller_id) if seller_id else "",
-                    },
-                    "linked_account_notes": ["order_id"],
-                    "on_hold": False,
-                }]
-
-        try:
-            rz_order = await asyncio.to_thread(client.order.create, rzp_order_payload)
-        except Exception as route_err:
-            # NEVER divert creator storefront funds to the platform account.
-            # Only retry on platform account if this is a platform-owned order without an external creator.
-            if not seller and "transfers" in rzp_order_payload and ("transfer" in str(route_err).lower() or "account" in str(route_err).lower()):
-                logger.warning(f"Razorpay Route transfer order failed ({route_err}); retrying standard merchant order capture.")
-                rzp_order_payload.pop("transfers", None)
-                rz_order = await asyncio.to_thread(client.order.create, rzp_order_payload)
-            else:
-                raise route_err
+        if has_route_linked_account:
+            seller_net_paise = amount_in_paise - _minor(Decimal(creator_commission_snapshot["total_fee"]))
+            if seller_net_paise <= 0:
+                raise HTTPException(status_code=400, detail="The seller payout must be greater than zero after commission.")
+            rzp_order_payload["transfers"] = [{
+                "account": seller_payout["razorpay_account_id"],
+                "amount": seller_net_paise,
+                "currency": "INR",
+                "on_hold": False,
+                "notes": {"order_id": str(order.id), "order_number": str(order.order_number)},
+            }]
+        rz_order = await asyncio.to_thread(client.order.create, rzp_order_payload)
         rz_order_id = rz_order["id"]
     except Exception as rz_err:
         logger.warning(f"Razorpay order create failed: {rz_err}")
@@ -857,14 +1084,25 @@ async def initiate_payment(
                 detail="There is some issue connecting to Razorpay right now. Please try again later.",
             )
 
-    payment = Payment(
-        order_id=order.id,
-        gateway=PaymentGateway.RAZORPAY,
-        gateway_order_id=rz_order_id,
-        amount=inr_amount,
-        currency="INR",
-    )
-    db.add(payment)
+    if existing_payment:
+        existing_payment.gateway = PaymentGateway.RAZORPAY
+        existing_payment.gateway_order_id = rz_order_id
+        existing_payment.gateway_payment_id = None
+        existing_payment.gateway_signature = None
+        existing_payment.gateway_response = None
+        existing_payment.amount = inr_amount
+        existing_payment.currency = "INR"
+        existing_payment.status = PaymentStatus.PENDING
+        existing_payment.settlement_mode = "external" if has_route_linked_account else "platform"
+    else:
+        db.add(Payment(
+            order_id=order.id,
+            gateway=PaymentGateway.RAZORPAY,
+            gateway_order_id=rz_order_id,
+            amount=inr_amount,
+            currency="INR",
+            settlement_mode="external" if has_route_linked_account else "platform",
+        ))
     await db.flush()
     await db.commit()
 
@@ -899,6 +1137,8 @@ async def _fulfill_order_licenses(db: AsyncSession, order: Order, user_email: Op
 
         items_res = await db.execute(select(OrderItem).where(OrderItem.order_id == order.id))
         items = items_res.scalars().all()
+        sale_payment_res = await db.execute(select(Payment).where(Payment.order_id == order.id))
+        sale_payment = sale_payment_res.scalar_one_or_none()
         if items:
             t_ids = [it.template_id for it in items]
             item_ids = [it.id for it in items]
@@ -978,9 +1218,18 @@ async def _fulfill_order_licenses(db: AsyncSession, order: Order, user_email: Op
                                         or str(getattr(seller_obj, "subscription_tier", "")).lower() in ("extreme", "agency", "enterprise")
                                     )
                                 )
-                                effective_comm_rate = Decimal("0.00") if is_seller_extreme else comm_rate
-                                gross = Decimal(str(item.price))
-                                platform_fee = round(gross * (effective_comm_rate / Decimal("100.00")), 2)
+                                commission_snapshot = (order.extra_metadata or {}).get("creator_commission_snapshot", {})
+                                item_snapshot = (commission_snapshot.get("items") or {}).get(str(item.id), {})
+                                is_direct_settlement = bool(
+                                    sale_payment and getattr(sale_payment, "settlement_mode", "") == "external"
+                                    and (order.extra_metadata or {}).get("creator_slug")
+                                )
+                                effective_comm_rate = (
+                                    Decimal(str(item_snapshot.get("percent", "0")))
+                                    if is_direct_settlement else Decimal("0.00") if is_seller_extreme else comm_rate
+                                )
+                                gross = Decimal(str(item_snapshot.get("gross", item.price)))
+                                platform_fee = Decimal(str(item_snapshot.get("fee", "0"))) if is_direct_settlement else round(gross * (effective_comm_rate / Decimal("100.00")), 2)
                                 net_earning = gross - platform_fee
                                 now_utc = datetime.now(timezone.utc)
                                 holding_until = now_utc + timedelta(days=0 if is_seller_extreme else hold_days)
@@ -996,10 +1245,11 @@ async def _fulfill_order_licenses(db: AsyncSession, order: Order, user_email: Op
                                     platform_commission_amount=platform_fee,
                                     net_creator_earning=net_earning,
                                     creator_net_amount=net_earning,
-                                    currency=getattr(tmpl, "price_currency", "USD") or "USD",
+                                    currency=str(item_snapshot.get("currency") or getattr(tmpl, "price_currency", "USD") or "USD"),
+                                    settlement_mode=getattr(sale_payment, "settlement_mode", "legacy"),
                                     holding_until=holding_until,
                                     available_at=holding_until,
-                                    status=EarningStatus.AVAILABLE if is_seller_extreme else EarningStatus.PENDING,
+                                    status=EarningStatus.AVAILABLE if (is_seller_extreme or is_direct_settlement) else EarningStatus.PENDING,
                                 )
                                 db.add(creator_earning)
                                 existing_earning_item_ids.add(item.id)
@@ -1016,6 +1266,7 @@ async def _fulfill_order_licenses(db: AsyncSession, order: Order, user_email: Op
                     target_user = user_res.scalar_one_or_none()
                     if target_user:
                         target_user.ai_credits = (target_user.ai_credits or 0) + credits_to_add
+                        target_user.purchased_ai_credits = (target_user.purchased_ai_credits or 0) + credits_to_add
                         order.extra_metadata = {**order.extra_metadata, "credits_credited": True}
                         logger.info("Credited %d AI tokens to user %s. New balance: %d", credits_to_add, target_user.email, target_user.ai_credits)
             except Exception as cred_err:
@@ -1042,7 +1293,7 @@ async def _fulfill_order_licenses(db: AsyncSession, order: Order, user_email: Op
                     from app.core.plans import get_plan_config
                     plan_cfg = get_plan_config(plan_id)
                     sub_credits = int(order.extra_metadata.get("credits_to_add") or plan_cfg.get("included_ai_credits", 0))
-                    target_user.ai_credits = sub_credits
+                    target_user.ai_credits = sub_credits + max(0, target_user.purchased_ai_credits or 0)
                     order.extra_metadata = {**order.extra_metadata, "credits_credited": True}
 
                     # Synchronize authoritative primary UserSubscription record
@@ -1077,9 +1328,34 @@ async def _fulfill_order_licenses(db: AsyncSession, order: Order, user_email: Op
         print(f"Notice: License fulfillment warning: {lic_err}")
 
 
+async def _adjust_order_earnings_for_refund(db: AsyncSession, order_id: uuid.UUID, refund_ratio: Decimal) -> None:
+    """Reduce seller ledger amounts proportionally when a sale is refunded."""
+    from app.models.marketplace import CreatorEarning, EarningStatus
+
+    ratio = min(Decimal("1"), max(Decimal("0"), Decimal(refund_ratio)))
+    remaining = Decimal("1") - ratio
+    result = await db.execute(select(CreatorEarning).where(CreatorEarning.order_id == order_id).with_for_update())
+    for earning in result.scalars().all():
+        for field in ("gross_amount", "platform_fee", "platform_commission_amount", "net_creator_earning", "creator_net_amount"):
+            value = getattr(earning, field, None)
+            if value is not None:
+                setattr(earning, field, (Decimal(str(value)) * remaining).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+        if remaining == 0:
+            earning.status = EarningStatus.REFUNDED
+
+
+async def _revoke_order_licenses(db: AsyncSession, order_id: uuid.UUID) -> None:
+    from app.models.license import License
+
+    licenses = await db.execute(select(License).where(License.order_id == order_id).with_for_update())
+    for license_record in licenses.scalars().all():
+        license_record.is_active = False
+
+
 @router.post("/verify", response_model=PaymentVerifyResponse)
 async def verify_payment(
     data: PaymentVerifyRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
     current_user: Optional[User] = Depends(get_current_user_optional),
 ):
@@ -1093,10 +1369,7 @@ async def verify_payment(
     order = result.scalar_one_or_none()
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
-    if not current_user:
-        current_user = await db.scalar(select(User).where(User.id == order.user_id))
-    if not current_user or order.user_id != current_user.id:
-        raise HTTPException(status_code=404, detail="Order not found")
+    current_user = await _resolve_order_buyer(request, db, order, current_user)
 
     if order.status == OrderStatus.COMPLETED:
         return PaymentVerifyResponse(
@@ -1197,14 +1470,26 @@ async def verify_payment(
         else:
             raise HTTPException(status_code=400, detail="Razorpay signature verification failed. Invalid signature.")
 
-    is_mock_allowed = (settings.ENVIRONMENT == "test") or getattr(settings, "ALLOW_MOCK_PAYMENTS", False)
+    is_mock_allowed = _mock_payments_allowed()
 
     # 2. Stripe payment verification (Client-side Session verification)
     if data.gateway == PaymentGateway.STRIPE:
-        is_stripe_mock = (
-            data.gateway_signature in ("mock_signature_verified", "stripe_mock_sig")
-            or (data.gateway_payment_id and data.gateway_payment_id.startswith("pay_mock_"))
-            or (data.gateway_order_id and data.gateway_order_id.startswith(("cs_mock_", "pi_mock_")))
+        mock_reference_prefixes = ("cs_mock_", "pi_mock_", "pay_mock_")
+        has_mock_reference = any(
+            value and value.startswith(mock_reference_prefixes)
+            for value in (data.gateway_order_id, data.gateway_payment_id)
+        )
+        all_references_are_mock = all(
+            not value or value.startswith(mock_reference_prefixes)
+            for value in (data.gateway_order_id, data.gateway_payment_id)
+        )
+        is_stripe_mock = bool(
+            has_mock_reference
+            and all_references_are_mock
+            and (
+                data.gateway_signature in ("mock_signature_verified", "stripe_mock_sig")
+                or (data.gateway_order_id and data.gateway_payment_id)
+            )
         )
 
         if is_stripe_mock:
@@ -1222,6 +1507,7 @@ async def verify_payment(
                     gateway_order_id=data.gateway_order_id or f"cs_mock_{uuid.uuid4().hex[:12]}",
                     amount=order.total,
                     currency="USD",
+                    settlement_mode="platform",
                 )
                 db.add(payment)
             else:
@@ -1240,36 +1526,41 @@ async def verify_payment(
             )
 
         target_session_id = data.gateway_order_id or (payment.gateway_order_id if payment else None)
-        if settings.STRIPE_SECRET_KEY and target_session_id and str(target_session_id).startswith("cs_"):
+        if (
+            not payment
+            or payment.gateway != PaymentGateway.STRIPE
+            or payment.status != PaymentStatus.PENDING
+            or not payment.gateway_order_id
+            or not target_session_id
+            or str(target_session_id) != str(payment.gateway_order_id)
+        ):
+            raise HTTPException(status_code=400, detail="Stripe session does not match the payment created for this order.")
+
+        if settings.STRIPE_SECRET_KEY and str(target_session_id).startswith("cs_"):
             try:
                 import stripe
                 stripe.api_key = settings.STRIPE_SECRET_KEY
                 session = await asyncio.to_thread(stripe.checkout.Session.retrieve, target_session_id)
                 sess_order_id = (getattr(session, "metadata", None) or {}).get("order_id") or getattr(session, "client_reference_id", None)
-                if sess_order_id and str(sess_order_id) != str(order.id):
+                if not sess_order_id or str(sess_order_id) != str(order.id):
                     raise HTTPException(status_code=400, detail="Stripe session does not match this order.")
 
-                if session.payment_status == "paid":
-                    expected_cents = _minor(order.total)
+                if (
+                    getattr(session, "status", None) == "complete"
+                    and getattr(session, "mode", None) == "payment"
+                    and getattr(session, "payment_status", None) == "paid"
+                ):
+                    expected_cents = _minor(payment.amount)
                     paid_cents = getattr(session, "amount_total", None)
-                    if paid_cents is not None and abs(int(paid_cents) - expected_cents) > 5:
+                    expected_ccy = str(payment.currency or "USD").lower()
+                    if paid_cents is None or int(paid_cents) != expected_cents:
                         raise HTTPException(status_code=400, detail="Stripe payment amount mismatch.")
+                    if str(getattr(session, "currency", "") or "").lower() != expected_ccy:
+                        raise HTTPException(status_code=400, detail="Stripe payment currency mismatch.")
 
-                    if not payment:
-                        payment = Payment(
-                            order_id=order.id,
-                            gateway=PaymentGateway.STRIPE,
-                            status=PaymentStatus.CAPTURED,
-                            gateway_payment_id=session.payment_intent or session.id,
-                            gateway_order_id=session.id,
-                            amount=order.total,
-                            currency="USD",
-                        )
-                        db.add(payment)
-                    else:
-                        payment.status = PaymentStatus.CAPTURED
-                        payment.gateway = PaymentGateway.STRIPE
-                        payment.gateway_payment_id = session.payment_intent or session.id
+                    payment.status = PaymentStatus.CAPTURED
+                    payment.gateway_payment_id = session.payment_intent or session.id
+                    payment.gateway_response = sanitize_gateway_payload(dict(session))
 
                     order.status = OrderStatus.COMPLETED
                     await _fulfill_order_licenses(db, order, user_email=current_user.email if current_user else None)
@@ -1281,7 +1572,10 @@ async def verify_payment(
                         order_id=str(order.id),
                     )
                 else:
-                    raise HTTPException(status_code=400, detail=f"Stripe payment is not completed. Status: {session.payment_status}")
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Stripe payment is not completed. Status: {getattr(session, 'payment_status', 'unknown')}",
+                    )
             except HTTPException:
                 raise
             except Exception as st_err:
@@ -1317,63 +1611,55 @@ async def verify_payment(
             order_id=str(order.id),
         )
 
-    # 3. Direct UPI payment verification (strict non-empty, unique 10-35 char bank UTR required)
+    # 3. Direct UPI reference submission. Reference format is not proof of receipt;
+    # an administrator must reconcile it against the seller's bank before fulfillment.
     if data.gateway == PaymentGateway.UPI:
         raw_utr = (
             data.upi_utr
             or data.gateway_payment_id
             or data.gateway_signature
             or ""
-        ).strip()
-        if not is_mock_allowed:
-            if not raw_utr or not re.match(r"^[A-Za-z0-9]{10,35}$", raw_utr):
-                raise HTTPException(
-                    status_code=400,
-                    detail="Please enter your valid 12-digit UPI UTR / Bank Transaction Reference number (10-35 alphanumeric characters) after completing payment.",
-                )
-            lower_utr = raw_utr.lower()
-            if any(bad in lower_utr for bad in ("test", "mock", "demo", "fake")) or lower_utr in ("1234567890", "123456789012", "000000000000"):
-                raise HTTPException(
-                    status_code=400,
-                    detail="Invalid UTR reference. Please provide the genuine UTR / reference number from your UPI app.",
-                )
-            dup_utr = await db.execute(
-                select(Payment.id).where(
-                    Payment.gateway_payment_id == raw_utr,
-                    Payment.order_id != order.id,
-                    Payment.status == PaymentStatus.CAPTURED,
-                ).limit(1)
+        ).strip().upper()
+        if not raw_utr or not re.fullmatch(r"[A-Z0-9]{10,35}", raw_utr):
+            raise HTTPException(
+                status_code=400,
+                detail="Please enter the 10–35 character UPI transaction reference shown in your payment app.",
             )
-            if dup_utr.scalar_one_or_none():
-                raise HTTPException(
-                    status_code=409,
-                    detail="This UPI UTR / Transaction Reference has already been used for another order.",
-                )
-
-        utr_ref = raw_utr or f"upi_utr_{uuid.uuid4().hex[:12]}"
-        if not payment:
-            payment = Payment(
-                order_id=order.id,
-                gateway=PaymentGateway.UPI,
-                status=PaymentStatus.CAPTURED,
-                gateway_payment_id=utr_ref,
-                gateway_order_id=data.gateway_order_id or f"upi_{order.id}",
-                amount=order.total,
-                currency="INR",
+        lower_utr = raw_utr.lower()
+        if any(bad in lower_utr for bad in ("test", "mock", "demo", "fake")) or lower_utr in ("1234567890", "123456789012", "000000000000"):
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid UTR reference. Please provide the genuine UTR / reference number from your UPI app.",
             )
-            db.add(payment)
-        else:
-            payment.status = PaymentStatus.CAPTURED
-            payment.gateway = PaymentGateway.UPI
-            payment.gateway_payment_id = utr_ref
+        dup_utr = await db.execute(
+            select(Payment.id).where(
+                func.upper(Payment.gateway_payment_id).in_([raw_utr, f"UTR:{raw_utr}"]),
+                Payment.order_id != order.id,
+                Payment.status.in_([PaymentStatus.PENDING, PaymentStatus.CAPTURED]),
+            ).limit(1)
+        )
+        if dup_utr.scalar_one_or_none():
+            raise HTTPException(
+                status_code=409,
+                detail="This UPI UTR / Transaction Reference has already been used for another order.",
+            )
 
-        order.status = OrderStatus.COMPLETED
-        await _fulfill_order_licenses(db, order, user_email=current_user.email if current_user else None)
-        await db.flush()
+        if not payment or payment.gateway != PaymentGateway.UPI:
+            raise HTTPException(status_code=400, detail="Start UPI checkout before submitting a transfer reference.")
+        if payment.status != PaymentStatus.PENDING:
+            raise HTTPException(status_code=409, detail="This UPI payment has already been reviewed.")
+        if data.gateway_order_id != payment.gateway_order_id:
+            raise HTTPException(status_code=400, detail="UPI order reference mismatch.")
+        if (payment.gateway_payment_id or "").startswith("UTR:"):
+            raise HTTPException(status_code=409, detail="A UPI reference is already awaiting review for this order.")
+
+        payment.gateway_payment_id = f"UTR:{raw_utr}"
+        payment.status = PaymentStatus.PENDING
         await db.commit()
         return PaymentVerifyResponse(
             success=True,
-            message="Direct UPI payment confirmed successfully. Your licenses and downloads are ready.",
+            status="pending_review",
+            message="UPI reference received. The payment will be reviewed against the seller's bank records before downloads are released.",
             order_id=str(order.id),
         )
 
@@ -1399,6 +1685,7 @@ async def verify_payment(
                 gateway_order_id=data.gateway_order_id or f"rzp_mock_{uuid.uuid4().hex[:12]}",
                 amount=order.total,
                 currency="INR",
+                settlement_mode="external" if (order.extra_metadata or {}).get("creator_slug") else "platform",
             )
             db.add(payment)
         else:
@@ -1478,7 +1765,18 @@ async def stripe_webhook(
     if not sig_header:
         raise HTTPException(status_code=400, detail="Missing signature header")
 
-    secret = _require_secret(settings.STRIPE_WEBHOOK_SECRET)
+    # Connect events are signed with the Connect endpoint's own secret. Select
+    # by event account only after parsing the untrusted payload; Stripe verifies
+    # the signature against the chosen configured secret below.
+    try:
+        import json
+        unverified_event = json.loads(payload)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="Invalid payload")
+    connected_account_event = bool(unverified_event.get("account"))
+    secret = _require_secret(
+        settings.STRIPE_CONNECT_WEBHOOK_SECRET if connected_account_event else settings.STRIPE_WEBHOOK_SECRET
+    )
 
     import stripe
     stripe.api_key = settings.STRIPE_SECRET_KEY
@@ -1499,7 +1797,11 @@ async def stripe_webhook(
     if event["type"] in {"checkout.session.completed", "checkout.session.async_payment_succeeded"}:
         checkout_session = event["data"]["object"]
         metadata = checkout_session.get("metadata") or {}
-        if metadata.get("purchase_type") == "marketplace_order" or (metadata.get("order_id") and metadata.get("purchase_type") != "hosting_subscription" and metadata.get("purchase_type") != "domain_registration"):
+        is_marketplace_checkout = (
+            metadata.get("purchase_type") == "marketplace_order"
+            or (not metadata.get("purchase_type") and bool(metadata.get("order_id")))
+        )
+        if is_marketplace_checkout:
             order_id_str = metadata.get("order_id")
             if order_id_str:
                 try:
@@ -1510,24 +1812,39 @@ async def stripe_webhook(
                         paid_cents = checkout_session.get("amount_total")
                         pay_res = await db.execute(select(Payment).where(Payment.order_id == order.id).with_for_update())
                         payment = pay_res.scalar_one_or_none()
+                        if (
+                            not payment
+                            or payment.gateway != PaymentGateway.STRIPE
+                            or payment.status != PaymentStatus.PENDING
+                            or str(payment.gateway_order_id or "") != str(checkout_session.get("id") or "")
+                        ):
+                            logger.error("Ignoring Stripe session without its matching pending payment for order %s", order.id)
+                            await db.commit()
+                            return {"status": "payment_session_mismatch"}
 
-                        expected_cents = _minor(payment.amount if payment else order.total)
-                        expected_ccy = (payment.currency if payment else "USD").upper()
+                        expected_cents = _minor(payment.amount)
+                        expected_ccy = (payment.currency or "USD").upper()
                         paid_ccy = (checkout_session.get("currency") or "USD").upper()
 
-                        if paid_cents is not None and (paid_cents != expected_cents or paid_ccy != expected_ccy):
+                        if (
+                            checkout_session.get("status") != "complete"
+                            or checkout_session.get("mode") != "payment"
+                            or checkout_session.get("payment_status") != "paid"
+                            or paid_cents is None
+                            or paid_cents != expected_cents
+                            or paid_ccy != expected_ccy
+                        ):
                             logger.error(
-                                "Stripe payment amount/currency mismatch for order %s: paid %s %s, expected %s %s",
+                                "Stripe payment status/amount/currency mismatch for order %s: paid %s %s, expected %s %s",
                                 order.id, paid_cents, paid_ccy, expected_cents, expected_ccy
                             )
                             await db.commit()
                             return {"status": "amount_mismatch"}
 
                         order.status = OrderStatus.COMPLETED
-                        if payment:
-                            payment.status = PaymentStatus.CAPTURED
-                            payment.gateway_payment_id = checkout_session.get("payment_intent") or checkout_session.get("id")
-                            payment.gateway_response = sanitize_gateway_payload(event)
+                        payment.status = PaymentStatus.CAPTURED
+                        payment.gateway_payment_id = checkout_session.get("payment_intent") or checkout_session.get("id")
+                        payment.gateway_response = sanitize_gateway_payload(event)
                         await _fulfill_order_licenses(db, order)
                         await db.commit()
                 except Exception as ex:
@@ -1538,12 +1855,28 @@ async def stripe_webhook(
             from app.services.domain_purchase_service import fulfill_domain_checkout
             await fulfill_domain_checkout(checkout_session, db)
         elif metadata.get("purchase_type") == "user_subscription":
+            from app.core.plans import PLANS
             from app.services.subscription_service import SubscriptionService
-            sub_service = SubscriptionService(db)
+
             sub_id = checkout_session.get("subscription")
             user_id_str = metadata.get("user_id")
-            plan_id = metadata.get("plan_id") or "pro"
-            billing_cycle = metadata.get("billing_cycle") or "monthly"
+            plan_id = (metadata.get("plan_id") or "").lower()
+            billing_cycle = (metadata.get("billing_cycle") or "monthly").lower()
+            if plan_id not in PLANS:
+                logger.error("Ignoring Stripe subscription checkout with invalid plan_id=%s", plan_id)
+                return {"status": "invalid_plan"}
+            plan_cfg = PLANS[plan_id]
+            expected_usd = plan_cfg["annual_price_usd"] if billing_cycle == "annual" else plan_cfg["monthly_price_usd"]
+            expected_cents = int(expected_usd * 100)
+            paid_ccy = str(checkout_session.get("currency") or "USD").upper()
+            if paid_ccy != "USD" or (paid_cents is not None and int(paid_cents) < expected_cents):
+                logger.error(
+                    "Stripe subscription amount/currency mismatch for plan %s: paid %s %s, expected >= %s USD",
+                    plan_id, paid_cents, paid_ccy, expected_cents,
+                )
+                return {"status": "amount_mismatch"}
+
+            sub_service = SubscriptionService(db)
             await sub_service.handle_subscription_payment_success(
                 provider="stripe",
                 event_id=f"stripe_checkout:{checkout_session.get('id') or event['id']}",
@@ -1766,8 +2099,9 @@ async def stripe_webhook(
     elif event["type"] == "payment_intent.succeeded":
         intent = event["data"]["object"]
         payment_intent_id = intent["id"]
-        order_id_str = intent.get("metadata", {}).get("order_id")
-        amount_received = intent["amount_received"] / 100.0  # Convert cents to dollars
+        order_id_str = (intent.get("metadata") or {}).get("order_id")
+        amount_received_cents = intent.get("amount_received")
+        paid_ccy = str(intent.get("currency") or "USD").upper()
 
         if not order_id_str:
             raise HTTPException(status_code=400, detail="Missing order_id in payment metadata")
@@ -1777,27 +2111,39 @@ async def stripe_webhook(
         except (ValueError, TypeError):
             raise HTTPException(status_code=400, detail="Invalid order_id format in payment metadata")
 
-        order_res = await db.execute(select(Order).where(Order.id == order_uuid))
+        order_res = await db.execute(select(Order).where(Order.id == order_uuid).with_for_update())
         order = order_res.scalar_one_or_none()
         if not order:
             raise HTTPException(status_code=404, detail="Order not found")
 
-        # Bind gateway ID and check matching amounts
-        if abs(float(order.total) - amount_received) > 0.01:
-            raise HTTPException(status_code=400, detail="Amount mismatch detected")
+        expected_ccy = str((order.extra_metadata or {}).get("currency") or "USD").upper()
+        expected_cents = _minor(order.total)
+        if (
+            amount_received_cents is None
+            or int(amount_received_cents) != expected_cents
+            or paid_ccy != expected_ccy
+        ):
+            logger.error(
+                "Stripe payment_intent amount/currency mismatch for order %s: paid %s %s, expected %s %s",
+                order.id, amount_received_cents, paid_ccy, expected_cents, expected_ccy,
+            )
+            raise HTTPException(status_code=400, detail="Amount or currency mismatch detected")
 
-        pay_res = await db.execute(select(Payment).where(Payment.order_id == order.id))
+        pay_res = await db.execute(select(Payment).where(Payment.order_id == order.id).with_for_update())
         payment = pay_res.scalar_one_or_none()
-        
+        if payment and payment.gateway != PaymentGateway.STRIPE:
+            raise HTTPException(status_code=400, detail="Gateway mismatch on stored payment")
+
         if not payment:
             payment = Payment(
                 order_id=order.id,
                 gateway=PaymentGateway.STRIPE,
                 gateway_payment_id=payment_intent_id,
                 amount=order.total,
-                currency="USD",
+                currency=expected_ccy,
                 status=PaymentStatus.CAPTURED,
-                gateway_response=sanitize_gateway_payload(event)
+                settlement_mode="external" if (order.extra_metadata or {}).get("creator_slug") else "platform",
+                gateway_response=sanitize_gateway_payload(event),
             )
             db.add(payment)
         else:
@@ -1805,10 +2151,70 @@ async def stripe_webhook(
             payment.gateway_payment_id = payment_intent_id
             payment.gateway_response = sanitize_gateway_payload(event)
 
-        order.status = OrderStatus.COMPLETED
-        await _fulfill_order_licenses(db, order)
+        if order.status != OrderStatus.COMPLETED:
+            order.status = OrderStatus.COMPLETED
+            await _fulfill_order_licenses(db, order)
         await db.flush()
         await db.commit()
+
+    elif event["type"] in ("charge.refunded", "charge.dispute.created"):
+        obj = event["data"]["object"]
+        pi_id = obj.get("payment_intent") or obj.get("charge")
+        if pi_id:
+            pay_res = await db.execute(
+                select(Payment).where(Payment.gateway_payment_id == str(pi_id)).with_for_update()
+            )
+            payment = pay_res.scalar_one_or_none()
+            if payment:
+                order_obj = await db.scalar(select(Order).where(Order.id == payment.order_id).with_for_update())
+                if (
+                    event["type"] == "charge.refunded"
+                    and payment.settlement_mode == "external"
+                    and event.get("account")
+                ):
+                    fee_value = obj.get("application_fee")
+                    fee_id = fee_value.get("id") if isinstance(fee_value, dict) else fee_value
+                    if fee_id:
+                        try:
+                            fee = await asyncio.to_thread(stripe.ApplicationFee.retrieve, fee_id)
+                            charge_amount = int(obj.get("amount") or 0)
+                            refunded_amount = int(obj.get("amount_refunded") or 0)
+                            fee_amount = int(fee.get("amount") or 0)
+                            already_refunded = int(fee.get("amount_refunded") or 0)
+                            target_fee_refund = (fee_amount * refunded_amount // charge_amount) if charge_amount else fee_amount
+                            refund_due = max(0, min(fee_amount - already_refunded, target_fee_refund - already_refunded))
+                            if refund_due:
+                                await asyncio.to_thread(
+                                    stripe.ApplicationFee.create_refund,
+                                    fee_id,
+                                    amount=refund_due,
+                                    idempotency_key=f"connect-fee-refund-{event.get('id')}",
+                                )
+                        except Exception as fee_err:
+                            logger.exception("Could not refund Stripe application fee for payment %s", pi_id)
+                            raise HTTPException(status_code=502, detail="Stripe refunded the buyer, but Site Studio could not reverse its seller commission. The webhook will retry.") from fee_err
+                refund_ratio = Decimal("0")
+                if event["type"] == "charge.refunded":
+                    charge_total = int(obj.get("amount") or 0)
+                    refund_ratio = min(
+                        Decimal("1"),
+                        Decimal(int(obj.get("amount_refunded") or charge_total)) / Decimal(charge_total or 1),
+                    )
+                payment.status = PaymentStatus.REFUNDED if event["type"] != "charge.refunded" or refund_ratio >= 1 else PaymentStatus.CAPTURED
+                payment.gateway_response = sanitize_gateway_payload(event)
+                if order_obj:
+                    order_obj.status = OrderStatus.REFUNDED if event["type"] != "charge.refunded" or refund_ratio >= 1 else OrderStatus.COMPLETED
+                    if event["type"] == "charge.refunded":
+                        order_meta = dict(order_obj.extra_metadata or {})
+                        previous_ratio = Decimal(str(order_meta.get("refunded_ratio") or "0"))
+                        refund_delta = max(Decimal("0"), refund_ratio - previous_ratio)
+                        order_meta["refunded_ratio"] = str(max(previous_ratio, refund_ratio))
+                        order_obj.extra_metadata = order_meta
+                        await _adjust_order_earnings_for_refund(db, order_obj.id, refund_delta)
+                        if refund_ratio >= 1:
+                            await _revoke_order_licenses(db, order_obj.id)
+                await db.commit()
+                logger.warning("Stripe %s processed for payment %s (order %s)", event["type"], pi_id, payment.order_id)
 
     return {"status": "success"}
 
@@ -2015,7 +2421,7 @@ async def razorpay_webhook(
         if target_user:
             target_user.subscription_tier = "free"
             target_user.subscription_status = "canceled"
-            target_user.ai_credits = 0  # Finished/revoked plan = 0 tokens
+            target_user.ai_credits = max(0, target_user.purchased_ai_credits or 0)
             await db.commit()
             logger.info(f"Razorpay webhook: {event} downgraded {target_user.email} to free")
             return {"status": "subscription_revoked", "user_email": target_user.email, "tier": "free"}
@@ -2024,6 +2430,62 @@ async def razorpay_webhook(
     elif event == "subscription.authenticated":
         logger.info("Razorpay webhook: subscription.authenticated received")
         return {"status": "subscription_authenticated", "event": event}
+
+    elif event == "refund.processed":
+        refund_entity = payload_data.get("refund", {}).get("entity", {})
+        rz_pay_id = refund_entity.get("payment_id") or gateway_payment_id
+        if rz_pay_id:
+            pay_res = await db.execute(
+                select(Payment).where(Payment.gateway_payment_id == str(rz_pay_id)).with_for_update()
+            )
+            rz_pay = pay_res.scalar_one_or_none()
+            if rz_pay:
+                order_obj = await db.scalar(select(Order).where(Order.id == rz_pay.order_id).with_for_update())
+                paid_total = _minor(rz_pay.amount)
+                refunded_total = int(refund_entity.get("amount") or 0)
+                if rz_pay.settlement_mode == "external" and order_obj:
+                    try:
+                        import warnings
+                        with warnings.catch_warnings():
+                            warnings.simplefilter("ignore", category=UserWarning)
+                            import razorpay
+                        client = razorpay.Client(auth=(settings.RAZORPAY_KEY_ID, settings.RAZORPAY_KEY_SECRET))
+                        remote_payment = await asyncio.to_thread(client.payment.fetch, str(rz_pay_id))
+                        paid_total = int(remote_payment.get("amount") or paid_total)
+                        refunded_total = int(remote_payment.get("amount_refunded") or refund_entity.get("amount") or 0)
+                        transfer_response = await asyncio.to_thread(client.payment.transfers, str(rz_pay_id), {})
+                        transfers = transfer_response.get("items", []) if isinstance(transfer_response, dict) else []
+                        for transfer in transfers:
+                            transfer_amount = int(transfer.get("amount") or 0)
+                            already_reversed = int(transfer.get("amount_reversed") or 0)
+                            target_reverse = transfer_amount if paid_total <= 0 else transfer_amount * refunded_total // paid_total
+                            reverse_amount = max(0, min(transfer_amount - already_reversed, target_reverse - already_reversed))
+                            if reverse_amount:
+                                await asyncio.to_thread(
+                                    client.transfer.reverse,
+                                    transfer["id"],
+                                    {"amount": reverse_amount},
+                                )
+                    except Exception as reversal_err:
+                        logger.exception("Could not reverse Razorpay Route transfer for payment %s", rz_pay_id)
+                        raise HTTPException(status_code=502, detail="Razorpay refunded the buyer, but Site Studio could not reverse the seller transfer. The webhook will retry.") from reversal_err
+                refund_ratio = min(Decimal("1"), Decimal(refunded_total) / Decimal(paid_total)) if paid_total else Decimal("1")
+                rz_pay.status = PaymentStatus.REFUNDED if refund_ratio >= 1 else PaymentStatus.CAPTURED
+                rz_pay.gateway_response = sanitize_gateway_payload(data)
+                if order_obj:
+                    order_meta = dict(order_obj.extra_metadata or {})
+                    previous_ratio = Decimal(str(order_meta.get("refunded_ratio") or "0"))
+                    refund_delta = max(Decimal("0"), refund_ratio - previous_ratio)
+                    order_meta["refunded_ratio"] = str(max(previous_ratio, refund_ratio))
+                    order_obj.extra_metadata = order_meta
+                    await _adjust_order_earnings_for_refund(db, order_obj.id, refund_delta)
+                    order_obj.status = OrderStatus.REFUNDED if refund_ratio >= 1 else OrderStatus.COMPLETED
+                    if refund_ratio >= 1:
+                        await _revoke_order_licenses(db, order_obj.id)
+                await db.commit()
+                logger.warning("Razorpay refund.processed handled for payment %s (order %s)", rz_pay_id, rz_pay.order_id)
+                return {"status": "refund_recorded", "order_id": str(rz_pay.order_id)}
+        return {"status": "ignored_refund_no_record", "event": event}
 
     return {"status": "unhandled_event", "event": event}
 
@@ -2239,7 +2701,7 @@ async def purchase_tokens(
     db.add(order)
     await db.flush()
 
-    is_mock_allowed = (settings.ENVIRONMENT == "test") or getattr(settings, "ALLOW_MOCK_PAYMENTS", False)
+    is_mock_allowed = _mock_payments_allowed()
 
     # ── 1. STRIPE TOKEN PACK CHECKOUT ──
     if payload.gateway == PaymentGateway.STRIPE:
@@ -2374,6 +2836,7 @@ async def purchase_tokens(
         status=PaymentStatus.PENDING,
         amount=inr_amount,
         currency="INR",
+        settlement_mode="platform",
         gateway_order_id=rz_order_id,
     )
     db.add(payment)
@@ -2416,7 +2879,7 @@ async def purchase_plan(
         current_user.subscription_expires_at = None
         current_user.subscription_status = "canceled"
         current_user.auto_renew = False
-        current_user.ai_credits = 0  # Finished/canceled plan = 0 tokens
+        current_user.ai_credits = max(0, current_user.purchased_ai_credits or 0)
         from app.services.entitlement_service import EntitlementService
         ent_svc = EntitlementService(db)
         sub = await ent_svc.get_or_create_user_subscription(current_user)
@@ -2462,7 +2925,7 @@ async def purchase_plan(
     db.add(order)
     await db.flush()
 
-    is_mock_allowed = (settings.ENVIRONMENT == "test") or getattr(settings, "ALLOW_MOCK_PAYMENTS", False)
+    is_mock_allowed = _mock_payments_allowed()
 
     # ── 1. STRIPE SUBSCRIPTION CHECKOUT ──
     if payload.gateway == PaymentGateway.STRIPE:
@@ -2596,6 +3059,7 @@ async def purchase_plan(
         status=PaymentStatus.PENDING,
         amount=inr_amount,
         currency="INR",
+        settlement_mode="platform",
         gateway_order_id=rz_order_id,
     )
     db.add(payment)

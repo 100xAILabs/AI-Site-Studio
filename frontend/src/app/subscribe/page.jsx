@@ -37,7 +37,7 @@ const PLAN_DATA = {
     annualEffectiveMonthly: PLANS.pro.annualEffectiveMonthly,
     tokens: PLANS.pro.tokensIncluded,
     deployments: PLANS.pro.deploymentsIncluded,
-    color: "#c89666",
+    color: "#f94406",
     features: PLANS.pro.features.map((f) => f.text),
   },
   extreme: {
@@ -236,7 +236,7 @@ export default function SubscribePage() {
             email: user?.email || "",
           },
           theme: {
-            color: selectedPlanId === "extreme" ? "#10b981" : "#c89666",
+            color: selectedPlanId === "extreme" ? "#10b981" : "#f94406",
           },
           handler: async function (response) {
             setIsProcessing(true);
@@ -475,7 +475,7 @@ export default function SubscribePage() {
                     onClick={() => setGateway("razorpay")}
                     className={`sub-gw-btn ${gateway === "razorpay" ? "active" : ""}`}
                   >
-                    <CreditCard className="w-4 h-4 text-[#dfb180] shrink-0" />
+                    <CreditCard className="w-4 h-4 text-[#f94406] shrink-0" />
                     <div className="text-left">
                       <div className="font-bold text-xs text-foreground">Razorpay</div>
                       <div className="text-[10px] text-muted-foreground">UPI · Cards · NetBanking (INR)</div>

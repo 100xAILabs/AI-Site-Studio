@@ -177,7 +177,8 @@
   font-weight: 800;
   color: hsl(var(--foreground));
   line-height: 1.25;
-  letter-spacing: -0.025em;
+  letter-spacing: -0.015em;
+  word-spacing: 0.04em;
   margin: 0 0 0.85rem 0;
 }
 

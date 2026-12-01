@@ -3,7 +3,7 @@ Real Payment Gateway Provisioning & Verification Service.
 
 Handles real, strict provisioning and verification for Creator Storefront payouts:
 - Razorpay Route Linked Account (POST https://api.razorpay.com/v2/accounts) auto-creation
-  with fallback verification / RazorpayX Contact + Bank Fund Account when applicable.
+  and verification for creator storefront commission transfers.
 - Stripe Connect Express account creation (stripe.Account.create) & hosted KYC onboarding
   links (stripe.AccountLink.create), plus live verification (stripe.Account.retrieve).
 - Strict validation for UPI VPAs and domestic/international bank details.
@@ -17,6 +17,7 @@ import asyncio
 import base64
 import logging
 import re
+import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Dict, Optional
@@ -26,6 +27,16 @@ import httpx
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
+
+# A Route permission denial applies to the platform Razorpay account, not to one
+# seller. Avoid hammering /v2/accounts from every seller setup click for 2 min.
+_razorpay_route_access_denied_until = 0.0
+_RAZORPAY_ROUTE_DENIED_COOLDOWN_SECONDS = 2 * 60
+_RAZORPAY_ROUTE_ACCESS_ERROR = (
+    "Razorpay denied Route access for the Site Studio platform account (HTTP 403). "
+    "This is a platform-level permission. Changing seller bank details will not fix it. "
+    "Enable Route for Site Studio, then retry or verify a linked account ID."
+)
 
 _FAKE_TOKENS = (
     "test_creator",
@@ -46,6 +57,53 @@ def is_placeholder_value(value: Optional[str]) -> bool:
         return False
     lower = str(value).strip().lower()
     return any(tok in lower for tok in _FAKE_TOKENS)
+
+
+def is_razorpay_route_account_id(value: Optional[str]) -> bool:
+    """Return True only for an 18-character Razorpay Route linked account ID."""
+    return bool(re.fullmatch(r"acc_[A-Za-z0-9]{14}", str(value or "").strip()))
+
+
+def has_valid_seller_settlement_destination(user: Any, payout_details: Optional[dict]) -> bool:
+    """Return True when the creator has validated bank or UPI settlement details."""
+    details = dict(payout_details or {})
+    has_bank = bool(
+        (getattr(user, "payout_bank_name", None) or details.get("bank_name"))
+        and getattr(user, "payout_account_number", None)
+        and getattr(user, "payout_account_holder_name", None)
+        and (
+            getattr(user, "payout_ifsc_code", None)
+            or details.get("ifsc_code")
+            or details.get("iban")
+            or details.get("swift_code")
+        )
+    )
+    upi_vpa = (
+        details.get("upi_id")
+        or getattr(user, "payout_razorpay_vpa", None)
+        or details.get("razorpay_vpa")
+    )
+    has_upi = bool(upi_vpa and "@" in str(upi_vpa) and not is_placeholder_value(upi_vpa))
+    return has_bank or has_upi
+
+
+def is_razorpay_creator_checkout_ready(user: Any, payout_details: Optional[dict]) -> bool:
+    """Return True when creator Razorpay checkout is ready (Route acc_ or platform checkout)."""
+    details = dict(payout_details or {})
+    rzp_id = details.get("razorpay_account_id")
+    rzp_status = str(details.get("razorpay_status") or "").lower()
+    if (
+        is_razorpay_route_account_id(rzp_id)
+        and not is_placeholder_value(rzp_id)
+        and rzp_status != "error"
+    ):
+        return True
+    return bool(
+        details.get("razorpay_account_type") == "platform_checkout"
+        and rzp_status == "platform_checkout"
+        and is_razorpay_configured()
+        and has_valid_seller_settlement_destination(user, details)
+    )
 
 
 def validate_real_upi_vpa(vpa: Optional[str]) -> tuple[bool, str]:
@@ -166,46 +224,21 @@ async def verify_razorpay_account_live(account_id: str) -> GatewayProvisionResul
         )
 
     clean_id = (account_id or "").strip()
-    if is_placeholder_value(clean_id) or not (clean_id.startswith("acc_") or clean_id.startswith("fa_")):
+    if clean_id.startswith("fa_"):
         return GatewayProvisionResult(
             success=False,
             provider="razorpay",
-            error="Invalid Razorpay Linked Account ID. Account IDs must start with 'acc_' (Route Linked Account) or 'fa_' (Fund Account). Leave the field blank to auto-generate one.",
+            error="This is a RazorpayX Fund Account, which cannot receive storefront commission transfers. Connect a Razorpay Route linked account (18-character acc_... ID) for checkout.",
+        )
+    if is_placeholder_value(clean_id) or not is_razorpay_route_account_id(clean_id):
+        return GatewayProvisionResult(
+            success=False,
+            provider="razorpay",
+            error="Invalid Razorpay Route linked account ID. It must be an 18-character acc_... ID. Leave the field blank to create a Route account.",
         )
 
     try:
         async with httpx.AsyncClient(timeout=15.0) as client:
-            if clean_id.startswith("fa_"):
-                # RazorpayX Fund Account live verification
-                resp = await client.get(
-                    f"https://api.razorpay.com/v1/fund_accounts/{clean_id}",
-                    headers=_razorpay_auth_headers(),
-                )
-                data = resp.json() if resp.content else {}
-                if resp.status_code in (200, 201) and data.get("id"):
-                    is_active = bool(data.get("active", True))
-                    return GatewayProvisionResult(
-                        success=True,
-                        provider="razorpay",
-                        connected=is_active,
-                        account_id=data.get("id", clean_id),
-                        account_type="fund_account",
-                        status_label="active" if is_active else "inactive",
-                        metadata={
-                            "contact_id": data.get("contact_id"),
-                            "account_type": data.get("account_type"),
-                            "active": is_active,
-                        },
-                    )
-
-                err_desc = (data.get("error") or {}).get("description") or f"HTTP {resp.status_code}"
-                return GatewayProvisionResult(
-                    success=False,
-                    provider="razorpay",
-                    error="There is some issue verifying this Razorpay Fund Account right now. Please check the account ID or try again later.",
-                    technical_detail=err_desc,
-                )
-
             # Razorpay Route Linked Account live verification
             resp = await client.get(
                 f"https://api.razorpay.com/v2/accounts/{clean_id}",
@@ -213,12 +246,20 @@ async def verify_razorpay_account_live(account_id: str) -> GatewayProvisionResul
             )
             data = resp.json() if resp.content else {}
             if resp.status_code in (200, 201):
+                verified_id = str(data.get("id") or clean_id).strip()
+                if not is_razorpay_route_account_id(verified_id):
+                    return GatewayProvisionResult(
+                        success=False,
+                        provider="razorpay",
+                        error="Razorpay returned an invalid Route linked account ID. Please reconnect the seller account.",
+                        technical_detail="Razorpay Route account ID had an unexpected format.",
+                    )
                 acc_status = str(data.get("status") or "created").lower()
                 return GatewayProvisionResult(
                     success=True,
                     provider="razorpay",
                     connected=acc_status not in ("suspended", "rejected"),
-                    account_id=data.get("id", clean_id),
+                    account_id=verified_id,
                     account_type="route",
                     status_label=acc_status,
                     metadata={"email": data.get("email"), "status": acc_status},
@@ -265,10 +306,12 @@ async def provision_razorpay_account(
     2. Otherwise, create a real Razorpay Route Linked Account via POST /v2/accounts (v2 composite
        with bank account or VPA settlement, falling back to standard /v2/accounts payload if composite
        fields aren't eligible).
-    3. If Route v2 is unavailable on the platform key, attempt RazorpayX Contact + Bank/UPI Fund
-       Account creation (POST /v1/contacts + POST /v1/fund_accounts) if credentials are enabled for payouts.
+    3. If Route v2 is unavailable, return an actionable failure. RazorpayX Fund Accounts are
+       not compatible with the Route transfers used to split storefront checkout commissions.
     4. Never fabricate fake acc_mock_ IDs; return an honest failure if Razorpay rejects.
     """
+    global _razorpay_route_access_denied_until
+
     if not is_razorpay_configured():
         return GatewayProvisionResult(
             success=False,
@@ -276,8 +319,25 @@ async def provision_razorpay_account(
             error="There is some issue connecting Razorpay right now. Platform Razorpay API keys are not active.",
         )
 
+    if (
+        not (existing_account_id and existing_account_id.strip())
+        and time.monotonic() < _razorpay_route_access_denied_until
+    ):
+        return GatewayProvisionResult(
+            success=False,
+            provider="razorpay",
+            error=_RAZORPAY_ROUTE_ACCESS_ERROR,
+            technical_detail="Skipped a repeated Route API request during the platform 403 cooldown.",
+        )
+
     if existing_account_id and existing_account_id.strip():
-        return await verify_razorpay_account_live(existing_account_id)
+        if is_razorpay_route_account_id(existing_account_id):
+            return await verify_razorpay_account_live(existing_account_id)
+        # Old creator profiles can contain a RazorpayX Fund Account (fa_...) or a
+        # malformed ID. Those cannot receive Route splits; continue below and
+        # provision a Route account from the creator's submitted/saved settlement
+        # details instead of making the creator manually clear the stale ID.
+        logger.info("Replacing a stale Razorpay payout ID with a Route linked account.")
 
     norm_phone = normalize_phone_e164(phone, "IN")
     if not norm_phone:
@@ -364,7 +424,7 @@ async def provision_razorpay_account(
             )
             data = resp.json() if resp.content else {}
 
-            if resp.status_code in (200, 201) and data.get("id"):
+            if resp.status_code in (200, 201) and is_razorpay_route_account_id(data.get("id")):
                 return GatewayProvisionResult(
                     success=True,
                     provider="razorpay",
@@ -378,6 +438,22 @@ async def provision_razorpay_account(
             err_obj = data.get("error") or {}
             route_error_detail = err_obj.get("description") or f"HTTP {resp.status_code}"
             logger.warning("Razorpay composite /v2/accounts failed (%s): %s", resp.status_code, route_error_detail)
+
+            if resp.status_code == 403:
+                _razorpay_route_access_denied_until = time.monotonic() + _RAZORPAY_ROUTE_DENIED_COOLDOWN_SECONDS
+                return GatewayProvisionResult(
+                    success=False,
+                    provider="razorpay",
+                    error=_RAZORPAY_ROUTE_ACCESS_ERROR,
+                    technical_detail="Razorpay Route /v2/accounts returned HTTP 403.",
+                )
+            if resp.status_code == 401:
+                return GatewayProvisionResult(
+                    success=False,
+                    provider="razorpay",
+                    error="Razorpay rejected the Site Studio platform API credentials (HTTP 401). Check the server-side Razorpay key pair and mode.",
+                    technical_detail="Razorpay Route /v2/accounts returned HTTP 401.",
+                )
 
             # Attempt 2: Standard /v2/accounts creation without composite settlement_accounts
             # (some Razorpay accounts accept profile creation then Route product activation separately)
@@ -404,7 +480,7 @@ async def provision_razorpay_account(
                     json=standard_payload,
                 )
                 std_data = std_resp.json() if std_resp.content else {}
-                if std_resp.status_code in (200, 201) and std_data.get("id"):
+                if std_resp.status_code in (200, 201) and is_razorpay_route_account_id(std_data.get("id")):
                     return GatewayProvisionResult(
                         success=True,
                         provider="razorpay",
@@ -415,60 +491,6 @@ async def provision_razorpay_account(
                         metadata={"razorpay_response_id": std_data["id"]},
                     )
                 route_error_detail = (std_data.get("error") or {}).get("description") or route_error_detail
-
-            # Attempt 3: Check RazorpayX Contacts + Fund Account creation (for direct bank/VPA settlement)
-            contact_payload = {
-                "name": (creator_name or clean_holder or legal_name)[:50],
-                "email": email.strip().lower(),
-                "contact": re.sub(r"\D", "", norm_phone)[-10:],
-                "type": "vendor",
-                "reference_id": ref_id,
-            }
-            c_resp = await client.post(
-                "https://api.razorpay.com/v1/contacts",
-                headers=headers,
-                json=contact_payload,
-            )
-            c_data = c_resp.json() if c_resp.content else {}
-            if c_resp.status_code in (200, 201) and c_data.get("id"):
-                contact_id = c_data["id"]
-                fa_payload: Dict[str, Any] = {"contact_id": contact_id}
-                if has_bank:
-                    fa_payload["account_type"] = "bank_account"
-                    fa_payload["bank_account"] = {
-                        "name": clean_holder[:120],
-                        "ifsc": clean_ifsc,
-                        "account_number": clean_acc,
-                    }
-                else:
-                    fa_payload["account_type"] = "vpa"
-                    fa_payload["vpa"] = {"address": clean_vpa}
-
-                fa_resp = await client.post(
-                    "https://api.razorpay.com/v1/fund_accounts",
-                    headers=headers,
-                    json=fa_payload,
-                )
-                fa_data = fa_resp.json() if fa_resp.content else {}
-                if fa_resp.status_code in (200, 201) and fa_data.get("id"):
-                    return GatewayProvisionResult(
-                        success=True,
-                        provider="razorpay",
-                        connected=True,
-                        account_id=fa_data["id"],
-                        account_type="fund_account",
-                        status_label="active" if fa_data.get("active", True) else "pending",
-                        metadata={
-                            "contact_id": contact_id,
-                            "fund_account_id": fa_data["id"],
-                            "account_type": fa_payload["account_type"],
-                        },
-                    )
-                fa_err = (fa_data.get("error") or {}).get("description") or f"HTTP {fa_resp.status_code}"
-                route_error_detail = f"{route_error_detail} | Fund Account: {fa_err}"
-            else:
-                c_err = (c_data.get("error") or {}).get("description") or f"HTTP {c_resp.status_code}"
-                logger.info("Razorpay contacts fallback returned (%s): %s", c_resp.status_code, c_err)
 
     except Exception as exc:
         logger.warning("Razorpay auto-provisioning failed: %s", exc)
@@ -483,8 +505,7 @@ async def provision_razorpay_account(
         success=False,
         provider="razorpay",
         error=(
-            "There is some issue automatically creating or connecting your Razorpay account right now. "
-            "Please verify your details or try again later."
+            "Razorpay Route is required to split storefront payments and commission. Enable Route for the platform account, then reconnect the creator payout account."
         ),
         technical_detail=route_error_detail,
     )

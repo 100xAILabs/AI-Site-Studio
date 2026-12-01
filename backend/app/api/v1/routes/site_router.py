@@ -170,6 +170,16 @@ async def serve_tenant_workload(
                 ).limit(1)
                 res = await session.execute(stmt)
                 deployment = res.scalar_one_or_none()
+                if deployment and (
+                    getattr(deployment, "is_suspended", False)
+                    or str(getattr(deployment, "status", "") or "").lower() in ("suspended", "stopped")
+                ):
+                    return HTMLResponse(
+                        "<!doctype html><html><head><title>Site Suspended</title></head>"
+                        "<body style='font:16px system-ui;max-width:640px;margin:12vh auto;padding:24px;background:#09090b;color:#fff'>"
+                        "<h1>Site Temporarily Suspended</h1><p>This website deployment has been suspended and is currently unavailable.</p></body></html>",
+                        status_code=403,
+                    )
                 resolved_site_id = deployment.site_id if deployment else None
                 if deployment and deployment.provider == "local":
                     from app.core.config import settings

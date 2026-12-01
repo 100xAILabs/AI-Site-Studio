@@ -4,8 +4,8 @@
   position: relative;
   border-radius: 1rem;
   overflow: hidden;
-  border: 1px solid hsla(var(--border) / 0.5);
-  background-color: hsl(var(--card));
+  border: 1px solid rgba(17, 17, 17, 0.09);
+  background-color: #ffffff;
   transition: all 0.3s ease;
   display: flex;
   flex-direction: column;
@@ -14,8 +14,8 @@
 }
 
 .template-card:hover {
-  border-color: hsla(var(--primary) / 0.3);
-  box-shadow: 0 0 15px hsla(var(--primary) / 0.3);
+  border-color: rgba(249, 68, 6, 0.42);
+  box-shadow: 0 14px 32px rgba(249, 68, 6, 0.12);
 }
 
 .card-thumbnail-container {
@@ -267,9 +267,9 @@
   gap: 0.35rem;
   padding: 0.15rem 0.55rem;
   border-radius: 9999px;
-  background-color: rgba(16, 185, 129, 0.15);
-  color: #34d399;
-  border: 1px solid rgba(16, 185, 129, 0.35);
+  background-color: rgba(16, 185, 129, 0.12);
+  color: #047857;
+  border: 1px solid rgba(16, 185, 129, 0.32);
   font-size: 0.75rem;
   font-weight: 700;
   letter-spacing: -0.01em;
@@ -611,12 +611,12 @@
     font-size: 0.75rem !important;
     font-weight: 700 !important;
     border-radius: 0.5rem !important;
-    background: linear-gradient(135deg, #dfb180 0%, #c89666 100%) !important;
-    color: #09090b !important;
+    background: linear-gradient(135deg, #f94406 0%, #ff6b2b 100%) !important;
+    color: #ffffff !important;
     border: none !important;
     cursor: pointer !important;
     transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1) !important;
-    box-shadow: 0 2px 8px hsla(var(--primary) / 0.25) !important;
+    box-shadow: 0 3px 10px rgba(249, 68, 6, 0.25) !important;
   }
 
   .card-mobile-cart-btn:hover {

@@ -12,6 +12,8 @@ import {
   Globe,
   CheckCircle2,
   AlertCircle,
+  AlertTriangle,
+  X,
   Loader2,
   ArrowRight,
   ExternalLink,
@@ -138,6 +140,132 @@ const DISTRIBUTION_OPTIONS = [
   },
 ];
 
+const isRazorpayRouteAccessDenied = (value) =>
+  /(?:http\s*403|access is forbidden|denied route access|route access.*403)/i.test(String(value || ""));
+
+const isStripePlatformActivationError = (value) =>
+  /(?:platform activation required|must be activated in order to create accounts|account\/onboarding)/i.test(String(value || ""));
+
+function formatGatewayNotice(rawMessage, provider = "gateway") {
+  const raw = String(rawMessage || "").trim();
+
+  if (isStripePlatformActivationError(raw)) {
+    return {
+      kind: "warning",
+      title: "Stripe Express Auto-Setup Unavailable",
+      summary: "Platform Stripe Connect onboarding isn't completed yet, so new Express accounts can't be auto-created right now.",
+      actions: [
+        "Enter your existing Stripe Connect ID (acct_...) below",
+        "Or paste a direct Stripe Payment Link (buy.stripe.com/...)",
+        "Or use Razorpay / Direct UPI to start accepting payments immediately",
+      ],
+      link: {
+        href: "https://dashboard.stripe.com/account/onboarding",
+        label: "Open Stripe Onboarding",
+      },
+      toastTitle: "Stripe auto-creation unavailable",
+      toastDesc: "Enter an existing acct_... ID, a Payment Link, or use Razorpay / UPI below.",
+    };
+  }
+
+  if (isRazorpayRouteAccessDenied(raw)) {
+    return {
+      kind: "warning",
+      title: "Razorpay Route Unavailable — Platform Checkout Ready",
+      summary: "Razorpay Route linked-account creation isn't active on the platform account yet.",
+      actions: [
+        "Enter valid Bank Account + IFSC details or a UPI VPA below to enable Platform Checkout",
+        "If you already have a Route linked-account ID (acc_...), verify it below",
+      ],
+      toastTitle: "Razorpay Route unavailable",
+      toastDesc: "Enter Bank / IFSC or UPI VPA below to enable Platform Checkout.",
+    };
+  }
+
+  const cleaned = raw.replace(/https?:\/\/\S+/g, "").replace(/\s{2,}/g, " ").trim();
+  const isConfigNotice = /(?:required|please enter|not active|not enabled|still required)/i.test(raw);
+  const title =
+    provider === "stripe"
+      ? "Stripe Connection Notice"
+      : provider === "razorpay"
+        ? "Razorpay Connection Notice"
+        : isConfigNotice
+          ? "Payment Setup Notice"
+          : "Payment Gateway Connection Issue";
+
+  return {
+    kind: isConfigNotice ? "warning" : "error",
+    title,
+    summary: cleaned || "Unable to complete gateway setup right now. Please check your details and try again.",
+    actions: [],
+    toastTitle: title,
+    toastDesc: cleaned.length > 130 ? `${cleaned.slice(0, 127).trim()}...` : cleaned,
+  };
+}
+
+function showGatewayToast(notice) {
+  if (!notice) return;
+  const fn = notice.kind === "warning" ? toast.warning : toast.error;
+  if (notice.toastDesc) {
+    fn(notice.toastTitle, { description: notice.toastDesc });
+  } else {
+    fn(notice.toastTitle);
+  }
+}
+
+function GatewayNoticeCard({ notice, onDismiss, className = "" }) {
+  if (!notice) return null;
+  const isError = notice.kind === "error";
+  return (
+    <div
+      role="status"
+      className={`creator-inline-notice ${isError ? "is-error" : "is-warning"} ${className}`.trim()}
+    >
+      {isError ? (
+        <AlertCircle className="w-4 h-4 creator-inline-notice-icon" />
+      ) : (
+        <AlertTriangle className="w-4 h-4 creator-inline-notice-icon" />
+      )}
+      <div className="creator-inline-notice-body">
+        <div className="creator-inline-notice-head">
+          <h4 className="creator-inline-notice-title">{notice.title}</h4>
+          {onDismiss && (
+            <button
+              type="button"
+              onClick={onDismiss}
+              className="creator-inline-notice-dismiss"
+              aria-label="Dismiss notice"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+        {notice.summary && <p className="creator-inline-notice-summary">{notice.summary}</p>}
+        {Array.isArray(notice.actions) && notice.actions.length > 0 && (
+          <ul className="creator-inline-notice-list">
+            {notice.actions.map((step, idx) => (
+              <li key={idx}>{step}</li>
+            ))}
+          </ul>
+        )}
+        {notice.link && (
+          <div className="creator-inline-notice-actions">
+            <a
+              href={notice.link.href}
+              target="_blank"
+              rel="noreferrer"
+              className="creator-inline-notice-link"
+            >
+              <span>{notice.link.label}</span>
+              <ExternalLink className="w-3 h-3" />
+            </a>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export default function CreatorSetupPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -160,8 +288,11 @@ export default function CreatorSetupPage() {
   const [profileData, setProfileData] = useState(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isProvisioningRazorpay, setIsProvisioningRazorpay] = useState(false);
+  const [razorpayRouteUnavailable, setRazorpayRouteUnavailable] = useState(false);
   const [isProvisioningStripe, setIsProvisioningStripe] = useState(false);
-  const [gatewayError, setGatewayError] = useState("");
+  const [gatewayNotice, setGatewayNotice] = useState(null);
+  const [stripeNotice, setStripeNotice] = useState(null);
+  const [razorpayNotice, setRazorpayNotice] = useState(null);
   const [stripeOnboardingUrl, setStripeOnboardingUrl] = useState("");
   const [copiedLink, setCopiedLink] = useState(false);
   const [successData, setSuccessData] = useState(null);
@@ -260,6 +391,9 @@ export default function CreatorSetupPage() {
           : await api.get("/creator/profile");
         if (data) {
           setProfileData(data);
+          setRazorpayRouteUnavailable(
+            isRazorpayRouteAccessDenied(data.creator_payout_details?.razorpay_last_error)
+          );
           if (data.creator_brand_name) setBrandName(data.creator_brand_name);
           if (data.full_name) setCreatorName(data.full_name);
           if (data.creator_store_slug) {
@@ -396,7 +530,8 @@ export default function CreatorSetupPage() {
         if (validLink || verifiedAcct) return true;
       } else if (method === "razorpay") {
         const validRzp = Boolean(
-          (razorpayAccountId.trim().startsWith("acc_") || razorpayAccountId.trim().startsWith("fa_")) &&
+          /^acc_[A-Za-z0-9]{14}$/.test(razorpayAccountId.trim()) &&
+          profileData?.creator_payout_details?.razorpay_account_type === "route" &&
           profileData?.creator_payout_details?.razorpay_status !== "error"
         );
         if (validRzp) return true;
@@ -436,19 +571,27 @@ export default function CreatorSetupPage() {
   ]);
 
   const handleAutoConnectRazorpay = async () => {
-    setGatewayError("");
-    if (!phone.trim() || phone.replace(/\D/g, "").length < 10) {
-      const msg = "Please enter a valid 10-digit phone number in Step 1 before connecting Razorpay.";
-      setGatewayError(msg);
-      toast.error(msg);
+    setGatewayNotice(null);
+    setRazorpayNotice(null);
+    const hasExistingRouteAccount = /^acc_[A-Za-z0-9]{14}$/.test(razorpayAccountId.trim());
+    if (!hasExistingRouteAccount && (!phone.trim() || phone.replace(/\D/g, "").length < 10)) {
+      const notice = formatGatewayNotice(
+        "Please enter a valid 10-digit phone number in Step 1 before connecting Razorpay.",
+        "razorpay"
+      );
+      setRazorpayNotice(notice);
+      showGatewayToast(notice);
       return;
     }
-    const hasBank = bankName.trim().length >= 2 && accountNumber.trim().length >= 6 && ifscCode.trim().length >= 4;
+    const hasBank = bankName.trim().length >= 2 && accountNumber.trim().length >= 6 && (ifscCode.trim().length >= 4 || iban.trim().length >= 8 || swiftCode.trim().length >= 8);
     const hasVpa = /^[a-z0-9._-]{2,}@[a-z0-9]{2,}$/i.test((razorpayVpa || upiId || "").trim());
-    if (!hasBank && !hasVpa) {
-      const msg = "Please enter your Bank Account Number + IFSC Code (or a valid UPI VPA) so we can automatically create your Razorpay payout account.";
-      setGatewayError(msg);
-      toast.error(msg);
+    if (!hasExistingRouteAccount && !hasBank && !hasVpa) {
+      const notice = formatGatewayNotice(
+        "Enter valid Bank Account + IFSC details or a valid UPI VPA below (or enter an existing Route acc_... account ID) before connecting Razorpay.",
+        "razorpay"
+      );
+      setRazorpayNotice(notice);
+      showGatewayToast(notice);
       return;
     }
 
@@ -471,7 +614,16 @@ export default function CreatorSetupPage() {
 
       if (res?.account_id) {
         setRazorpayAccountId(res.account_id);
-        toast.success(res.message || `Razorpay account connected successfully (${res.account_id})!`);
+      }
+      if (res?.connected || res?.account_id) {
+        setRazorpayRouteUnavailable(false);
+        setRazorpayNotice(null);
+        toast.success(
+          res.message ||
+            (res.account_id
+              ? `Razorpay account connected successfully (${res.account_id})!`
+              : "Razorpay Checkout enabled for your storefront!")
+        );
         const refreshed = await api.get("/creator/profile");
         if (refreshed) setProfileData(refreshed);
       }
@@ -480,15 +632,18 @@ export default function CreatorSetupPage() {
         err?.response?.data?.detail ||
         err?.message ||
         "There is some issue connecting or creating your Razorpay account right now. Please try again later.";
-      setGatewayError(msg);
-      toast.error(msg);
+      if (isRazorpayRouteAccessDenied(msg)) setRazorpayRouteUnavailable(true);
+      const notice = formatGatewayNotice(msg, "razorpay");
+      setRazorpayNotice(notice);
+      showGatewayToast(notice);
     } finally {
       setIsProvisioningRazorpay(false);
     }
   };
 
   const handleAutoConnectStripe = async () => {
-    setGatewayError("");
+    setGatewayNotice(null);
+    setStripeNotice(null);
     setIsProvisioningStripe(true);
     try {
       const origin = typeof window !== "undefined" ? window.location.origin : "http://localhost:5173";
@@ -511,6 +666,7 @@ export default function CreatorSetupPage() {
         return;
       }
       if (res?.connected) {
+        setStripeNotice(null);
         toast.success(res.message || "Stripe Express account verified and connected!");
         const refreshed = await api.get("/creator/profile");
         if (refreshed) setProfileData(refreshed);
@@ -520,8 +676,9 @@ export default function CreatorSetupPage() {
         err?.response?.data?.detail ||
         err?.message ||
         "There is some issue connecting your Stripe account right now. Please try again later.";
-      setGatewayError(msg);
-      toast.error(msg);
+      const notice = formatGatewayNotice(msg, "stripe");
+      setStripeNotice(notice);
+      showGatewayToast(notice);
     } finally {
       setIsProvisioningStripe(false);
     }
@@ -529,7 +686,7 @@ export default function CreatorSetupPage() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    setGatewayError("");
+    setGatewayNotice(null);
     setStripeOnboardingUrl("");
 
     if (!brandName.trim()) {
@@ -553,9 +710,12 @@ export default function CreatorSetupPage() {
     }
 
     if ((enabledMethods.includes("razorpay") || enabledMethods.includes("stripe")) && (!phone.trim() || phone.replace(/\D/g, "").length < 10)) {
-      const msg = "Please enter your valid contact phone number (with country code, e.g. +919876543210) to connect payment gateways.";
-      setGatewayError(msg);
-      toast.error(msg);
+      const notice = formatGatewayNotice(
+        "Please enter your valid contact phone number (with country code, e.g. +919876543210) to connect payment gateways.",
+        "submit"
+      );
+      setGatewayNotice(notice);
+      showGatewayToast(notice);
       return;
     }
 
@@ -645,17 +805,22 @@ export default function CreatorSetupPage() {
         setSuccessData(res);
         toast.success("Storefront & payment gateway connected! You can now sell templates.");
       } else {
-        const msg = "Profile saved, but a verified payment gateway is still required before customer purchases or selling templates can go live.";
-        setGatewayError(msg);
-        toast.warning(msg);
+        const notice = formatGatewayNotice(
+          "Profile saved, but a verified payment gateway is still required before customer purchases or selling templates can go live.",
+          "submit"
+        );
+        setGatewayNotice(notice);
+        showGatewayToast(notice);
       }
     } catch (err) {
       const msg =
         err?.response?.data?.detail ||
         err?.message ||
         "There is some issue connecting your storefront or payment method right now. Please try again later.";
-      setGatewayError(msg);
-      toast.error(msg);
+      if (isRazorpayRouteAccessDenied(msg)) setRazorpayRouteUnavailable(true);
+      const notice = formatGatewayNotice(msg, "submit");
+      setGatewayNotice(notice);
+      showGatewayToast(notice);
     } finally {
       setIsSubmitting(false);
     }
@@ -675,7 +840,7 @@ export default function CreatorSetupPage() {
       <div className="creator-setup-page">
         <Navbar />
         <div className="creator-loading-state">
-          <Loader2 className="w-10 h-10 animate-spin text-[#dfb180]" />
+          <Loader2 className="w-10 h-10 animate-spin text-[#f94406]" />
           <p>Loading creator profile...</p>
         </div>
         <Footer />
@@ -706,7 +871,7 @@ export default function CreatorSetupPage() {
           <div className="creator-gate-card">
             <div className="creator-gate-header">
               <div className="creator-gate-badge">
-                <Crown className="w-4 h-4 text-amber-400" />
+                <Crown className="w-4 h-4 text-amber-700" />
                 <span>Extreme Plan Exclusive</span>
               </div>
               <h1 className="creator-gate-title">
@@ -722,7 +887,7 @@ export default function CreatorSetupPage() {
             <div className="creator-perks-grid">
               <div className="creator-perk-card">
                 <div className="creator-perk-icon-wrap">
-                  <Store className="w-6 h-6 text-amber-400" />
+                  <Store className="w-6 h-6 text-amber-700" />
                 </div>
                 <h3>Your Own Storefront on Our Domain</h3>
                 <p>
@@ -734,7 +899,7 @@ export default function CreatorSetupPage() {
 
               <div className="creator-perk-card">
                 <div className="creator-perk-icon-wrap">
-                  <CreditCard className="w-6 h-6 text-emerald-400" />
+                  <CreditCard className="w-6 h-6 text-emerald-700" />
                 </div>
                 <h3>Multi-Gateway Payouts</h3>
                 <p>
@@ -745,7 +910,7 @@ export default function CreatorSetupPage() {
 
               <div className="creator-perk-card">
                 <div className="creator-perk-icon-wrap">
-                  <Globe className="w-6 h-6 text-blue-400" />
+                  <Globe className="w-6 h-6 text-blue-600" />
                 </div>
                 <h3>Distribution Freedom</h3>
                 <p>
@@ -756,7 +921,7 @@ export default function CreatorSetupPage() {
 
               <div className="creator-perk-card">
                 <div className="creator-perk-icon-wrap">
-                  <ShoppingBag className="w-6 h-6 text-purple-400" />
+                  <ShoppingBag className="w-6 h-6 text-purple-700" />
                 </div>
                 <h3>Retail AI-Generated Websites</h3>
                 <p>
@@ -785,7 +950,7 @@ export default function CreatorSetupPage() {
           /* ── CASE 2: SUCCESS STATE AFTER SAVING ── */
           <div className="creator-success-card">
             <div className="creator-success-icon-wrap">
-              <CheckCircle2 className="w-12 h-12 text-emerald-400" />
+              <CheckCircle2 className="w-12 h-12 text-emerald-700" />
             </div>
             <h2 className="creator-success-title">Your Storefront is Configured!</h2>
             <p className="creator-success-desc">
@@ -797,7 +962,7 @@ export default function CreatorSetupPage() {
               <div className="creator-url-info">
                 <span className="creator-url-label">Your Live Storefront URL</span>
                 <div className="creator-url-display">
-                  <Globe className="w-4 h-4 text-[#dfb180] shrink-0" />
+                  <Globe className="w-4 h-4 text-[#f94406] shrink-0" />
                   <span className="creator-url-text">
                     {typeof window !== "undefined" ? window.location.origin : "https://aisitestudio.com"}
                     /creator/{successData.creator_store_slug || storeSlug}
@@ -812,7 +977,7 @@ export default function CreatorSetupPage() {
               >
                 {copiedLink ? (
                   <>
-                    <Check className="w-4 h-4 text-emerald-400 mr-1" />
+                    <Check className="w-4 h-4 text-emerald-700 mr-1" />
                     <span>Copied!</span>
                   </>
                 ) : (
@@ -880,7 +1045,7 @@ export default function CreatorSetupPage() {
             {/* Header */}
             <div className="creator-header">
               <div className="creator-badge">
-                <Sparkles className="w-3.5 h-3.5 text-[#dfb180]" />
+                <Sparkles className="w-3.5 h-3.5 text-[#f94406]" />
                 <span>Creator onboarding</span>
               </div>
               <div className="creator-hero-layout">
@@ -905,38 +1070,36 @@ export default function CreatorSetupPage() {
             </div>
 
             {sellRedirectReason === "sell_requires_storefront" && (
-              <div className="p-4 rounded-xl bg-[#dfb180]/10 border border-[#dfb180]/40 text-amber-100 flex items-start gap-3 mb-6">
-                <Crown className="w-5 h-5 text-[#dfb180] shrink-0 mt-0.5" />
+              <div className="p-4 rounded-xl bg-[#fff8f4] border border-[#f94406]/25 text-[#111111] flex items-start gap-3 mb-6">
+                <Crown className="w-5 h-5 text-[#f94406] shrink-0 mt-0.5" />
                 <div className="flex-1 text-xs">
-                  <h4 className="font-bold text-[#dfb180] text-sm">Complete Storefront &amp; Payment Connection First</h4>
-                  <p className="text-slate-300 mt-1 leading-relaxed">
+                  <h4 className="font-bold text-[#f94406] text-sm">Complete Storefront &amp; Payment Connection First</h4>
+                  <p className="text-[#52525b] mt-1 leading-relaxed">
                     Before selling or listing templates on Site Studio, please enter your complete creator details, bank account information, and connect a verified payment gateway below.
                   </p>
                 </div>
               </div>
             )}
 
-            {gatewayError && (
-              <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/35 text-rose-200 flex items-start gap-3 mb-6">
-                <AlertCircle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
-                <div className="flex-1 text-xs">
-                  <h4 className="font-bold text-rose-300 text-sm">Payment Gateway Connection Issue</h4>
-                  <p className="text-rose-200/90 mt-1 leading-relaxed">{gatewayError}</p>
-                </div>
-              </div>
+            {gatewayNotice && (
+              <GatewayNoticeCard
+                notice={gatewayNotice}
+                onDismiss={() => setGatewayNotice(null)}
+                className="mb-6"
+              />
             )}
 
             {stripeOnboardingUrl && (
-              <div className="p-4 rounded-xl bg-indigo-500/15 border border-indigo-500/40 text-indigo-100 flex items-center justify-between gap-4 mb-6">
+              <div className="p-4 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-900 flex items-center justify-between gap-4 mb-6">
                 <div className="text-xs">
-                  <h4 className="font-bold text-indigo-300 text-sm">Finish Connecting Stripe Express Account</h4>
-                  <p className="text-slate-300 mt-0.5">
+                  <h4 className="font-bold text-indigo-700 text-sm">Finish Connecting Stripe Express Account</h4>
+                  <p className="text-[#52525b] mt-0.5">
                     Click to link your real bank account on Stripe hosted onboarding.
                   </p>
                 </div>
                 <a
                   href={stripeOnboardingUrl}
-                  className="px-4 py-2 rounded-lg bg-indigo-500 hover:bg-indigo-400 text-white font-bold text-xs shrink-0 flex items-center gap-1.5"
+                  className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs shrink-0 flex items-center gap-1.5"
                 >
                   <span>Complete Stripe Onboarding</span>
                   <ExternalLink className="w-3.5 h-3.5" />
@@ -946,22 +1109,22 @@ export default function CreatorSetupPage() {
 
             {/* Bank Connection Status Banner */}
             {profileData && !profileData.is_payout_setup_completed && (
-              <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 flex items-start gap-3 mb-6">
-                <AlertCircle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+              <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 flex items-start gap-3 mb-6">
+                <AlertCircle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
                 <div className="flex-1 text-sm">
-                  <h4 className="font-bold text-amber-200">Action Required: Payment Account Not Connected</h4>
-                  <p className="text-xs text-slate-300 mt-1 leading-relaxed">
+                  <h4 className="font-bold text-amber-700">Action Required: Payment Account Not Connected</h4>
+                  <p className="text-xs text-[#52525b] mt-1 leading-relaxed">
                     Your storefront checkout is currently paused. Complete your creator details and connect Razorpay, Stripe Express, Bank Account, or UPI below to sell templates.
                   </p>
                 </div>
               </div>
             )}
             {profileData && profileData.is_payout_setup_completed && (
-              <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-emerald-200 flex items-center gap-3 mb-6">
-                <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
+              <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 flex items-center gap-3 mb-6">
+                <CheckCircle2 className="w-5 h-5 text-emerald-700 shrink-0" />
                 <div className="flex-1 text-xs">
-                  <span className="font-semibold text-emerald-300">Real Payment Account Connected:</span>
-                  <span className="text-slate-300 ml-1.5">Direct purchases are active on your storefront. Payments route securely to your verified account.</span>
+                  <span className="font-semibold text-emerald-700">Real Payment Account Connected:</span>
+                  <span className="text-[#52525b] ml-1.5">Direct purchases are active on your storefront. Payments route securely to your verified account.</span>
                 </div>
               </div>
             )}
@@ -981,7 +1144,7 @@ export default function CreatorSetupPage() {
               <div className="creator-grid-2">
                 <div className="creator-field">
                   <label className="creator-label">
-                    Studio / Branding Name <span className="text-rose-400">*</span>
+                    Studio / Branding Name <span className="text-rose-700">*</span>
                   </label>
                   <input
                     type="text"
@@ -998,7 +1161,7 @@ export default function CreatorSetupPage() {
 
                 <div className="creator-field">
                   <label className="creator-label">
-                    Creator Legal / Display Name <span className="text-rose-400">*</span>
+                    Creator Legal / Display Name <span className="text-rose-700">*</span>
                   </label>
                   <input
                     type="text"
@@ -1015,7 +1178,7 @@ export default function CreatorSetupPage() {
               <div className="creator-grid-3">
                 <div className="creator-field">
                   <label className="creator-label">
-                    Contact Phone Number <span className="text-rose-400">*</span>
+                    Contact Phone Number <span className="text-rose-700">*</span>
                   </label>
                   <input
                     type="tel"
@@ -1077,7 +1240,7 @@ export default function CreatorSetupPage() {
               <div className="creator-field">
                 <label className="creator-label">
                   Your Dedicated Storefront URL on Our Domain{" "}
-                  <span className="text-rose-400">*</span>
+                  <span className="text-rose-700">*</span>
                 </label>
                 <div className="creator-slug-input-wrap">
                   <span className="creator-slug-prefix">
@@ -1107,11 +1270,11 @@ export default function CreatorSetupPage() {
                       </span>
                     ) : slugAvailable === true ? (
                       <span className="creator-status-pill available">
-                        <Check className="w-3 h-3 mr-1 text-emerald-400" /> Available
+                        <Check className="w-3 h-3 mr-1 text-emerald-700" /> Available
                       </span>
                     ) : slugAvailable === false ? (
                       <span className="creator-status-pill taken">
-                        <AlertCircle className="w-3 h-3 mr-1 text-rose-400" /> Taken
+                        <AlertCircle className="w-3 h-3 mr-1 text-rose-700" /> Taken
                       </span>
                     ) : null}
                   </div>
@@ -1245,15 +1408,15 @@ export default function CreatorSetupPage() {
               <div
                 className={`p-4 rounded-xl border flex items-center justify-between gap-4 mb-6 transition-all ${
                   isPayoutGatewayReady
-                    ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-200"
-                    : "bg-amber-500/10 border-amber-500/30 text-amber-200"
+                    ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                    : "bg-amber-50 border-amber-200 text-amber-800"
                 }`}
               >
                 <div className="flex items-center gap-3">
                   {isPayoutGatewayReady ? (
-                    <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
+                    <CheckCircle2 className="w-5 h-5 text-emerald-700 shrink-0" />
                   ) : (
-                    <AlertCircle className="w-5 h-5 text-amber-400 shrink-0" />
+                    <AlertCircle className="w-5 h-5 text-amber-700 shrink-0" />
                   )}
                   <div>
                     <div className="flex items-center gap-2">
@@ -1265,14 +1428,14 @@ export default function CreatorSetupPage() {
                       <span
                         className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
                           isPayoutGatewayReady
-                            ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
-                            : "bg-amber-500/20 text-amber-300 border border-amber-500/40"
+                            ? "bg-emerald-500/20 text-emerald-700 border border-emerald-500/40"
+                            : "bg-amber-500/20 text-amber-700 border border-amber-500/40"
                         }`}
                       >
                         {isPayoutGatewayReady ? "CHECKOUT ACTIVE" : "CHECKOUT PAUSED"}
                       </span>
                     </div>
-                    <p className="text-xs text-slate-300 mt-0.5">
+                    <p className="text-xs text-[#52525b] mt-0.5">
                       {isPayoutGatewayReady
                         ? "Direct purchases are active. Customer payments route directly to your verified payout gateway."
                         : "Your storefront checkout is paused. Fill in your Bank Account, UPI ID, or Stripe details below to enable buyer purchases."}
@@ -1302,7 +1465,7 @@ export default function CreatorSetupPage() {
                         </div>
                         <div className="flex items-center gap-1.5">
                           {isPrimary && (
-                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-700 border border-emerald-500/30">
                               Primary
                             </span>
                           )}
@@ -1312,8 +1475,8 @@ export default function CreatorSetupPage() {
                       <h4 className="creator-payment-name">{method.name}</h4>
                       <p className="creator-payment-desc">{method.desc}</p>
                       
-                      <div className="flex items-center justify-between mt-3 pt-2 border-t border-white/5">
-                        <span className={`text-xs font-semibold ${isEnabled ? "text-[#dfb180]" : "text-zinc-500"}`}>
+                      <div className="flex items-center justify-between mt-3 pt-2 border-t border-zinc-200">
+                        <span className={`text-xs font-semibold ${isEnabled ? "text-[#f94406]" : "text-zinc-500"}`}>
                           {isEnabled ? "✓ Enabled" : "+ Enable"}
                         </span>
                         {isEnabled && (
@@ -1326,8 +1489,8 @@ export default function CreatorSetupPage() {
                             }}
                             className={`text-[11px] px-2 py-0.5 rounded cursor-pointer transition-colors ${
                               isPrimary
-                                ? "bg-[#dfb180]/20 text-[#dfb180] font-bold"
-                                : "bg-white/5 text-zinc-400 hover:text-white"
+                                ? "bg-[#fff3ed] text-[#f94406] font-bold"
+                                : "bg-white/5 text-[#71717a] hover:text-[#111111]"
                             }`}
                           >
                             {isPrimary ? "★ Default" : "Set Default"}
@@ -1341,7 +1504,7 @@ export default function CreatorSetupPage() {
 
               {/* Dynamic Payout Fields for all enabled gateways */}
               <div className="creator-payout-details space-y-4 pt-2">
-                <div className="border-t border-white/10 pt-4">
+                <div className="border-t border-zinc-200 pt-4">
                   <h4 className="text-sm font-bold text-foreground mb-1">
                     Payout &amp; Account Details ({enabledMethods.length} method{enabledMethods.length === 1 ? "" : "s"} enabled)
                   </h4>
@@ -1352,16 +1515,16 @@ export default function CreatorSetupPage() {
 
                 {/* Stripe Details */}
                 {enabledMethods.includes("stripe") && (
-                  <div className="creator-payout-method-panel p-4 rounded-xl bg-white/[0.03] border border-white/10 space-y-3">
+                  <div className="creator-payout-method-panel p-4 rounded-xl bg-[#f7f7f5] border border-zinc-200 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div className="flex items-center gap-2 text-indigo-400 font-bold text-sm">
+                      <div className="flex items-center gap-2 text-indigo-700 font-bold text-sm">
                         <CreditCard className="w-4 h-4" />
                         <span>Stripe Connect &amp; Direct Cards</span>
                         {payoutMethod === "stripe" && (
-                          <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400 font-normal">Primary Gateway</span>
+                          <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-700 font-normal">Primary Gateway</span>
                         )}
                         {profileData?.gateway_connections?.stripe && stripeAccountId && (
-                          <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-mono">
+                          <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-700 font-mono">
                             ✓ Verified ({stripeAccountId})
                           </span>
                         )}
@@ -1370,7 +1533,7 @@ export default function CreatorSetupPage() {
                         type="button"
                         onClick={handleAutoConnectStripe}
                         disabled={isProvisioningStripe}
-                        className="px-3 py-1.5 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/40 text-indigo-200 text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
+                        className="creator-gateway-connect-btn is-stripe"
                       >
                         {isProvisioningStripe ? (
                           <>
@@ -1385,18 +1548,24 @@ export default function CreatorSetupPage() {
                         )}
                       </button>
                     </div>
-                    <p className="text-[11px] text-zinc-400">
+                    <p className="text-[11px] text-[#71717a]">
                       Auto-creating Express accounts requires your platform Stripe account to be activated at{" "}
                       <a
                         href="https://dashboard.stripe.com/account/onboarding"
                         target="_blank"
                         rel="noreferrer"
-                        className="text-indigo-400 underline hover:text-indigo-300"
+                        className="text-indigo-600 underline hover:text-indigo-800"
                       >
                         dashboard.stripe.com/account/onboarding
                       </a>
                       . Alternatively, you can enter your existing Stripe Account ID (<code>acct_...</code>), paste your direct Stripe Payment Link (<code>https://buy.stripe.com/...</code>), or connect with <strong>Razorpay Route / Direct UPI</strong> below.
                     </p>
+                    {stripeNotice && (
+                      <GatewayNoticeCard
+                        notice={stripeNotice}
+                        onDismiss={() => setStripeNotice(null)}
+                      />
+                    )}
                     <div className="creator-grid-3">
                       <div className="creator-field">
                         <label className="creator-label">Stripe Account Email</label>
@@ -1434,17 +1603,22 @@ export default function CreatorSetupPage() {
 
                 {/* Razorpay Details */}
                 {enabledMethods.includes("razorpay") && (
-                  <div className="creator-payout-method-panel p-4 rounded-xl bg-white/[0.03] border border-white/10 space-y-3">
+                  <div className="creator-payout-method-panel p-4 rounded-xl bg-[#f7f7f5] border border-zinc-200 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div className="flex items-center gap-2 text-blue-400 font-bold text-sm">
+                      <div className="flex flex-wrap items-center gap-2 text-blue-700 font-bold text-sm">
                         <Zap className="w-4 h-4" />
-                        <span>Razorpay Route &amp; UPI Settlements</span>
+                        <span>Razorpay Checkout &amp; Payout Settlement</span>
                         {payoutMethod === "razorpay" && (
-                          <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400 font-normal">Primary Gateway</span>
+                          <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-700 font-normal">Primary Gateway</span>
                         )}
-                        {razorpayAccountId && (razorpayAccountId.startsWith("acc_") || razorpayAccountId.startsWith("fa_")) && (
-                          <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-mono">
-                            ✓ Connected ({razorpayAccountId})
+                        {/^acc_[A-Za-z0-9]{14}$/.test(razorpayAccountId.trim()) && profileData?.creator_payout_details?.razorpay_account_type === "route" && profileData?.creator_payout_details?.razorpay_status !== "error" && (
+                          <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-700 font-mono">
+                            ✓ Route Connected ({razorpayAccountId})
+                          </span>
+                        )}
+                        {profileData?.creator_payout_details?.razorpay_account_type === "platform_checkout" && profileData?.creator_payout_details?.razorpay_status === "platform_checkout" && (
+                          <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-700 font-normal">
+                            ✓ Connected (Platform Checkout → Bank / UPI)
                           </span>
                         )}
                       </div>
@@ -1452,24 +1626,39 @@ export default function CreatorSetupPage() {
                         type="button"
                         onClick={handleAutoConnectRazorpay}
                         disabled={isProvisioningRazorpay}
-                        className="px-3 py-1.5 rounded-lg bg-blue-500/20 hover:bg-blue-500/30 border border-blue-400/40 text-blue-200 text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer"
+                        className="creator-gateway-connect-btn is-razorpay"
                       >
                         {isProvisioningRazorpay ? (
                           <>
                             <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            <span>Creating Razorpay Account...</span>
+                            <span>{/^acc_[A-Za-z0-9]{14}$/.test(razorpayAccountId.trim()) ? "Verifying Route Account..." : "Connecting Razorpay..."}</span>
                           </>
                         ) : (
                           <>
                             <Zap className="w-3.5 h-3.5" />
-                            <span>{razorpayAccountId ? "Verify Razorpay Account" : "Auto-Create & Connect Razorpay Account"}</span>
+                            <span>
+                              {/^acc_[A-Za-z0-9]{14}$/.test(razorpayAccountId.trim())
+                                ? "Verify Razorpay Route Account"
+                                : profileData?.creator_payout_details?.razorpay_account_type === "platform_checkout" && profileData?.creator_payout_details?.razorpay_status === "platform_checkout"
+                                  ? "Re-verify Razorpay Setup"
+                                  : "Connect Razorpay"}
+                            </span>
                           </>
                         )}
                       </button>
                     </div>
-                    <p className="text-[11px] text-zinc-400">
-                      Fill in your phone number above and your Bank Account / IFSC below, then click <strong>Auto-Create &amp; Connect Razorpay Account</strong> (or Save). Site Studio will automatically register a real Razorpay payout account for you.
+                    <p className="text-[11px] text-[#71717a]">
+                      Enter your phone number above and your Bank Account / IFSC (or UPI VPA) below, then connect Razorpay. Buyers can pay through the Razorpay Checkout window, and your earnings settle via Route (if enabled) or your verified Bank / UPI payout details.
                     </p>
+                    {(razorpayNotice || razorpayRouteUnavailable) && (
+                      <GatewayNoticeCard
+                        notice={razorpayNotice || formatGatewayNotice("route access 403", "razorpay")}
+                        onDismiss={() => {
+                          setRazorpayNotice(null);
+                          setRazorpayRouteUnavailable(false);
+                        }}
+                      />
+                    )}
                     <div className="creator-grid-2">
                       <div className="creator-field">
                         <label className="creator-label">Razorpay UPI VPA ID (Optional Backup)</label>
@@ -1482,10 +1671,10 @@ export default function CreatorSetupPage() {
                         />
                       </div>
                       <div className="creator-field">
-                        <label className="creator-label">Razorpay Route / Linked Account ID (Auto-Generated)</label>
+                        <label className="creator-label">Razorpay Route Linked Account ID (Optional)</label>
                         <input
                           type="text"
-                          placeholder="Auto-created when connected (acc_... or fa_...)"
+                          placeholder="Leave blank unless using Route (acc_...)"
                           value={razorpayAccountId}
                           onChange={(e) => setRazorpayAccountId(e.target.value)}
                           className="creator-input font-mono"
@@ -1498,28 +1687,28 @@ export default function CreatorSetupPage() {
 
                 {/* UPI Details */}
                 {enabledMethods.includes("upi") && (
-                  <div className="creator-payout-method-panel p-4 rounded-xl bg-white/[0.03] border border-white/10 space-y-3">
+                  <div className="creator-payout-method-panel p-4 rounded-xl bg-[#f7f7f5] border border-zinc-200 space-y-3">
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-2 text-green-400 font-bold text-sm">
                         <Smartphone className="w-4 h-4" />
                         <span>Direct UPI (GPay, PhonePe, Paytm, BHIM)</span>
                         {payoutMethod === "upi" && (
-                          <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400 font-normal border border-emerald-500/30">
+                          <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-700 font-normal border border-emerald-500/30">
                             Primary Gateway
                           </span>
                         )}
                       </div>
-                      <span className="text-[11px] text-zinc-400">Zero-fee instant settlements</span>
+                      <span className="text-[11px] text-[#71717a]">Zero-fee instant settlements</span>
                     </div>
                     <div className="creator-field">
                       <div className="flex items-center justify-between">
                         <label className="creator-label">
-                          UPI Virtual Payment Address (VPA) <span className="text-rose-400">*</span>
+                          UPI Virtual Payment Address (VPA) <span className="text-rose-700">*</span>
                         </label>
                         {upiId && (
                           <span
                             className={`text-[10px] font-semibold ${
-                              upiId.includes("@") ? "text-emerald-400" : "text-amber-400"
+                              upiId.includes("@") ? "text-emerald-700" : "text-amber-700"
                             }`}
                           >
                             {upiId.includes("@") ? "✓ Valid UPI Format" : "⚠ Must include @handle"}
@@ -1542,24 +1731,24 @@ export default function CreatorSetupPage() {
 
                 {/* Bank Wire Details (Always visible when Bank or Razorpay is enabled) */}
                 {(enabledMethods.includes("bank") || enabledMethods.includes("razorpay")) && (
-                  <div className="creator-payout-method-panel p-4 rounded-xl bg-white/[0.03] border border-white/10 space-y-3">
+                  <div className="creator-payout-method-panel p-4 rounded-xl bg-[#f7f7f5] border border-zinc-200 space-y-3">
                     <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2 text-emerald-400 font-bold text-sm">
+                      <div className="flex items-center gap-2 text-emerald-700 font-bold text-sm">
                         <Building2 className="w-4 h-4" />
                         <span>Direct Bank Wire / NEFT / IMPS / SWIFT</span>
                         {payoutMethod === "bank" && (
-                          <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400 font-normal border border-emerald-500/30">
+                          <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-700 font-normal border border-emerald-500/30">
                             Primary Gateway
                           </span>
                         )}
                       </div>
-                      <span className="text-[11px] text-zinc-400">Direct wire to your checking/business account</span>
+                      <span className="text-[11px] text-[#71717a]">Direct wire to your checking/business account</span>
                     </div>
 
                     <div className="creator-grid-2">
                       <div className="creator-field">
                         <label className="creator-label">
-                          Bank Name <span className="text-rose-400">*</span>
+                          Bank Name <span className="text-rose-700">*</span>
                         </label>
                         <input
                           type="text"
@@ -1571,7 +1760,7 @@ export default function CreatorSetupPage() {
                       </div>
                       <div className="creator-field">
                         <label className="creator-label">
-                          Account Holder Full Name <span className="text-rose-400">*</span>
+                          Account Holder Full Name <span className="text-rose-700">*</span>
                         </label>
                         <input
                           type="text"
@@ -1586,7 +1775,7 @@ export default function CreatorSetupPage() {
                     <div className="creator-grid-2">
                       <div className="creator-field">
                         <label className="creator-label">
-                          Account Number / IBAN <span className="text-rose-400">*</span>
+                          Account Number / IBAN <span className="text-rose-700">*</span>
                         </label>
                         <div className="creator-input-password-wrap">
                           <input
@@ -1609,14 +1798,14 @@ export default function CreatorSetupPage() {
                       <div className="creator-field">
                         <div className="flex items-center justify-between">
                           <label className="creator-label">
-                            Confirm Account Number <span className="text-rose-400">*</span>
+                            Confirm Account Number <span className="text-rose-700">*</span>
                           </label>
                           {confirmAccountNumber && (
                             <span
                               className={`text-[10px] font-semibold ${
                                 accountNumber === confirmAccountNumber
-                                  ? "text-emerald-400"
-                                  : "text-rose-400"
+                                  ? "text-emerald-700"
+                                  : "text-rose-700"
                               }`}
                             >
                               {accountNumber === confirmAccountNumber
@@ -1638,7 +1827,7 @@ export default function CreatorSetupPage() {
                     <div className="creator-grid-3">
                       <div className="creator-field">
                         <label className="creator-label">
-                          IFSC / Routing Code <span className="text-rose-400">*</span>
+                          IFSC / Routing Code <span className="text-rose-700">*</span>
                         </label>
                         <input
                           type="text"
@@ -1677,12 +1866,12 @@ export default function CreatorSetupPage() {
 
                 {/* Crypto / Web3 Details */}
                 {enabledMethods.includes("crypto") && (
-                  <div className="creator-payout-method-panel p-4 rounded-xl bg-white/[0.03] border border-white/10 space-y-3">
-                    <div className="flex items-center gap-2 text-amber-400 font-bold text-sm">
+                  <div className="creator-payout-method-panel p-4 rounded-xl bg-[#f7f7f5] border border-zinc-200 space-y-3">
+                    <div className="flex items-center gap-2 text-amber-700 font-bold text-sm">
                       <Coins className="w-4 h-4" />
                       <span>Crypto / Web3 Wallet Settlements</span>
                       {payoutMethod === "crypto" && (
-                        <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400 font-normal">Primary Gateway</span>
+                        <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-700 font-normal">Primary Gateway</span>
                       )}
                     </div>
                     <div className="creator-grid-3">
@@ -1734,8 +1923,8 @@ export default function CreatorSetupPage() {
                   enabledMethods.includes("cashapp") ||
                   enabledMethods.includes("paystack") ||
                   enabledMethods.includes("custom")) && (
-                  <div className="creator-payout-method-panel p-4 rounded-xl bg-white/[0.03] border border-white/10 space-y-3">
-                    <div className="text-zinc-300 font-bold text-sm">Global Peer-to-Peer &amp; Regional Options</div>
+                  <div className="creator-payout-method-panel p-4 rounded-xl bg-[#f7f7f5] border border-zinc-200 space-y-3">
+                    <div className="text-[#52525b] font-bold text-sm">Global Peer-to-Peer &amp; Regional Options</div>
                     <div className="creator-grid-2">
                       {enabledMethods.includes("wise") && (
                         <div className="creator-field">
@@ -1844,7 +2033,7 @@ export default function CreatorSetupPage() {
             {/* Submit Action Bar */}
             <div className="creator-submit-bar">
               <div className="creator-submit-note">
-                <ShieldCheck className="w-4 h-4 text-emerald-400 mr-2 shrink-0" />
+                <ShieldCheck className="w-4 h-4 text-emerald-700 mr-2 shrink-0" />
                 <span>
                   All transactions and live demos are securely hosted on our domain under your
                   chosen brand.

@@ -116,6 +116,7 @@ async def test_logout_all_revokes(client: AsyncClient, db: AsyncSession):
         full_name="Logout User",
         role=UserRole.BUYER,
         is_active=True,
+        is_email_verified=True,
         token_version=0,
     )
     db.add(user)

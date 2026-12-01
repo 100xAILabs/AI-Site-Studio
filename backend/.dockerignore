@@ -8,11 +8,17 @@
 *.crt
 
 # Python build and caches
+.venv/
+.venv_*/
+venv/
+venv_*/
 __pycache__/
 *.py[cod]
 *$py.class
 *.so
 .pytest_cache/
+.ruff_cache/
+.mypy_cache/
 .coverage
 htmlcov/
 dist/
@@ -20,10 +26,19 @@ build/
 *.egg-info/
 
 # Local data and temp storage
+.cache/
+pgsql/
+qdrant_storage/
+qdrant_test/
+scratch/
+uploads/
 local_projects/
 temp_zips/
 live_previews/
 static/uploads/
+static/deployments/
+static/thumbnails/
+static/studio-projects/
 qdrant_*/
 tests/
 app/data/

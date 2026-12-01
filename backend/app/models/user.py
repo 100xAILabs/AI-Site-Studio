@@ -11,6 +11,7 @@ from sqlalchemy import Boolean, DateTime, Enum as SAEnum, Integer, String, Text,
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
+from app.core.security import EncryptedJSON
 from app.models.base import UUIDMixin, TimestampMixin
 
 if TYPE_CHECKING:
@@ -77,6 +78,9 @@ class User(UUIDMixin, TimestampMixin, Base):
 
     # AI Credits
     ai_credits: Mapped[int] = mapped_column(Integer, default=10, nullable=False)
+    # Unspent credits purchased as standalone top-up packs. Monthly subscription
+    # credits remain in ai_credits - purchased_ai_credits and expire on renewal.
+    purchased_ai_credits: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
     token_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
 
     # Billing, Subscriptions & Stripe Connect
@@ -184,7 +188,7 @@ class User(UUIDMixin, TimestampMixin, Base):
     payout_stripe_email: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     payout_paypal_email: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     payout_razorpay_vpa: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
-    creator_payout_details: Mapped[Optional[dict]] = mapped_column(JSON, default=dict, nullable=True)
+    creator_payout_details: Mapped[Optional[dict]] = mapped_column(EncryptedJSON, default=dict, nullable=True)
     storefront_distribution: Mapped[Optional[str]] = mapped_column(String(50), default="both", nullable=True) # marketplace, storefront, both
     is_creator_onboarding_completed: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
 

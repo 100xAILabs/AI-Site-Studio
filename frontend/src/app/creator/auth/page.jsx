@@ -147,7 +147,7 @@ export default function CreatorClientAuthPage({ isRegister: defaultRegister = fa
             {storefront?.logo_url ? (
               <img src={storefront.logo_url} alt={brandName} />
             ) : (
-              <Store className="w-5 h-5 text-[#dfb180]" />
+              <Store className="w-5 h-5 text-[#f94406]" />
             )}
           </div>
           <div>
@@ -297,7 +297,7 @@ export default function CreatorClientAuthPage({ isRegister: defaultRegister = fa
                     setIsRegister(false);
                     setError("");
                   }}
-                  className="text-[#dfb180] font-semibold bg-transparent border-none cursor-pointer"
+                  className="text-[#f94406] font-semibold bg-transparent border-none cursor-pointer"
                 >
                   Sign In
                 </button>
@@ -311,7 +311,7 @@ export default function CreatorClientAuthPage({ isRegister: defaultRegister = fa
                     setIsRegister(true);
                     setError("");
                   }}
-                  className="text-[#dfb180] font-semibold bg-transparent border-none cursor-pointer"
+                  className="text-[#f94406] font-semibold bg-transparent border-none cursor-pointer"
                 >
                   Create Client Account
                 </button>

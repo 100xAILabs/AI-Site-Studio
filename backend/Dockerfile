@@ -17,7 +17,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
 
 # Create unprivileged application user
-RUN useradd -m -u 1000 appuser && chown -R appuser:appuser /app
+RUN useradd -m -u 1000 appuser \
+    && mkdir -p /generated_projects \
+    && chown -R appuser:appuser /app /generated_projects
 USER appuser
 
 EXPOSE 8000

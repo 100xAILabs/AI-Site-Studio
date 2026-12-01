@@ -15,7 +15,7 @@ from datetime import datetime, timezone, timedelta
 from decimal import Decimal
 from typing import Optional, Dict, Any, Tuple, List
 
-from sqlalchemy import select, func, and_, or_, desc
+from sqlalchemy import select, func, and_, or_, desc, update, case
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.plans import (
@@ -44,22 +44,11 @@ class EntitlementService:
         self.db = db
 
     async def _get_purchased_topup_credits(self, user_id: uuid.UUID) -> int:
-        """Sum AI credits from completed standalone token-pack purchases (never wiped by free-tier caps)."""
-        from app.models.order import Order, OrderStatus
-        stmt = select(Order).where(
-            Order.user_id == user_id,
-            Order.status == OrderStatus.COMPLETED,
+        """Return the user's remaining paid top-up balance (not lifetime purchases)."""
+        balance = await self.db.scalar(
+            select(User.purchased_ai_credits).where(User.id == user_id)
         )
-        res = await self.db.execute(stmt)
-        total = 0
-        for ord_obj in res.scalars().all():
-            meta = getattr(ord_obj, "extra_metadata", None) or {}
-            if isinstance(meta, dict) and meta.get("type") == "ai_credits" and meta.get("credits_to_add"):
-                try:
-                    total += int(meta["credits_to_add"])
-                except (TypeError, ValueError):
-                    pass
-        return total
+        return max(0, int(balance or 0))
 
     # -----------------------------------------------------------------------
     # PRIMARY USER SUBSCRIPTION & PLAN SUMMARY
@@ -85,7 +74,7 @@ class EntitlementService:
                     user.subscription_tier = "free"
                     user.subscription_status = "expired"
                     purchased_topups = await self._get_purchased_topup_credits(user.id)
-                    user.ai_credits = min(user.ai_credits or 0, purchased_topups) if purchased_topups > 0 else 0
+                    user.ai_credits = purchased_topups
                     self.db.add(user)
                     if sub:
                         sub.plan_id = "free"
@@ -136,7 +125,7 @@ class EntitlementService:
                     plan_id = "free"
                     user.subscription_tier = "free"
                     user.subscription_status = "expired"
-                    user.ai_credits = min(user.ai_credits or 0, purchased_topups) if purchased_topups > 0 else 0
+                    user.ai_credits = purchased_topups
                     sub.plan_id = "free"
                     sub.status = "expired"
                     self.db.add(user)
@@ -156,7 +145,7 @@ class EntitlementService:
         # AI Credits policy:
         # Preserve any standalone purchased token packs, while capping unpurchased free/expired subscription rollovers.
         if plan_id == "free" and getattr(user, "subscription_status", "") in ("expired", "canceled"):
-            capped_credits = min(user.ai_credits or 0, purchased_topups) if purchased_topups > 0 else 0
+            capped_credits = purchased_topups
             if user.ai_credits != capped_credits:
                 user.ai_credits = capped_credits
                 self.db.add(user)
@@ -364,14 +353,54 @@ class EntitlementService:
                 )
                 self.db.add(trial_rec)
 
+        if cost < 0:
+            return False, "Credit cost must not be negative.", 0, Decimal("0.000000")
+
         current_credits = user.ai_credits if user.ai_credits is not None else 0
+        purchased_credits = min(
+            max(0, int(getattr(user, "purchased_ai_credits", 0) or 0)),
+            max(0, current_credits),
+        )
         if not is_admin and cost > 0 and current_credits < cost:
             return False, f"Insufficient AI credits (have {current_credits}, need {cost}).", 0, Decimal("0.000000")
 
-        # Deduct credits
+        # Atomically reserve credits. A prior entitlement check is only advisory:
+        # concurrent requests may have spent the same displayed balance already.
         if not is_admin and cost > 0:
-            user.ai_credits = max(0, current_credits - cost)
-            self.db.add(user)
+            await self.db.flush()
+            monthly_credits = max(0, current_credits - purchased_credits)
+            purchased_spend = max(0, cost - monthly_credits)
+            monthly_spend = cost - purchased_spend
+            deduction = await self.db.execute(
+                update(User)
+                .where(User.id == user.id, User.ai_credits >= cost)
+                .values(
+                    ai_credits=User.ai_credits - cost,
+                    purchased_ai_credits=case(
+                        (User.ai_credits - cost < User.purchased_ai_credits,
+                         User.ai_credits - cost),
+                        else_=User.purchased_ai_credits,
+                    ),
+                )
+                .execution_options(synchronize_session="fetch")
+            )
+            if deduction.rowcount != 1:
+                latest_balance = await self.db.scalar(
+                    select(User.ai_credits).where(User.id == user.id)
+                )
+                user.ai_credits = latest_balance if latest_balance is not None else 0
+                return (
+                    False,
+                    f"Insufficient AI credits (have {user.ai_credits}, need {cost}).",
+                    0,
+                    Decimal("0.000000"),
+                )
+            user._last_ai_credit_allocation = {
+                "monthly": monthly_spend,
+                "purchased": purchased_spend,
+            }
+        else:
+            user._last_ai_credit_allocation = {"monthly": 0, "purchased": 0}
 
         # Calculate estimated provider cost
         unit_cost = ESTIMATED_PROVIDER_COSTS.get("gemini_flash_operation", Decimal("0.0015"))
@@ -398,12 +427,57 @@ class EntitlementService:
             currency="USD",
             provider=provider,
             model_name=model_name or "gemini-1.5-flash",
-            extra_metadata=metadata or {},
+            extra_metadata={
+                **(metadata or {}),
+                "credits_from_monthly": getattr(user, "_last_ai_credit_allocation", {}).get("monthly", 0),
+                "credits_from_purchased": getattr(user, "_last_ai_credit_allocation", {}).get("purchased", 0),
+            },
         )
         self.db.add(ledger_entry)
         await self.db.flush()
 
         return True, "Credits deducted successfully.", cost, unit_cost
+
+    async def refund_ai_credits(
+        self,
+        user: User,
+        operation: str,
+        credits: int,
+        allocation: Optional[dict] = None,
+        metadata: Optional[dict] = None,
+    ) -> None:
+        """Restore a failed operation's reservation and record an auditable offset."""
+        credits = max(0, int(credits or 0))
+        if credits == 0:
+            return
+        allocation = allocation or getattr(user, "_last_ai_credit_allocation", {})
+        purchased_refund = min(
+            credits,
+            max(0, int(allocation.get("purchased", 0) or 0)),
+        )
+        await self.db.execute(
+            update(User)
+            .where(User.id == user.id)
+            .values(
+                ai_credits=User.ai_credits + credits,
+                purchased_ai_credits=User.purchased_ai_credits + purchased_refund,
+            )
+            .execution_options(synchronize_session="fetch")
+        )
+        self.db.add(
+            UsageLedger(
+                user_id=user.id,
+                operation=f"{operation}_refund",
+                quantity=1.0,
+                credits_consumed=-credits,
+                estimated_provider_cost=Decimal("0.000000"),
+                currency="USD",
+                provider="system",
+                model_name="credit-refund",
+                extra_metadata={**(metadata or {}), "refund_for": operation},
+            )
+        )
+        await self.db.flush()
 
     # -----------------------------------------------------------------------
     # DEPLOYMENT & HOSTING ENTITLEMENT ENFORCEMENT

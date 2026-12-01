@@ -39,7 +39,7 @@
   color: hsl(var(--foreground)) !important;
   text-decoration: none;
   background: hsl(var(--card)) !important;
-  border: 1px solid rgba(200, 150, 102, 0.45) !important;
+  border: 1px solid rgba(249, 68, 6, 0.45) !important;
   padding: 0.55rem 1.15rem;
   border-radius: 9999px;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5);
@@ -48,11 +48,11 @@
 }
 
 .deploy-back-link:hover {
-  color: #dfb180 !important;
+  color: #f94406 !important;
   background: #27272a !important;
-  border-color: rgba(200, 150, 102, 0.8) !important;
+  border-color: rgba(249, 68, 6, 0.8) !important;
   transform: translateX(-3px);
-  box-shadow: 0 6px 20px rgba(200, 150, 102, 0.25);
+  box-shadow: 0 6px 20px rgba(249, 68, 6, 0.25);
 }
 
 .deploy-nav-actions {
@@ -80,7 +80,7 @@
 .deploy-btn-secondary:hover:not(:disabled) {
   background: #27272a !important;
   color: hsl(var(--foreground));
-  border-color: rgba(200, 150, 102, 0.4) !important;
+  border-color: rgba(249, 68, 6, 0.4) !important;
 }
 
 .deploy-btn-secondary:disabled {
@@ -95,19 +95,19 @@
   font-size: 0.825rem;
   font-weight: 700;
   color: #09090b !important;
-  background: linear-gradient(135deg, #dfb180 0%, #c89666 100%) !important;
+  background: linear-gradient(135deg, #f94406 0%, #f94406 100%) !important;
   border: none;
   padding: 0.5rem 1.15rem;
   border-radius: 0.75rem;
   cursor: pointer;
-  box-shadow: 0 4px 15px rgba(200, 150, 102, 0.35);
+  box-shadow: 0 4px 15px rgba(249, 68, 6, 0.35);
   transition: all 0.2s ease;
   text-decoration: none;
 }
 
 .deploy-btn-primary:hover:not(:disabled) {
   transform: translateY(-1px);
-  box-shadow: 0 6px 20px rgba(200, 150, 102, 0.5);
+  box-shadow: 0 6px 20px rgba(249, 68, 6, 0.5);
   opacity: 0.95;
 }
 
@@ -122,9 +122,9 @@
   gap: 0.45rem;
   font-size: 0.825rem;
   font-weight: 700;
-  color: #dfb180 !important;
-  background: rgba(200, 150, 102, 0.15) !important;
-  border: 1px solid rgba(200, 150, 102, 0.35) !important;
+  color: #f94406 !important;
+  background: rgba(249, 68, 6, 0.15) !important;
+  border: 1px solid rgba(249, 68, 6, 0.35) !important;
   padding: 0.5rem 1rem;
   border-radius: 0.75rem;
   cursor: pointer;
@@ -132,9 +132,9 @@
 }
 
 .deploy-btn-doctor:hover:not(:disabled) {
-  background: rgba(200, 150, 102, 0.25) !important;
+  background: rgba(249, 68, 6, 0.25) !important;
   color: hsl(var(--foreground)) !important;
-  border-color: rgba(200, 150, 102, 0.6) !important;
+  border-color: rgba(249, 68, 6, 0.6) !important;
   transform: translateY(-1px);
 }
 
@@ -170,13 +170,13 @@
   width: 56px;
   height: 56px;
   border-radius: 1rem;
-  background: linear-gradient(135deg, rgba(200, 150, 102, 0.25) 0%, rgba(200, 150, 102, 0.15) 100%);
+  background: linear-gradient(135deg, rgba(249, 68, 6, 0.25) 0%, rgba(249, 68, 6, 0.15) 100%);
   border: 1px solid rgba(212, 163, 115, 0.4);
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  box-shadow: 0 8px 20px rgba(200, 150, 102, 0.2);
+  box-shadow: 0 8px 20px rgba(249, 68, 6, 0.2);
 }
 
 .deploy-hero-info {
@@ -197,7 +197,8 @@
   font-weight: 800;
   color: hsl(var(--foreground));
   margin: 0;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.015em;
+  word-spacing: 0.04em;
 }
 
 .deploy-status-badge {
@@ -266,7 +267,7 @@
 }
 
 .deploy-chip.site-id {
-  color: #dfb180;
+  color: #f94406;
   border-color: rgba(223, 177, 128, 0.3);
   background: rgba(212, 163, 115, 0.1);
   font-family: monospace;
@@ -281,9 +282,9 @@
 }
 
 .deploy-chip.ssl-active {
-  color: #dfb180;
-  border-color: rgba(200, 150, 102, 0.3);
-  background: rgba(200, 150, 102, 0.08);
+  color: #f94406;
+  border-color: rgba(249, 68, 6, 0.3);
+  background: rgba(249, 68, 6, 0.08);
 }
 
 .deploy-url-bar {
@@ -300,7 +301,7 @@
 
 .deploy-url-link {
   font-size: 0.825rem;
-  color: #dfb180 !important;
+  color: #f94406 !important;
   font-family: monospace;
   text-decoration: none;
   font-weight: 600;
@@ -346,7 +347,7 @@
 
 .deploy-renewal-urgent-banner.healthy {
   background: hsl(var(--card)) !important;
-  border: 1px solid rgba(200, 150, 102, 0.35) !important;
+  border: 1px solid rgba(249, 68, 6, 0.35) !important;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5) !important;
 }
 
@@ -369,8 +370,8 @@
 }
 
 .deploy-renewal-urgent-banner.healthy .deploy-renewal-icon {
-  background: rgba(200, 150, 102, 0.2) !important;
-  color: #dfb180 !important;
+  background: rgba(249, 68, 6, 0.2) !important;
+  color: #f94406 !important;
 }
 
 .deploy-renewal-title {
@@ -420,9 +421,9 @@
 
 .deploy-tab-btn.active {
   color: hsl(var(--foreground));
-  background: rgba(200, 150, 102, 0.2);
+  background: rgba(249, 68, 6, 0.2);
   border-color: rgba(212, 163, 115, 0.4);
-  box-shadow: 0 4px 12px rgba(200, 150, 102, 0.2);
+  box-shadow: 0 4px 12px rgba(249, 68, 6, 0.2);
 }
 
 .deploy-tab-badge {
@@ -435,7 +436,7 @@
 }
 
 .deploy-tab-btn.active .deploy-tab-badge {
-  background: #b5804f;
+  background: #ff6b2b;
   color: hsl(var(--foreground));
 }
 
@@ -510,7 +511,7 @@
 }
 
 .deploy-details-page .deploy-card-icon {
-  color: #c89666;
+  color: #f94406;
 }
 
 .deploy-details-page .deploy-card-title {
@@ -576,7 +577,7 @@
 }
 
 .deploy-details-page .deploy-device-btn.active {
-  background: rgba(200, 150, 102, 0.35);
+  background: rgba(249, 68, 6, 0.35);
   color: hsl(var(--foreground));
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3);
 }
@@ -678,7 +679,7 @@
 }
 
 .terminal-filter-btn.active {
-  background: #b5804f;
+  background: #ff6b2b;
   color: hsl(var(--foreground));
   border-color: #d4a373;
 }
@@ -719,11 +720,11 @@
   text-transform: uppercase;
 }
 
-.log-badge.INFO { background: rgba(200, 150, 102, 0.2); color: #dfb180; }
+.log-badge.INFO { background: rgba(249, 68, 6, 0.2); color: #f94406; }
 .log-badge.SUCCESS { background: rgba(16, 185, 129, 0.2); color: #34d399; }
 .log-badge.WARN { background: rgba(245, 158, 11, 0.2); color: #fbbf24; }
 .log-badge.ERROR { background: rgba(244, 63, 94, 0.2); color: #fb7185; }
-.log-badge.SELF-HEAL { background: rgba(200, 150, 102, 0.2); color: #dfb180; }
+.log-badge.SELF-HEAL { background: rgba(249, 68, 6, 0.2); color: #f94406; }
 
 .log-msg {
   flex: 1;
@@ -794,7 +795,7 @@
 .deploy-details-page .deploy-progress-fill {
   height: 100%;
   border-radius: 9999px;
-  background: linear-gradient(90deg, #b5804f 0%, #c89666 100%);
+  background: linear-gradient(90deg, #ff6b2b 0%, #f94406 100%);
   transition: width 0.5s ease;
 }
 
@@ -858,7 +859,7 @@
 
 /* ── Token Diagnostic Card ──────────────────────────────────────────── */
 .deploy-details-page .deploy-token-box {
-  background: linear-gradient(135deg, rgba(200, 150, 102, 0.2) 0%, rgba(18, 18, 22, 0.95) 100%) !important;
+  background: linear-gradient(135deg, rgba(249, 68, 6, 0.2) 0%, rgba(18, 18, 22, 0.95) 100%) !important;
   border: 1px solid rgba(212, 163, 115, 0.35) !important;
   border-radius: 1.25rem;
   padding: 1.5rem;
@@ -879,7 +880,8 @@
   font-size: 2.25rem;
   font-weight: 900;
   color: hsl(var(--foreground));
-  letter-spacing: -0.02em;
+  letter-spacing: -0.015em;
+  word-spacing: 0.04em;
 }
 
 .deploy-details-page .deploy-token-number span {
@@ -1003,7 +1005,7 @@
   display: inline-block;
   padding: 0.1rem 0.45rem;
   border-radius: 4px;
-  background: #c89666;
+  background: #f94406;
   color: #09090b;
   font-weight: 800;
   font-size: 0.65rem;
@@ -1077,13 +1079,13 @@
 
 .deploy-topology-node:hover {
   background: #22222a !important;
-  border-color: rgba(200, 150, 102, 0.5) !important;
+  border-color: rgba(249, 68, 6, 0.5) !important;
   transform: translateY(-2px);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6) !important;
 }
 
 .deploy-topology-node.active {
-  border-color: rgba(200, 150, 102, 0.45) !important;
+  border-color: rgba(249, 68, 6, 0.45) !important;
   background: hsl(var(--card)) !important;
 }
 
@@ -1098,7 +1100,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #c89666;
+  color: #f94406;
   animation: pulse 2s infinite;
   flex-shrink: 0;
 }

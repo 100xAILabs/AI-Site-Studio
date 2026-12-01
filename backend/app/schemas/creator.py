@@ -185,6 +185,7 @@ class CreatorStats(BaseModel):
 class CreatorPublicStorefrontResponse(BaseModel):
     """Public data for a creator's dedicated storefront on our domain (/creator/{slug})."""
     creator_id: Optional[str] = None
+    has_creator_store: bool = False
     brand_name: str
     creator_name: Optional[str] = None
     store_slug: str

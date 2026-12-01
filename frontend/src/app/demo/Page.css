@@ -25,6 +25,17 @@
   gap: 12px;
 }
 
+.demo-runtime-warning {
+  position: relative;
+  z-index: 4;
+  padding: 9px 18px;
+  color: #fde68a;
+  background: rgba(120, 53, 15, 0.92);
+  border-bottom: 1px solid rgba(251, 191, 36, 0.35);
+  text-align: center;
+  font-size: 12px;
+}
+
 /* Left Section */
 .demo-topbar-left {
   display: flex;

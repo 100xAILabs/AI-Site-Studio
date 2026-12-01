@@ -36,6 +36,7 @@ async def test_retail_enforcement_matrix(client: AsyncClient, db: AsyncSession):
         role=UserRole.USER,
         subscription_tier="free",
         is_active=True,
+        is_email_verified=True,
     )
     db.add(free_user)
 
@@ -47,6 +48,7 @@ async def test_retail_enforcement_matrix(client: AsyncClient, db: AsyncSession):
         role=UserRole.USER,
         subscription_tier="extreme",
         is_active=True,
+        is_email_verified=True,
         creator_store_slug=f"store-{uuid.uuid4().hex[:6]}",
         creator_brand_name="Extreme Studio",
     )

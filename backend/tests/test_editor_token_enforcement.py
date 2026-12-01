@@ -59,4 +59,4 @@ async def test_token_deduction_and_depletion(client: AsyncClient, db):
     with pytest.raises(HTTPException) as exc_info:
         await check_and_deduct_tokens(test_buyer, db, cost=1, operation_name="test_op")
     assert exc_info.value.status_code == 402
-    assert "Insufficient AI tokens" in exc_info.value.detail
+    assert "Insufficient AI credits" in exc_info.value.detail

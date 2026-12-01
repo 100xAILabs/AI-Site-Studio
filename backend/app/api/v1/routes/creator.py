@@ -6,7 +6,8 @@ and dedicated branded storefront on our domain (/creator/{slug}).
 import re
 import uuid
 import logging
-from typing import Optional, List
+from urllib.parse import urlsplit
+from typing import Optional
 from datetime import datetime, timezone
 
 logger = logging.getLogger(__name__)
@@ -37,7 +38,11 @@ from app.schemas.creator import (
 from app.schemas.template import TemplateResponse
 from app.core.redis import cache_delete_pattern
 from app.services.gateway_provisioning import (
+    has_valid_seller_settlement_destination,
     is_placeholder_value,
+    is_razorpay_configured,
+    is_razorpay_creator_checkout_ready,
+    is_razorpay_route_account_id,
     validate_real_upi_vpa,
     validate_bank_details,
     provision_razorpay_account,
@@ -46,6 +51,75 @@ from app.services.gateway_provisioning import (
 )
 
 router = APIRouter()
+
+
+def _is_razorpay_route_access_denial(result) -> bool:
+    detail = f"{getattr(result, 'error', '')} {getattr(result, 'technical_detail', '')}".lower()
+    return "403" in detail and ("route" in detail or "forbidden" in detail)
+
+
+def _try_activate_razorpay_platform_checkout(
+    *,
+    user: User,
+    details: dict,
+    res,
+    bank_name: Optional[str],
+    account_number: Optional[str],
+    ifsc_code: Optional[str],
+    account_holder_name: Optional[str],
+    upi_vpa: Optional[str],
+    iban: Optional[str] = None,
+    swift_code: Optional[str] = None,
+) -> tuple[bool, Optional[str]]:
+    """Fall back to platform-managed Razorpay Checkout when Route access is denied (HTTP 403)."""
+    if not _is_razorpay_route_access_denial(res) or not is_razorpay_configured():
+        return False, None
+
+    ok_bank = False
+    bank_err = None
+    if bank_name or account_number or ifsc_code or iban or swift_code:
+        ok_bank, bank_err = validate_bank_details(
+            bank_name=bank_name,
+            account_number=account_number,
+            account_holder_name=account_holder_name,
+            ifsc_code=ifsc_code,
+            iban=iban,
+            swift_code=swift_code,
+        )
+
+    ok_upi = False
+    upi_result = None
+    if upi_vpa:
+        ok_upi, upi_result = validate_real_upi_vpa(upi_vpa)
+
+    if not ok_bank and not ok_upi:
+        return False, bank_err or upi_result or (
+            "Enter valid Bank Account + IFSC details or a valid UPI VPA to enable Razorpay Checkout."
+        )
+
+    if ok_bank:
+        if bank_name:
+            user.payout_bank_name = bank_name.strip()
+        if account_number and "*" not in account_number and "•" not in account_number:
+            user.payout_account_number = re.sub(r"\s+", "", account_number)
+        if ifsc_code:
+            user.payout_ifsc_code = ifsc_code.strip().upper()
+        if account_holder_name:
+            user.payout_account_holder_name = account_holder_name.strip()
+
+    if ok_upi and upi_result:
+        clean_vpa = upi_result
+        user.payout_razorpay_vpa = clean_vpa
+        details["razorpay_vpa"] = clean_vpa
+        if not details.get("upi_id"):
+            details["upi_id"] = clean_vpa
+
+    details["razorpay_account_id"] = None
+    details["razorpay_account_type"] = "platform_checkout"
+    details["razorpay_status"] = "platform_checkout"
+    details.pop("razorpay_last_error", None)
+    details["razorpay_verified_at"] = datetime.now(timezone.utc).isoformat()
+    return True, None
 
 
 class CreatorBankTransferReview(BaseModel):
@@ -149,6 +223,21 @@ def _mask_account(acc: Optional[str]) -> Optional[str]:
     return f"{'*' * (len(clean) - 4)}{clean[-4:]}"
 
 
+def _safe_creator_stripe_link(value: Optional[str]) -> Optional[str]:
+    """Only publish HTTPS links hosted by Stripe's payment-link domains."""
+    if not value:
+        return None
+    try:
+        parsed = urlsplit(str(value).strip())
+    except ValueError:
+        return None
+    if parsed.scheme != "https" or parsed.hostname not in {"buy.stripe.com", "checkout.stripe.com"}:
+        return None
+    if parsed.username or parsed.password:
+        return None
+    return parsed.geturl()
+
+
 def _compute_verified_payout_status(user: User, payout_details: dict, strict: bool = True) -> dict:
     """Evaluate verified payout connectivity across configured gateways."""
     has_bank = bool(
@@ -161,32 +250,19 @@ def _compute_verified_payout_status(user: User, payout_details: dict, strict: bo
     has_upi = bool(upi_vpa and "@" in str(upi_vpa) and not is_placeholder_value(upi_vpa))
 
     rzp_id = payout_details.get("razorpay_account_id")
-    rzp_status = str(payout_details.get("razorpay_status") or "").lower()
     if strict:
-        has_razorpay = bool(
-            rzp_id
-            and str(rzp_id).startswith(("acc_", "fa_"))
-            and not is_placeholder_value(rzp_id)
-            and rzp_status != "error"
-        )
+        has_razorpay = is_razorpay_creator_checkout_ready(user, payout_details)
     else:
         has_razorpay = bool(rzp_id or payout_details.get("razorpay_vpa") or user.payout_razorpay_vpa)
 
     stripe_id = payout_details.get("stripe_account_id")
-    stripe_link = payout_details.get("stripe_payment_link")
     stripe_submitted = bool(payout_details.get("stripe_details_submitted") or payout_details.get("stripe_charges_enabled") or payout_details.get("stripe_payouts_enabled"))
-    valid_stripe_link = bool(
-        stripe_link
-        and str(stripe_link).startswith(("https://buy.stripe.com/", "https://checkout.stripe.com/"))
-        and not is_placeholder_value(stripe_link)
-    )
     if strict:
         has_stripe = bool(
-            (stripe_id and str(stripe_id).startswith("acct_") and not is_placeholder_value(stripe_id) and stripe_submitted)
-            or valid_stripe_link
+            stripe_id and str(stripe_id).startswith("acct_") and not is_placeholder_value(stripe_id) and stripe_submitted
         )
     else:
-        has_stripe = bool(stripe_id or stripe_link or user.payout_stripe_email or payout_details.get("stripe_email"))
+        has_stripe = bool(stripe_id and str(stripe_id).startswith("acct_") and not is_placeholder_value(stripe_id))
 
     has_paypal = bool((user.payout_paypal_email or payout_details.get("paypal_email") or payout_details.get("paypal_me")) and not is_placeholder_value(payout_details.get("paypal_email")))
     has_crypto = bool(payout_details.get("crypto_address") and len(str(payout_details.get("crypto_address"))) >= 16)
@@ -226,7 +302,7 @@ def _build_creator_profile_response(
     user: User,
     stripe_onboarding_url: Optional[str] = None,
 ) -> CreatorProfileResponse:
-    slug = user.creator_store_slug or (user.username.lower() if user.username else None)
+    slug = user.creator_store_slug if (user.creator_store_slug and user.is_creator_onboarding_completed) else None
     storefront_url = f"/creator/{slug}" if slug else None
     raw_details = getattr(user, "creator_payout_details", None) or {}
     payout_details = _sanitized_payout_details_dict(user, raw_details)
@@ -241,7 +317,7 @@ def _build_creator_profile_response(
         full_name=user.full_name or user.username,
         is_extreme_subscriber=user.is_extreme_subscriber,
         can_retail_templates=user.can_retail_templates,
-        creator_brand_name=user.creator_brand_name or user.full_name or "Studio Creator",
+        creator_brand_name=user.creator_brand_name,
         creator_store_slug=user.creator_store_slug,
         creator_logo_url=user.creator_logo_url or user.avatar_url,
         creator_banner_url=user.creator_banner_url,
@@ -309,8 +385,8 @@ async def auto_connect_razorpay_account(
     current_user: User = Depends(get_current_user),
 ):
     """
-    Automatically create (or verify) a genuine Razorpay Linked Account / Fund Account
-    for an Extreme creator so they can collect real Razorpay payments & receive payouts.
+    Automatically create (or verify) a genuine Razorpay Route linked account for
+    storefront checkout and creator commission settlement.
     """
     if not current_user.can_retail_templates:
         raise HTTPException(
@@ -345,14 +421,75 @@ async def auto_connect_razorpay_account(
         existing_account_id=data.existing_account_id,
     )
 
-    if not res.success or not res.connected or not res.account_id:
+    if (
+        not res.success
+        or not res.connected
+        or not is_razorpay_route_account_id(res.account_id)
+        or res.account_type != "route"
+    ):
+        fallback_ok, fallback_err = (
+            _try_activate_razorpay_platform_checkout(
+                user=current_user,
+                details=existing_details,
+                res=res,
+                bank_name=data.bank_name or current_user.payout_bank_name,
+                account_number=acc_num,
+                ifsc_code=ifsc,
+                account_holder_name=holder,
+                upi_vpa=vpa,
+                iban=existing_details.get("iban"),
+                swift_code=existing_details.get("swift_code"),
+            )
+            if not data.existing_account_id
+            else (False, None)
+        )
+        if fallback_ok:
+            enabled = list(existing_details.get("enabled_methods") or [])
+            if "razorpay" not in enabled:
+                enabled.append("razorpay")
+            existing_details["enabled_methods"] = enabled
+            if phone:
+                existing_details["phone"] = phone.strip()
+            if data.pan:
+                existing_details["pan"] = data.pan.strip().upper()
+            if data.business_type:
+                existing_details["business_type"] = data.business_type.strip().lower()
+            if current_user.payout_account_number:
+                existing_details["account_number_masked"] = _mask_account(current_user.payout_account_number)
+            existing_details.pop("account_number", None)
+            existing_details.pop("account_holder_name", None)
+
+            current_user.creator_payout_details = existing_details
+            current_user.is_payout_setup_completed = True
+            current_user.updated_at = datetime.now(timezone.utc)
+            await db.commit()
+            await db.refresh(current_user)
+
+            return GatewayConnectResponse(
+                success=True,
+                provider="razorpay",
+                connected=True,
+                account_id=None,
+                account_type="platform_checkout",
+                status_label="platform_checkout",
+                message="Razorpay Checkout is enabled for your storefront! Buyers pay through Razorpay Checkout, and earnings settle to your verified Bank / UPI details.",
+            )
+
         existing_details["razorpay_status"] = "error"
-        existing_details["razorpay_last_error"] = res.error
+        existing_details["razorpay_last_error"] = fallback_err or res.error
         current_user.creator_payout_details = existing_details
         await db.commit()
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=res.error or "There is some issue creating or connecting your Razorpay account right now. Please try again later.",
+            status_code=(
+                status.HTTP_400_BAD_REQUEST
+                if fallback_err
+                else (
+                    status.HTTP_503_SERVICE_UNAVAILABLE
+                    if _is_razorpay_route_access_denial(res)
+                    else status.HTTP_400_BAD_REQUEST
+                )
+            ),
+            detail=fallback_err or res.error or "There is some issue creating or connecting your Razorpay account right now. Please try again later.",
         )
 
     # Persist real verified Razorpay connection & encrypted bank details
@@ -507,11 +644,18 @@ async def refresh_gateway_connection_status(
                 changed = True
 
         rzp_id = details.get("razorpay_account_id")
-        if rzp_id and str(rzp_id).startswith(("acc_", "fa_")) and not is_placeholder_value(rzp_id):
+        if is_razorpay_route_account_id(rzp_id) and not is_placeholder_value(rzp_id):
             rz_res = await verify_razorpay_account_live(rzp_id)
             if rz_res.success:
                 details["razorpay_status"] = rz_res.status_label
                 changed = True
+        elif rzp_id and str(rzp_id).startswith("fa_"):
+            # Legacy RazorpayX Fund Accounts are not valid Route transfer targets.
+            details["razorpay_status"] = "error"
+            details["razorpay_last_error"] = (
+                "Reconnect a Razorpay Route linked account for storefront commission transfers."
+            )
+            changed = True
 
     if changed:
         current_user.creator_payout_details = details
@@ -748,9 +892,20 @@ async def update_creator_profile(
                     detail="Fake or placeholder Razorpay account IDs are not permitted. Leave blank to auto-create one for you.",
                 )
             already_verified_same = bool(
-                rzp_acc_id
-                and rzp_acc_id == prev_details.get("razorpay_account_id")
-                and prev_details.get("razorpay_status") not in (None, "error")
+                (
+                    rzp_acc_id
+                    and rzp_acc_id == prev_details.get("razorpay_account_id")
+                    and is_razorpay_route_account_id(rzp_acc_id)
+                    and prev_details.get("razorpay_account_type") == "route"
+                    and prev_details.get("razorpay_status") not in (None, "error")
+                )
+                or (
+                    not rzp_acc_id
+                    and prev_details.get("razorpay_account_type") == "platform_checkout"
+                    and prev_details.get("razorpay_status") == "platform_checkout"
+                    and is_razorpay_configured()
+                    and has_valid_seller_settlement_destination(current_user, new_details)
+                )
             )
             if not already_verified_same:
                 rz_res = await provision_razorpay_account(
@@ -769,15 +924,41 @@ async def update_creator_profile(
                     existing_account_id=rzp_acc_id,
                 )
                 if not rz_res.success or not rz_res.connected or not rz_res.account_id:
-                    raise HTTPException(
-                        status_code=status.HTTP_400_BAD_REQUEST,
-                        detail=rz_res.error or "There is some issue creating or connecting your Razorpay account right now. Please try again later.",
+                    fallback_ok, fallback_err = (
+                        _try_activate_razorpay_platform_checkout(
+                            user=current_user,
+                            details=new_details,
+                            res=rz_res,
+                            bank_name=current_user.payout_bank_name,
+                            account_number=current_user.payout_account_number,
+                            ifsc_code=current_user.payout_ifsc_code,
+                            account_holder_name=current_user.payout_account_holder_name or current_user.full_name,
+                            upi_vpa=new_details.get("razorpay_vpa") or new_details.get("upi_id"),
+                            iban=new_details.get("iban"),
+                            swift_code=new_details.get("swift_code"),
+                        )
+                        if not rzp_acc_id
+                        else (False, None)
                     )
-                new_details["razorpay_account_id"] = rz_res.account_id
-                new_details["razorpay_account_type"] = rz_res.account_type
-                new_details["razorpay_status"] = rz_res.status_label
-                new_details["razorpay_verified_at"] = datetime.now(timezone.utc).isoformat()
-                new_details.pop("razorpay_last_error", None)
+                    if not fallback_ok:
+                        raise HTTPException(
+                            status_code=(
+                                status.HTTP_400_BAD_REQUEST
+                                if fallback_err
+                                else (
+                                    status.HTTP_503_SERVICE_UNAVAILABLE
+                                    if _is_razorpay_route_access_denial(rz_res)
+                                    else status.HTTP_400_BAD_REQUEST
+                                )
+                            ),
+                            detail=fallback_err or rz_res.error or "There is some issue creating or connecting your Razorpay account right now. Please try again later.",
+                        )
+                else:
+                    new_details["razorpay_account_id"] = rz_res.account_id
+                    new_details["razorpay_account_type"] = rz_res.account_type
+                    new_details["razorpay_status"] = rz_res.status_label
+                    new_details["razorpay_verified_at"] = datetime.now(timezone.utc).isoformat()
+                    new_details.pop("razorpay_last_error", None)
 
         # 4. Verify or provision genuine Stripe Connect account when Stripe is enabled
         if "stripe" in enabled_methods:
@@ -901,11 +1082,18 @@ async def get_public_creator_storefront(
     """
     clean_slug = slug.strip().lower()
 
-    # Find creator by store slug, username, or user ID
+    # A claimed storefront URL resolves only through its current active slug.
+    # Username lookup remains available only for sellers who have not claimed a
+    # storefront, so a renamed slug cannot stay live through the old username.
     query = select(User).where(
-        (func.lower(User.creator_store_slug) == clean_slug) |
-        ((User.creator_store_slug.is_(None)) & (func.lower(User.username) == clean_slug)) |
-        (func.lower(User.username) == clean_slug)
+        (
+            (func.lower(User.creator_store_slug) == clean_slug)
+            & (User.is_creator_onboarding_completed.is_(True))
+        )
+        | (
+            User.creator_store_slug.is_(None)
+            & (func.lower(User.username) == clean_slug)
+        )
     )
     creator = await db.scalar(query)
 
@@ -922,21 +1110,6 @@ async def get_public_creator_storefront(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Creator storefront '{clean_slug}' not found on this domain.",
         )
-
-    # Auto-attribute browsing authenticated user as a client of this creator
-    if current_user and current_user.id != creator.id and not current_user.client_of_creator_id:
-        try:
-            current_user.client_of_creator_id = creator.id
-            current_user.client_of_creator_slug = creator.creator_store_slug or clean_slug
-            current_user.client_of_brand = creator.creator_brand_name or creator.full_name or creator.username
-            meta = dict(current_user.extra_metadata or {})
-            meta["client_of_creator_id"] = str(creator.id)
-            meta["client_of_creator_slug"] = creator.creator_store_slug or clean_slug
-            meta["client_of_brand"] = creator.creator_brand_name or creator.full_name or creator.username
-            current_user.extra_metadata = meta
-            await db.commit()
-        except Exception as e_attr:
-            logger.info("Auto attribution notice on storefront visit: %s", e_attr)
 
     # Fetch this creator's published templates
     stmt = (
@@ -981,7 +1154,15 @@ async def get_public_creator_storefront(
         accepted_methods = list(raw_enabled) if raw_enabled else [creator.payout_method or "stripe", "razorpay"]
 
     has_valid_upi = bool(conn_status.get("upi"))
-    stripe_enabled = bool("stripe" in accepted_methods and (not strict_mode or conn_status.get("stripe")))
+    stripe_account_id = str(payout_details.get("stripe_account_id") or "")
+    stripe_checkout_connected = bool(
+        stripe_account_id.startswith("acct_")
+        and payout_details.get("stripe_details_submitted")
+        and payout_details.get("stripe_charges_enabled")
+    )
+    # A seller's static Payment Link remains available as a separate external
+    # option; it must not be presented as the connected-account API checkout.
+    stripe_enabled = bool("stripe" in accepted_methods and (not strict_mode or stripe_checkout_connected))
     razorpay_enabled = bool("razorpay" in accepted_methods and (not strict_mode or conn_status.get("razorpay")))
     # If the creator provided a verified UPI handle, enable Direct UPI automatically
     upi_enabled = bool(("upi" in accepted_methods or has_valid_upi) and (not strict_mode or has_valid_upi))
@@ -1010,64 +1191,54 @@ async def get_public_creator_storefront(
         if upi_enabled and "upi" not in public_accepted_methods:
             public_accepted_methods.append("upi")
 
+    # Storefront checkout uses order-bound Stripe/Razorpay only so platform
+    # commission cannot be bypassed with direct payment handles or links.
+    public_accepted_methods = [method for method in public_accepted_methods if method in {"stripe", "razorpay"}]
+
     public_payment_options = {
         "primary": creator.payout_method or "stripe",
         "accepted_methods": public_accepted_methods,
         "stripe": {
             "enabled": stripe_enabled,
             "connected": bool(conn_status.get("stripe")),
-            "payment_link": payout_details.get("stripe_payment_link"),
-            "email": creator.payout_stripe_email or payout_details.get("stripe_email"),
+            # Public payment links bypass checkout commission and order ownership.
+            "payment_link": None,
         },
         "razorpay": {
             "enabled": razorpay_enabled,
             "connected": bool(conn_status.get("razorpay")),
-            "vpa": creator.payout_razorpay_vpa or payout_details.get("razorpay_vpa"),
         },
         "paypal": {
-            "enabled": paypal_enabled,
-            "email": creator.payout_paypal_email or payout_details.get("paypal_email"),
-            "paypal_me": payout_details.get("paypal_me"),
+            "enabled": False,
         },
         "upi": {
-            "enabled": upi_enabled,
-            "connected": bool(conn_status.get("upi")),
-            "vpa": payout_details.get("upi_id") or creator.payout_razorpay_vpa,
+            "enabled": False,
         },
         "crypto": {
-            "enabled": bool("crypto" in accepted_methods and (not strict_mode or payout_details.get("crypto_address"))),
-            "currency": payout_details.get("crypto_currency", "USDT"),
-            "network": payout_details.get("crypto_network", "TRC20"),
-            "address": payout_details.get("crypto_address"),
+            "enabled": False,
         },
         "bank_transfer": {
-            "enabled": bank_enabled,
+            "enabled": False,
         },
         "wise": {
-            "enabled": bool("wise" in accepted_methods and (not strict_mode or payout_details.get("wise_email"))),
-            "email": payout_details.get("wise_email"),
+            "enabled": False,
         },
         "revolut": {
-            "enabled": bool("revolut" in accepted_methods and (not strict_mode or payout_details.get("revolut_tag"))),
-            "tag": payout_details.get("revolut_tag"),
+            "enabled": False,
         },
         "cashapp": {
-            "enabled": bool("cashapp" in accepted_methods and (not strict_mode or payout_details.get("cashapp_tag"))),
-            "tag": payout_details.get("cashapp_tag"),
+            "enabled": False,
         },
         "venmo": {
-            "enabled": bool("venmo" in accepted_methods and (not strict_mode or payout_details.get("venmo_tag"))),
-            "tag": payout_details.get("venmo_tag"),
+            "enabled": False,
         },
         "flutterwave": {
-            "enabled": bool("flutterwave" in accepted_methods and (not strict_mode or payout_details.get("flutterwave_id"))),
-            "id": payout_details.get("flutterwave_id"),
+            "enabled": False,
         },
         "paystack": {
-            "enabled": bool("paystack" in accepted_methods and (not strict_mode or payout_details.get("paystack_code"))),
-            "code": payout_details.get("paystack_code"),
+            "enabled": False,
         },
-        "custom_instructions": payout_details.get("custom_instructions"),
+        "custom_instructions": None,
     }
     
     # Map templates to TemplateResponse
@@ -1080,21 +1251,29 @@ async def get_public_creator_storefront(
             resp.developer_avatar = creator.creator_logo_url
         template_responses.append(resp)
 
-    is_bank_connected = bool(creator.is_payout_setup_completed and conn_status["any"])
+    is_bank_connected = bool(stripe_enabled or razorpay_enabled)
+    razorpay_last_error = str(payout_details.get("razorpay_last_error") or "").lower()
     payout_status_message = (
-        "Payout details are configured. Bank transfers are released after the creator confirms receipt."
+        "A connected Stripe or Razorpay account is ready for checkout."
         if is_bank_connected
-        else "Creator bank account or payment gateway is not connected yet. Direct purchases are temporarily paused."
+        else "Razorpay Route access is unavailable to the Site Studio platform account (403). This seller can accept checkout only through another connected gateway, such as Stripe."
+        if "403" in razorpay_last_error or "denied route access" in razorpay_last_error
+        else "Razorpay needs a Route linked account for storefront commission transfers. Reconnect Razorpay in creator payout settings."
+        if str(payout_details.get("razorpay_account_id") or "").startswith("fa_")
+        else "This creator has not connected Stripe or Razorpay yet. Purchases are temporarily paused."
     )
 
     return CreatorPublicStorefrontResponse(
         creator_id=str(creator.id),
+        has_creator_store=bool(creator.creator_store_slug and creator.is_creator_onboarding_completed),
         brand_name=brand_name,
         creator_name=creator.full_name or creator.username,
         store_slug=creator.creator_store_slug or clean_slug,
         tagline=creator.creator_tagline or "Curated premium templates tailored for production deployment.",
         bio=creator.creator_bio or "Official creator storefront on AI Site Studio.",
-        support_email=creator.creator_support_email or creator.email,
+        # Do not expose the creator's login email unless they explicitly publish
+        # it as their storefront support address.
+        support_email=creator.creator_support_email,
         website=creator.creator_website,
         logo_url=creator.creator_logo_url or creator.avatar_url,
         banner_url=creator.creator_banner_url,
@@ -1122,7 +1301,6 @@ async def get_creator_customers(
     """
     List all clients and customers registered under or purchased from this creator.
     """
-    creator_id_str = str(current_user.id)
     creator_slug = current_user.creator_store_slug or ""
 
     # 1. Users whose attribution marks them as a client of this creator

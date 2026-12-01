@@ -62,8 +62,8 @@ export default function MarketplaceRetailHub({
       {/* Top Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-border/40">
         <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-[#c89666]/15 border border-[#c89666]/30 flex items-center justify-center shrink-0">
-            <ShoppingBag className="w-5 h-5 text-[#dfb180]" />
+          <div className="w-10 h-10 rounded-xl bg-[#fff3ed] border border-[#f94406]/25 flex items-center justify-center shrink-0">
+            <ShoppingBag className="w-5 h-5 text-[#f94406]" />
           </div>
           <div>
             <h3 className="font-extrabold text-xl text-foreground">Marketplace Retailing Hub</h3>
@@ -93,22 +93,22 @@ export default function MarketplaceRetailHub({
 
       {/* Privilege Status Banner */}
       {canRetail ? (
-        <div className="flex items-center justify-between gap-3 p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-xs">
+        <div className="flex items-center justify-between gap-3 p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs">
           <div className="flex items-center gap-2.5">
-            <Crown className="w-5 h-5 text-emerald-400 shrink-0" />
+            <Crown className="w-5 h-5 text-emerald-600 shrink-0" />
             <div>
               <strong className="font-bold">⚡ Extreme Plan Retailing Privilege Active:</strong>
-              <span className="text-emerald-200/90 ml-1">
+              <span className="text-emerald-700 ml-1">
                 You hold an active license to retail unlimited AI-generated websites directly to buyers across the globe.
               </span>
             </div>
           </div>
-          <span className="text-[10px] font-black uppercase tracking-wider px-2.5 py-1 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 shrink-0">
+          <span className="text-[10px] font-black uppercase tracking-wider px-2.5 py-1 rounded bg-emerald-100 text-emerald-800 border border-emerald-300 shrink-0">
             Extreme Retailer Active
           </span>
         </div>
       ) : (
-        <div className="p-6 rounded-2xl bg-gradient-to-br from-[#c89666]/15 via-black/40 to-emerald-500/10 border border-[#c89666]/30 text-center space-y-4">
+        <div className="p-6 rounded-2xl bg-[#fff8f4] border border-[#f94406]/25 text-center space-y-4">
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-xs font-bold">
             <Crown className="w-4 h-4" />
             <span>Exclusive Extreme Plan Privilege</span>
@@ -123,17 +123,17 @@ export default function MarketplaceRetailHub({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 max-w-2xl mx-auto pt-2 text-left">
-            <div className="p-3.5 rounded-xl bg-black/40 border border-white/5 space-y-1">
+            <div className="p-3.5 rounded-xl bg-white border border-zinc-200 space-y-1 shadow-xs">
               <ShoppingBag className="w-4 h-4 text-emerald-400" />
               <h6 className="text-xs font-bold text-foreground">Sell Unlimited Sites</h6>
               <p className="text-[11px] text-muted-foreground">List as many generated templates as you want and set your custom USD price.</p>
             </div>
-            <div className="p-3.5 rounded-xl bg-black/40 border border-white/5 space-y-1">
+            <div className="p-3.5 rounded-xl bg-white border border-zinc-200 space-y-1 shadow-xs">
               <Zap className="w-4 h-4 text-emerald-400" />
               <h6 className="text-xs font-bold text-foreground">1,000 AI Credits / Mo</h6>
               <p className="text-[11px] text-muted-foreground">Continuous compute power to synthesize complete multi-page websites.</p>
             </div>
-            <div className="p-3.5 rounded-xl bg-black/40 border border-white/5 space-y-1">
+            <div className="p-3.5 rounded-xl bg-white border border-zinc-200 space-y-1 shadow-xs">
               <Coins className="w-4 h-4 text-emerald-400" />
               <h6 className="text-xs font-bold text-foreground">Direct Creator Payouts</h6>
               <p className="text-[11px] text-muted-foreground">Receive automated payouts directly to your bank account or Stripe.</p>
@@ -159,9 +159,9 @@ export default function MarketplaceRetailHub({
         <div className="flex items-center justify-between">
           <div>
             <h4 className="text-base font-bold text-foreground flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-[#dfb180]" />
+              <Sparkles className="w-4 h-4 text-[#f94406]" />
               <span>AI-Generated Websites Ready to Retail</span>
-              <span className="px-2 py-0.5 rounded-full bg-[#c89666]/20 text-[#dfb180] text-[10px] font-bold">
+              <span className="px-2 py-0.5 rounded-full bg-[#fff3ed] text-[#f94406] border border-[#f94406]/20 text-[10px] font-bold">
                 {readyToRetail.length}
               </span>
             </h4>
@@ -172,9 +172,9 @@ export default function MarketplaceRetailHub({
         </div>
 
         {readyToRetail.length === 0 ? (
-          <div className="p-8 text-center rounded-2xl border border-dashed border-border/50 bg-card/20 space-y-3">
-            <div className="w-12 h-12 rounded-2xl bg-card border border-border/40 flex items-center justify-center mx-auto text-muted-foreground">
-              <Cpu className="w-6 h-6 text-[#dfb180]" />
+          <div className="p-8 text-center rounded-2xl border border-dashed border-border/50 bg-[#f7f7f5] space-y-3">
+            <div className="w-12 h-12 rounded-2xl bg-white border border-black/10 flex items-center justify-center mx-auto text-[#f94406]">
+              <Cpu className="w-6 h-6 text-[#f94406]" />
             </div>
             <div className="space-y-1">
               <h5 className="text-sm font-bold text-foreground">No Unlisted Generated Websites</h5>
@@ -184,7 +184,8 @@ export default function MarketplaceRetailHub({
             </div>
             <Link
               href="/studio"
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#c89666] hover:bg-[#dfb180] text-black text-xs font-bold transition-colors"
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-gradient-to-r from-[#f94406] to-[#ff6b2b] hover:opacity-95 text-white text-xs font-semibold transition-colors"
+              style={{ color: "#ffffff" }}
             >
               <Sparkles className="w-3.5 h-3.5" />
               <span>Open Studio Creator</span>
@@ -195,10 +196,10 @@ export default function MarketplaceRetailHub({
             {readyToRetail.map((item) => (
               <div
                 key={item.id}
-                className="rounded-2xl border border-border/50 bg-card/40 hover:border-[#c89666]/40 transition-all p-4 flex flex-col justify-between space-y-3 group"
+                className="rounded-2xl border border-black/[0.08] bg-white hover:border-[#f94406]/40 transition-all p-4 flex flex-col justify-between space-y-3 group shadow-xs"
               >
                 <div className="space-y-3">
-                  <div className="aspect-video rounded-xl overflow-hidden bg-black/60 relative border border-white/5">
+                  <div className="aspect-video rounded-xl overflow-hidden bg-[#edf1f5] relative border border-zinc-200">
                     {item.thumbnail_url ? (
                       <img
                         src={item.thumbnail_url}
@@ -210,7 +211,7 @@ export default function MarketplaceRetailHub({
                         💻
                       </div>
                     )}
-                    <span className="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-black/70 backdrop-blur text-[9px] font-bold text-[#dfb180] border border-white/10 uppercase">
+                    <span className="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-black/70 backdrop-blur text-[9px] font-bold text-white border border-white/10 uppercase">
                       {item.framework || "HTML"}
                     </span>
                   </div>
@@ -237,7 +238,7 @@ export default function MarketplaceRetailHub({
                   <button
                     type="button"
                     onClick={() => onRetailClick(item)}
-                    className="px-3.5 py-1.5 rounded-lg bg-gradient-to-r from-[#c89666] to-[#b5804f] text-[#09090b] text-xs font-bold flex items-center gap-1.5 hover:opacity-95 transition cursor-pointer shadow-sm"
+                    className="px-3.5 py-1.5 rounded-lg bg-gradient-to-r from-[#f94406] to-[#ff6b2b] text-white text-xs font-bold flex items-center gap-1.5 hover:opacity-95 transition cursor-pointer shadow-sm"
                   >
                     <ShoppingBag className="w-3.5 h-3.5" />
                     <span>Retail Site</span>
@@ -276,7 +277,7 @@ export default function MarketplaceRetailHub({
                 className="rounded-2xl border border-emerald-500/20 bg-emerald-500/[0.03] p-4 flex flex-col justify-between space-y-3"
               >
                 <div className="space-y-3">
-                  <div className="aspect-video rounded-xl overflow-hidden bg-black/60 relative border border-white/5">
+                  <div className="aspect-video rounded-xl overflow-hidden bg-[#edf1f5] relative border border-zinc-200">
                     {listing.thumbnail_url ? (
                       <img
                         src={listing.thumbnail_url}
@@ -288,7 +289,7 @@ export default function MarketplaceRetailHub({
                         🛍️
                       </div>
                     )}
-                    <span className="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px] font-black border border-emerald-500/30">
+                    <span className="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-white/95 text-emerald-700 text-[10px] font-black border border-emerald-200 shadow-xs">
                       ${Number(listing.price || 0).toFixed(2)} USD
                     </span>
                   </div>
@@ -306,7 +307,7 @@ export default function MarketplaceRetailHub({
                 <div className="pt-2 border-t border-border/30 flex items-center justify-between gap-2">
                   <Link
                     href={`/marketplace/${listing.slug || listing.id}`}
-                    className="text-xs font-bold text-emerald-400 hover:text-emerald-300 inline-flex items-center gap-1"
+                    className="text-xs font-bold text-emerald-700 hover:text-emerald-800 inline-flex items-center gap-1"
                   >
                     <span>Live on Marketplace</span>
                     <ExternalLink className="w-3 h-3" />

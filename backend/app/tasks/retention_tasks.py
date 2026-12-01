@@ -11,6 +11,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import AsyncSessionLocal
 from app.models.template import Template
+from app.models.user import User
+from app.models.withdrawal_request import WithdrawalRequest, WithdrawalStatus
 from app.services.template_service import TemplateService
 from app.core.celery_app import celery_app
 
@@ -23,6 +25,7 @@ async def purge_expired_trash_async() -> int:
     and permanently deletes them from storage, vectors, and database.
     """
     purged_count = 0
+    failed_ids = []
     now = datetime.now(timezone.utc)
     thirty_days_ago = now - timedelta(days=30)
 
@@ -46,15 +49,22 @@ async def purge_expired_trash_async() -> int:
                     logger.info(f"Permanently purged expired template/draft: {t_id}")
                 except Exception as e:
                     logger.error(f"Failed to permanently purge template {t_id}: {e}")
+                    failed_ids.append(str(t_id))
 
+            if failed_ids:
+                raise RuntimeError(f"Could not purge {len(failed_ids)} expired template records.")
             logger.info(f"Purge expired trash completed. Purged {purged_count} records.")
         except Exception as e:
             logger.error(f"Error during expired trash purge: {e}")
+            raise
 
     return purged_count
 
 
-@celery_app.task(name="app.tasks.retention_tasks.purge_expired_trash_task")
+@celery_app.task(
+    name="app.tasks.retention_tasks.purge_expired_trash_task",
+    autoretry_for=(Exception,), retry_backoff=True, retry_kwargs={"max_retries": 3},
+)
 def purge_expired_trash_task() -> int:
     """Celery scheduled task wrapper for trash purge."""
     return asyncio.run(purge_expired_trash_async())
@@ -77,10 +87,29 @@ async def purge_expired_preview_sessions_async() -> int:
         except Exception as e:
             await db.rollback()
             logger.error(f"Error purging expired preview sessions: {e}")
+            raise
     return purged
 
 
-@celery_app.task(name="app.tasks.retention_tasks.purge_expired_preview_sessions_task")
+async def stop_expired_demo_backends_async() -> int:
+    """Stop stale demo containers and remove their isolated networks and volumes."""
+    from app.services.studio_runtime import studio_runtime
+
+    return await asyncio.to_thread(studio_runtime.stop_expired_demo_previews)
+
+
+@celery_app.task(
+    name="app.tasks.retention_tasks.stop_expired_demo_backends_task",
+    autoretry_for=(Exception,), retry_backoff=True, retry_kwargs={"max_retries": 3},
+)
+def stop_expired_demo_backends_task() -> int:
+    return asyncio.run(stop_expired_demo_backends_async())
+
+
+@celery_app.task(
+    name="app.tasks.retention_tasks.purge_expired_preview_sessions_task",
+    autoretry_for=(Exception,), retry_backoff=True, retry_kwargs={"max_retries": 3},
+)
 def purge_expired_preview_sessions_task() -> int:
     return asyncio.run(purge_expired_preview_sessions_async())
 
@@ -103,10 +132,52 @@ async def purge_stale_telemetry_logs_async() -> int:
         except Exception as e:
             await db.rollback()
             logger.error(f"Error purging stale tamper alerts: {e}")
+            raise
     return purged
 
 
-@celery_app.task(name="app.tasks.retention_tasks.purge_stale_telemetry_logs_task")
+@celery_app.task(
+    name="app.tasks.retention_tasks.purge_stale_telemetry_logs_task",
+    autoretry_for=(Exception,), retry_backoff=True, retry_kwargs={"max_retries": 3},
+)
 def purge_stale_telemetry_logs_task() -> int:
     return asyncio.run(purge_stale_telemetry_logs_async())
+
+
+async def clear_closed_account_withdrawal_details_async() -> int:
+    """Clear payout snapshots once a closed account's withdrawal is settled."""
+    cleared = 0
+    async with AsyncSessionLocal() as db:
+        try:
+            result = await db.execute(
+                select(WithdrawalRequest)
+                .join(User, WithdrawalRequest.seller_id == User.id)
+                .where(
+                    User.is_active.is_(False),
+                    User.email.like("anonymized_%@privacy.local"),
+                    WithdrawalRequest.status.in_([WithdrawalStatus.PAID, WithdrawalStatus.REJECTED]),
+                )
+                .limit(1000)
+            )
+            for withdrawal in result.scalars().all():
+                withdrawal.bank_name = None
+                withdrawal.account_number = None
+                withdrawal.ifsc_code = None
+                withdrawal.account_holder_name = None
+                cleared += 1
+            await db.commit()
+            logger.info("Cleared payout details from %d settled closed-account withdrawal records.", cleared)
+        except Exception as exc:
+            await db.rollback()
+            logger.error("Failed clearing settled closed-account withdrawal details (%s)", type(exc).__name__)
+            raise
+    return cleared
+
+
+@celery_app.task(
+    name="app.tasks.retention_tasks.clear_closed_account_withdrawal_details_task",
+    autoretry_for=(Exception,), retry_backoff=True, retry_kwargs={"max_retries": 3},
+)
+def clear_closed_account_withdrawal_details_task() -> int:
+    return asyncio.run(clear_closed_account_withdrawal_details_async())
 

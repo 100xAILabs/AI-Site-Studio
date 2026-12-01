@@ -681,16 +681,16 @@ export default function StudioDeployPage() {
       <main>
         {/* Breadcrumb Navigation & Back to Dashboard */}
         <div className="deploy-top-bar">
-          <div className="flex items-center gap-2 text-xs text-zinc-400 font-medium">
+          <div className="flex items-center gap-2 text-xs text-[#52525b] font-medium">
             <Link to="/studio" className="deploy-crumb-link">
               <ArrowLeft className="h-3.5 w-3.5" /> Studio Creator
             </Link>
             <span className="text-zinc-600">/</span>
-            <span className="font-semibold text-zinc-200 truncate max-w-[220px]">
+            <span className="font-semibold text-[#111111] truncate max-w-[220px]">
               {displayTitle}
             </span>
             <span className="text-zinc-600">/</span>
-            <span className="text-[#dfb180] font-bold">Deploy to Cloud</span>
+            <span className="text-[#f94406] font-bold">Deploy to Cloud</span>
           </div>
 
           <Link to="/dashboard?tab=deployments" className="deploy-back-btn">
@@ -726,30 +726,30 @@ export default function StudioDeployPage() {
 
         {/* Creator Deployment Engine Active Banner */}
         {creatorSlugParam && (
-          <div className="p-4 rounded-2xl bg-gradient-to-r from-[#dfb180]/15 via-purple-500/10 to-[#dfb180]/10 border border-[#dfb180]/35 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-lg">
+          <div className="p-4 rounded-2xl bg-[#fff8f4] border border-[#f94406]/25 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm">
             <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-[#dfb180]/20 border border-[#dfb180]/30 flex items-center justify-center text-[#dfb180] font-bold text-base shrink-0">
+              <div className="w-10 h-10 rounded-xl bg-[#fff3ed] border border-[#f94406]/25 flex items-center justify-center text-[#f94406] font-bold text-base shrink-0">
                 ✦
               </div>
               <div>
                 <div className="flex items-center gap-2">
-                  <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-[#dfb180] text-[#121620]">
+                  <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-[#f94406] text-white">
                     Creator Branding Engine
                   </span>
-                  <span className="text-xs text-[#dfb180] font-semibold">Storefront @{creatorSlugParam}</span>
+                  <span className="text-xs text-[#f94406] font-semibold">Storefront @{creatorSlugParam}</span>
                 </div>
-                <h3 className="text-sm font-bold text-white mt-0.5">
+                <h3 className="text-sm font-bold text-[#111111] mt-0.5">
                   Publishing with Verified Creator Signature Badge
                 </h3>
-                <p className="text-xs text-zinc-300 leading-relaxed">
-                  Your deployed live website will automatically showcase the gold signature badge: <strong className="text-[#dfb180]">&quot;Deployed by {creatorSlugParam}&quot;</strong> linking back to the creator&apos;s storefront.
+                <p className="text-xs text-[#52525b] leading-relaxed">
+                  Your deployed live website will automatically showcase the gold signature badge: <strong className="text-[#f94406]">&quot;Deployed by {creatorSlugParam}&quot;</strong> linking back to the creator&apos;s storefront.
                 </p>
               </div>
             </div>
             <Link
               to={`/creator/${creatorSlugParam}`}
               target="_blank"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-white border border-white/15 text-xs font-medium shrink-0 transition-all"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-[#fff3ed] text-[#111111] border border-zinc-200 text-xs font-semibold shrink-0 transition-all"
             >
               <span>Visit Storefront</span>
               <ArrowRight className="w-3.5 h-3.5" />
@@ -794,7 +794,7 @@ export default function StudioDeployPage() {
                 onClick={() => setSelectedTemplateCategory("studio")}
                 className={`deploy-filter-btn ${selectedTemplateCategory === "studio" ? "active" : ""}`}
               >
-                <Cpu className="w-3.5 h-3.5 text-[#dfb180]" />
+                <Cpu className="w-3.5 h-3.5 text-[#f94406]" />
                 Automated Studio ({studioCount})
               </button>
               <button
@@ -810,7 +810,7 @@ export default function StudioDeployPage() {
             {/* Projects Grid (2-Column Responsive, Word-Break & No Text Overflow) */}
             {templatesLoading ? (
               <div className="p-10 text-center rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--surface-secondary))] flex items-center justify-center gap-2 text-xs text-[hsl(var(--muted-foreground))]">
-                <RefreshCw className="h-4 w-4 animate-spin text-[#dfb180]" />
+                <RefreshCw className="h-4 w-4 animate-spin text-[#f94406]" />
                 <span>Loading your projects...</span>
               </div>
             ) : filteredDeployableTemplates.length === 0 ? (
@@ -836,7 +836,7 @@ export default function StudioDeployPage() {
                           ) : tpl.isCustomized ? (
                             <Palette className="w-5 h-5 text-amber-500" />
                           ) : (
-                            <Cpu className="w-5 h-5 text-[#dfb180]" />
+                            <Cpu className="w-5 h-5 text-[#f94406]" />
                           )}
                         </div>
                         <div className="flex-1 min-w-0">
@@ -850,7 +850,7 @@ export default function StudioDeployPage() {
                                 ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25"
                                 : tpl.isCustomized
                                 ? "bg-amber-500/10 text-amber-600 dark:text-amber-300 border border-amber-500/25"
-                                : "bg-[#c89666]/15 text-[#b5804f] dark:text-[#dfb180] border border-[#c89666]/30"
+                                : "bg-[#fff3ed] text-[#f94406] border border-[#f94406]/25"
                             }`}>
                               {tpl.originCategory === "purchased" ? "Purchased" : tpl.isCustomized ? "Customized" : "Automated Studio"}
                             </span>
@@ -865,7 +865,7 @@ export default function StudioDeployPage() {
                       </div>
 
                       <div className="deploy-project-footer">
-                        <span className={isSelected ? "text-[#b5804f] dark:text-[#dfb180] font-bold" : "text-[hsl(var(--muted-foreground))]"}>
+                        <span className={isSelected ? "text-[#f94406] font-bold" : "text-[hsl(var(--muted-foreground))]"}>
                           {isSelected ? "Selected for Deploy" : "Click to select"}
                         </span>
                         <div className="flex items-center gap-2">
@@ -873,14 +873,14 @@ export default function StudioDeployPage() {
                             <Link
                               to={tpl.studio_edit_url || `/preview?template=${encodeURIComponent(tpl.custom_draft_id || tpl.id)}&mode=live`}
                               onClick={(e) => e.stopPropagation()}
-                              className="px-2 py-1 rounded-md bg-white/5 hover:bg-white/15 border border-white/10 text-[10px] font-bold text-[#dfb180] inline-flex items-center gap-1 transition"
+                              className="px-2 py-1 rounded-md bg-[#fff3ed] hover:bg-[#ffe7dc] border border-[#f94406]/25 text-[10px] font-bold text-[#f94406] inline-flex items-center gap-1 transition"
                             >
                               <Code2 className="w-3 h-3" />
                               <span>Edit in Studio</span>
                             </Link>
                           )}
                           <div className={`deploy-select-indicator ${isSelected ? "selected" : ""}`}>
-                            {isSelected && <Check className="w-3 h-3 text-[#171717] stroke-[3]" />}
+                            {isSelected && <Check className="w-3 h-3 text-white stroke-[3]" />}
                           </div>
                         </div>
                       </div>
@@ -898,7 +898,7 @@ export default function StudioDeployPage() {
                 <span className="deploy-step-badge">2</span>
                 <span>Project Subdomain &amp; Live Address</span>
               </div>
-              <span className="text-xs text-zinc-400 font-medium">Studio Edge Deployment</span>
+              <span className="text-xs text-[#52525b] font-medium">Studio Edge Deployment</span>
             </div>
 
             {/* Mode Selector Tabs: Free Subdomain vs Configured Domains from Website */}
@@ -908,14 +908,14 @@ export default function StudioDeployPage() {
                 className={`deploy-domain-choice-card ${domainMode === "subdomain" ? "selected" : ""}`}
               >
                 <div className="flex items-center gap-2.5">
-                  <Zap className="w-4 h-4 text-[#dfb180]" />
+                  <Zap className="w-4 h-4 text-[#f94406]" />
                   <div>
                     <div className="deploy-domain-choice-title">Free Staging Subdomain</div>
                     <div className="deploy-domain-choice-sub">*.site-studio.live (Included)</div>
                   </div>
                 </div>
                 <div className={`deploy-select-indicator ${domainMode === "subdomain" ? "selected" : ""}`}>
-                  {domainMode === "subdomain" && <Check className="w-3 h-3 text-[#171717] stroke-[3]" />}
+                  {domainMode === "subdomain" && <Check className="w-3 h-3 text-white stroke-[3]" />}
                 </div>
               </div>
 
@@ -933,7 +933,7 @@ export default function StudioDeployPage() {
                   </div>
                 </div>
                 <div className={`deploy-select-indicator ${domainMode === "configured" ? "selected" : ""}`}>
-                  {domainMode === "configured" && <Check className="w-3 h-3 text-[#171717] stroke-[3]" />}
+                  {domainMode === "configured" && <Check className="w-3 h-3 text-white stroke-[3]" />}
                 </div>
               </div>
             </div>
@@ -962,7 +962,7 @@ export default function StudioDeployPage() {
                     Only lowercase letters, numbers, and hyphens.
                   </p>
                   {subdomainStatus.checking && (
-                    <div className="flex items-center gap-1.5 text-xs text-[#b5804f] dark:text-[#dfb180] font-semibold">
+                    <div className="flex items-center gap-1.5 text-xs text-[#f94406] font-semibold">
                       <RefreshCw className="h-3 w-3 animate-spin" />
                       <span>Checking live availability...</span>
                     </div>
@@ -989,9 +989,9 @@ export default function StudioDeployPage() {
                             key={i}
                             type="button"
                             onClick={() => setProjectName(sug)}
-                            className="px-3 py-1 rounded-lg bg-[hsl(var(--surface-secondary))] hover:bg-[hsl(var(--muted))] border border-[hsl(var(--border))] hover:border-[#c89666] text-[#b5804f] dark:text-[#dfb180] text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
+                            className="px-3 py-1 rounded-lg bg-[hsl(var(--surface-secondary))] hover:bg-[hsl(var(--muted))] border border-[hsl(var(--border))] hover:border-[#f94406] text-[#f94406] text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
                           >
-                            <Sparkles className="h-3 w-3 text-[#dfb180]" />
+                            <Sparkles className="h-3 w-3 text-[#f94406]" />
                             <span>{sug}</span>
                           </button>
                         ))}
@@ -1011,7 +1011,7 @@ export default function StudioDeployPage() {
 
                 {domainsLoading ? (
                   <div className="p-6 text-center rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--surface-secondary))] flex items-center justify-center gap-2 text-xs text-[hsl(var(--muted-foreground))]">
-                    <RefreshCw className="h-4 w-4 animate-spin text-[#dfb180]" />
+                    <RefreshCw className="h-4 w-4 animate-spin text-[#f94406]" />
                     <span>Loading your configured domains...</span>
                   </div>
                 ) : configuredDomains.length === 0 ? (
@@ -1027,7 +1027,7 @@ export default function StudioDeployPage() {
                     </div>
                     <Link
                       to="/dashboard?tab=deployments"
-                      className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[hsl(var(--card))] hover:bg-[hsl(var(--muted))] border border-[hsl(var(--border))] text-[#b5804f] dark:text-[#dfb180] font-bold text-xs transition"
+                      className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[hsl(var(--card))] hover:bg-[hsl(var(--muted))] border border-[hsl(var(--border))] text-[#f94406] font-bold text-xs transition"
                     >
                       <span>Manage &amp; Configure Domains in Dashboard</span>
                       <ArrowRight className="h-3.5 w-3.5" />
@@ -1061,7 +1061,7 @@ export default function StudioDeployPage() {
                           </div>
 
                           <div className={`deploy-select-indicator ${isChosen ? "selected" : ""}`}>
-                            {isChosen && <Check className="w-3 h-3 text-[#171717] stroke-[3]" />}
+                            {isChosen && <Check className="w-3 h-3 text-white stroke-[3]" />}
                           </div>
                         </div>
                       );
@@ -1093,7 +1093,7 @@ export default function StudioDeployPage() {
                   {targetIdentifier && targetIdentifier !== "studio-project" && (
                     <Link
                       to={`/preview?template=${encodeURIComponent(targetIdentifier)}&mode=live`}
-                      className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/15 text-[#dfb180] font-bold text-[11px] inline-flex items-center gap-1 border border-[#dfb180]/30 transition"
+                      className="px-2 py-0.5 rounded bg-[#fff3ed] hover:bg-[#ffe7dc] text-[#f94406] font-bold text-[11px] inline-flex items-center gap-1 border border-[#f94406]/25 transition"
                     >
                       <Code2 className="w-3 h-3" />
                       <span>Edit Code</span>
@@ -1103,7 +1103,7 @@ export default function StudioDeployPage() {
               </div>
               <div className="deploy-summary-row">
                 <span className="deploy-summary-label">Live Address:</span>
-                <span className="font-mono font-bold text-[#b5804f] dark:text-[#dfb180]">
+                <span className="font-mono font-bold text-[#f94406]">
                   {domainMode === "configured" && selectedConfiguredDomain
                     ? `https://${selectedConfiguredDomain}`
                     : `https://${projectName || "my-website"}.site-studio.live`}
@@ -1132,15 +1132,15 @@ export default function StudioDeployPage() {
             </div>
 
             {/* Studio Token Balance & Pay-As-You-Go Deployment Option */}
-            <div className="mt-4 p-4 rounded-xl border border-[#dfb180]/30 bg-black/30 space-y-3 text-xs">
+            <div className="mt-4 p-4 rounded-xl border border-[#f94406]/25 bg-[#fff8f4] space-y-3 text-xs">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5">
-                  <div className="w-8 h-8 rounded-lg bg-[#dfb180]/15 border border-[#dfb180]/30 flex items-center justify-center text-[#dfb180]">
+                  <div className="w-8 h-8 rounded-lg bg-[#fff3ed] border border-[#f94406]/25 flex items-center justify-center text-[#f94406]">
                     <Coins className="w-4 h-4" />
                   </div>
                   <div>
                     <div className="font-bold text-[hsl(var(--foreground))]">
-                      Studio Token Balance: <span className="text-[#dfb180] font-mono">{user?.ai_credits ?? 0} Tokens</span>
+                      Studio Token Balance: <span className="text-[#f94406] font-mono">{user?.ai_credits ?? 0} Tokens</span>
                     </div>
                     <p className="text-[11px] text-[hsl(var(--muted-foreground))]">
                       Use tokens to edit code &amp; deploy websites anytime — no monthly subscription required.
@@ -1151,19 +1151,19 @@ export default function StudioDeployPage() {
                 <button
                   type="button"
                   onClick={() => setShowBuyTokensInline((v) => !v)}
-                  className="px-3 py-1.5 rounded-lg bg-[#dfb180]/15 hover:bg-[#dfb180]/25 text-[#dfb180] border border-[#dfb180]/40 font-bold text-xs inline-flex items-center gap-1.5 transition cursor-pointer shrink-0"
+                  className="px-3 py-1.5 rounded-lg bg-[#fff3ed] hover:bg-[#ffe7dc] text-[#f94406] border border-[#f94406]/30 font-bold text-xs inline-flex items-center gap-1.5 transition cursor-pointer shrink-0"
                 >
                   <Coins className="w-3.5 h-3.5" />
                   <span>{showBuyTokensInline ? "Hide Token Packs" : "Buy Tokens (No Subscription)"}</span>
                 </button>
               </div>
 
-              <label className="flex items-center gap-2.5 pt-2 border-t border-white/10 cursor-pointer select-none">
+              <label className="flex items-center gap-2.5 pt-2 border-t border-zinc-200 cursor-pointer select-none">
                 <input
                   type="checkbox"
                   checked={deployWithTokens}
                   onChange={(e) => setDeployWithTokens(e.target.checked)}
-                  className="rounded text-[#c89666] focus:ring-0"
+                  className="rounded text-[#f94406] focus:ring-0"
                 />
                 <span className="text-[hsl(var(--foreground))] font-medium">
                   {hasPaidSubscription
@@ -1183,15 +1183,15 @@ export default function StudioDeployPage() {
                       key={pack.id}
                       type="button"
                       onClick={() => navigate(`/checkout?pack=${pack.id}`)}
-                      className="p-3 rounded-xl border border-white/10 hover:border-[#dfb180] bg-white/5 hover:bg-[#dfb180]/10 text-left transition cursor-pointer flex items-center justify-between"
+                      className="p-3 rounded-xl border border-zinc-200 hover:border-[#f94406] bg-white hover:bg-[#fff3ed] text-left transition cursor-pointer flex items-center justify-between"
                     >
                       <div>
-                        <div className="text-[10px] uppercase tracking-wider text-zinc-400 font-bold">{pack.label}</div>
-                        <div className="font-bold text-sm text-white">{pack.credits} Tokens</div>
+                        <div className="text-[10px] uppercase tracking-wider text-[#52525b] font-bold">{pack.label}</div>
+                        <div className="font-bold text-sm text-[#111111]">{pack.credits} Tokens</div>
                       </div>
                       <div className="text-right">
-                        <div className="font-mono font-extrabold text-[#dfb180]">{pack.price}</div>
-                        <div className="text-[10px] text-emerald-400 font-semibold">One-time</div>
+                        <div className="font-mono font-extrabold text-[#f94406]">{pack.price}</div>
+                        <div className="text-[10px] text-emerald-600 font-semibold">One-time</div>
                       </div>
                     </button>
                   ))}
@@ -1261,7 +1261,7 @@ export default function StudioDeployPage() {
               <div key={idx} className="deploy-domain-card">
                 <div>
                   <div className="flex items-center justify-between">
-                    <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-[#c89666]/15 text-[#b5804f] dark:text-[#dfb180] border border-[#c89666]/30">
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-[#fff3ed] text-[#f94406] border border-[#f94406]/25">
                       {sug.tag}
                     </span>
                     <span className="text-[10px] text-[hsl(var(--muted-foreground))] font-medium">
@@ -1291,7 +1291,7 @@ export default function StudioDeployPage() {
                   <button
                     type="button"
                     onClick={() => handleOpenBuyDomain(sug.name)}
-                    className="flex-1 py-2 px-3 rounded-lg bg-[#c89666] hover:bg-[#dfb180] text-[#171717] text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer"
+                    className="flex-1 py-2 px-3 rounded-lg bg-[#f94406] hover:bg-[#e03c04] text-white text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer"
                   >
                     <ShoppingCart className="h-3.5 w-3.5" />
                     <span>Buy Domain</span>
@@ -1316,13 +1316,13 @@ export default function StudioDeployPage() {
                     handleOpenBuyDomain(customSearchDomain);
                   }
                 }}
-                className="px-3.5 py-2 text-xs rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] text-[hsl(var(--foreground))] font-mono outline-none focus:border-[#c89666] w-full sm:w-64"
+                className="px-3.5 py-2 text-xs rounded-xl border border-[hsl(var(--border))] bg-[hsl(var(--card))] text-[hsl(var(--foreground))] font-mono outline-none focus:border-[#f94406] w-full sm:w-64"
               />
               <button
                 type="button"
                 disabled={!customSearchDomain}
                 onClick={() => handleOpenBuyDomain(customSearchDomain)}
-                className="px-4 py-2 rounded-xl bg-[#c89666] hover:bg-[#dfb180] text-[#171717] font-bold text-xs disabled:opacity-50 transition cursor-pointer shrink-0"
+                className="px-4 py-2 rounded-xl bg-[#f94406] hover:bg-[#e03c04] text-white font-bold text-xs disabled:opacity-50 transition cursor-pointer shrink-0"
               >
                 Check &amp; Buy
               </button>
@@ -1336,7 +1336,7 @@ export default function StudioDeployPage() {
             <div className="deploy-modal-dialog-dark space-y-4" onClick={(e) => e.stopPropagation()}>
               <div className="flex items-center justify-between border-b border-[hsl(var(--border))] pb-3">
                 <div className="flex items-center gap-2.5">
-                  <div className="w-8 h-8 rounded-lg bg-[#c89666]/15 text-[#b5804f] dark:text-[#dfb180] flex items-center justify-center font-bold">
+                  <div className="w-8 h-8 rounded-lg bg-[#fff3ed] text-[#f94406] flex items-center justify-center font-bold">
                     <Globe className="h-4 w-4" />
                   </div>
                   <div>
@@ -1355,14 +1355,14 @@ export default function StudioDeployPage() {
 
               <div className="space-y-4 text-xs">
                 {/* Domain & Live Quote Banner */}
-                <div className="p-3.5 rounded-xl border border-[#c89666]/30 bg-[#c89666]/10 flex items-center justify-between">
+                <div className="p-3.5 rounded-xl border border-[#f94406]/25 bg-[#fff8f4] flex items-center justify-between">
                   <div>
                     <div className="font-mono font-bold text-sm text-[hsl(var(--foreground))]">{selectedDomainToBuy}</div>
                     <div className="text-[11px] text-[hsl(var(--muted-foreground))] mt-0.5 font-medium">1-Year Registration &bull; Instant DNS Integration</div>
                   </div>
                   <div className="text-right">
                     {domainQuoteLoading ? (
-                      <RefreshCw className="h-4 w-4 animate-spin text-[#dfb180]" />
+                      <RefreshCw className="h-4 w-4 animate-spin text-[#f94406]" />
                     ) : domainQuote ? (
                       <div>
                         <div className="text-emerald-600 dark:text-emerald-400 font-bold text-base font-mono">
@@ -1512,7 +1512,7 @@ export default function StudioDeployPage() {
                         setAgreementAcceptedAt(new Date().toISOString());
                         setAcceptedDomainTerms(e.target.checked);
                       }}
-                      className="mt-0.5 rounded text-[#c89666] focus:ring-0"
+                      className="mt-0.5 rounded text-[#f94406] focus:ring-0"
                     />
                     <span>
                       I authorize registration of <strong>{selectedDomainToBuy}</strong> for 1 year at the quoted price. I accept the ICANN and GoDaddy registration agreements.
@@ -1533,7 +1533,7 @@ export default function StudioDeployPage() {
                     type="button"
                     disabled={domainQuoteLoading}
                     onClick={handleConfirmDomainCheckout}
-                    className="flex-1 py-2.5 rounded-xl bg-[#c89666] hover:bg-[#dfb180] disabled:opacity-50 text-black font-bold text-xs flex items-center justify-center gap-2 shadow-md transition cursor-pointer"
+                    className="flex-1 py-2.5 rounded-xl bg-[#f94406] hover:bg-[#e03c04] disabled:opacity-50 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-md transition cursor-pointer"
                   >
                     {domainQuoteLoading ? (
                       <RefreshCw className="h-4 w-4 animate-spin text-black" />

@@ -533,7 +533,7 @@
 
 .manual-subtab-btn.active {
   background: linear-gradient(135deg, rgba(200, 150, 102, 0.18), rgba(200, 150, 102, 0.18));
-  color: #dfb180;
+  color: #f94406;
   border-color: rgba(200, 150, 102, 0.3);
   font-weight: 700;
   box-shadow: 0 2px 8px rgba(200, 150, 102, 0.15);
@@ -575,8 +575,8 @@
 }
 
 .global-theme-btn:hover {
-  border-color: #dfb180;
-  color: #dfb180;
+  border-color: #f94406;
+  color: #f94406;
   background: rgba(200, 150, 102, 0.1);
   transform: translateY(-1px);
 }
@@ -729,7 +729,7 @@
   gap: 0.5rem;
   padding: 0.625rem 1rem;
   border-radius: 0.5rem;
-  background: linear-gradient(135deg, hsl(var(--primary)), #c89666);
+  background: linear-gradient(135deg, hsl(var(--primary)), #f94406);
   color: hsl(var(--primary-foreground));
   font-size: 0.8125rem;
   font-weight: 700;
@@ -874,7 +874,7 @@
   align-items: center;
   gap: 0.5rem;
   font-weight: 700;
-  color: #c89666;
+  color: #f94406;
   margin-bottom: 0.5rem;
 }
 
@@ -1125,7 +1125,7 @@
   padding: 0.125rem 0.375rem;
   border-radius: 9999px;
   background-color: rgba(200, 150, 102, 0.15);
-  color: #dfb180;
+  color: #f94406;
   font-size: 0.625rem;
   font-weight: 700;
   font-family: var(--font-mono, monospace);
@@ -1410,7 +1410,7 @@
   padding: 0.125rem 0.375rem;
   border-radius: 0.25rem;
   background-color: hsla(var(--muted) / 0.5);
-  color: #c89666;
+  color: #f94406;
   font-family: var(--font-mono, monospace);
   font-size: 0.625rem;
   font-weight: 700;
@@ -1514,7 +1514,7 @@
 }
 
 .sb-page-tab-btn.active {
-  background: linear-gradient(135deg, #b5804f 0%, #c89666 100%);
+  background: linear-gradient(135deg, #ff6b2b 0%, #f94406 100%);
   color: #ffffff;
   border-color: transparent;
   box-shadow: 0 2px 8px rgba(181, 128, 79, 0.35);
@@ -1529,7 +1529,7 @@
   border-radius: 0.625rem;
   font-size: 0.75rem;
   font-weight: 600;
-  color: #c89666;
+  color: #f94406;
   background-color: rgba(200, 150, 102, 0.08);
   border: 1px dashed rgba(200, 150, 102, 0.4);
   transition: all 0.2s ease;
@@ -1540,7 +1540,7 @@
 .sb-add-page-btn:hover {
   background-color: rgba(200, 150, 102, 0.16);
   border-color: rgba(200, 150, 102, 0.6);
-  color: #b5804f;
+  color: #ff6b2b;
   transform: translateY(-1px);
 }
 
@@ -1825,7 +1825,7 @@
   font-size: 0.75rem !important;
   font-weight: 700 !important;
   background: rgba(226, 160, 63, 0.14) !important;
-  color: #dfb180 !important;
+  color: #f94406 !important;
   border: 1px solid rgba(226, 160, 63, 0.3) !important;
   margin-bottom: 0.875rem !important;
 }
@@ -1833,7 +1833,7 @@
 .sb-auth-lock-title {
   font-size: 1.5rem !important;
   font-weight: 800 !important;
-  letter-spacing: -0.02em !important;
+  letter-spacing: -0.01em !important;
   color: #ffffff !important;
   margin: 0 0 0.5rem 0 !important;
 }
@@ -1872,7 +1872,7 @@
   border-radius: 0.75rem !important;
   font-size: 0.875rem !important;
   font-weight: 700 !important;
-  background: linear-gradient(135deg, #c89666, #9b6c43) !important;
+  background: linear-gradient(135deg, #f94406, #e03c04) !important;
   color: #ffffff !important;
   border: none !important;
   cursor: pointer !important;
@@ -1885,7 +1885,7 @@
 }
 
 .sb-auth-lock-btn-primary:hover {
-  background: linear-gradient(135deg, #dfb180, #c89666) !important;
+  background: linear-gradient(135deg, #f94406, #f94406) !important;
   box-shadow: 0 6px 20px rgba(200, 150, 102, 0.5) !important;
   transform: translateY(-1px) !important;
 }

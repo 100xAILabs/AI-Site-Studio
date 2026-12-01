@@ -98,9 +98,9 @@ export default function TemplateCard({
 
   return (
     <motion.div
-      initial={{ opacity: 0, y: 20 }}
+      initial={{ opacity: 0, y: 18 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.4, delay: index * 0.05, ease: "easeOut" }}
+      transition={{ duration: 0.7, delay: Math.min(index, 11) * 0.07, ease: [0.22, 1, 0.36, 1] }}
       className="group card-outer-wrapper"
       onMouseEnter={() => {
         if (typeof window !== "undefined" && window.matchMedia("(hover: hover) and (min-width: 1024px)").matches) {

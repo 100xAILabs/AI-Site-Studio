@@ -83,7 +83,7 @@ function DeviceSandbox({ mode, previewSrc, title, slug }) {
               <span className="dot green" />
             </div>
             <div className="device-url-pill">
-              <Lock className="w-2.5 h-2.5 text-emerald-400 shrink-0" />
+              <Lock className="w-2.5 h-2.5 text-emerald-700 shrink-0" />
               <span className="device-url-text">{slug}.preview.dev</span>
             </div>
             <div className="device-resolution-tag">
@@ -95,6 +95,7 @@ function DeviceSandbox({ mode, previewSrc, title, slug }) {
           {/* Browser Viewport Body */}
           <div className="device-browser-body">
             <iframe
+              key={`${previewSrc}-desktop`}
               src={previewSrc}
               title={`Desktop Preview — ${title}`}
               sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
@@ -141,6 +142,7 @@ function DeviceSandbox({ mode, previewSrc, title, slug }) {
             {/* Screen */}
             <div className="tablet-screen">
               <iframe
+                key={`${previewSrc}-tablet`}
                 src={previewSrc}
                 title={`Tablet Preview — ${title}`}
                 sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
@@ -196,6 +198,7 @@ function DeviceSandbox({ mode, previewSrc, title, slug }) {
             {/* Screen Content */}
             <div className="iphone-screen">
               <iframe
+                key={`${previewSrc}-mobile`}
                 src={previewSrc}
                 title={`Mobile Preview — ${title}`}
                 sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
@@ -293,8 +296,14 @@ export default function TemplateDetailsPage({ slug: propSlug, creatorSlug: propC
   // Lightbox Modal
   const [lightboxImg, setLightboxImg] = useState(null);
 
-  // Description See More / See Less toggle
+  // Expandable View More / View Less toggles
   const [isDescExpanded, setIsDescExpanded] = useState(false);
+  const [showAllTags, setShowAllTags] = useState(false);
+  const [showAllScreenshots, setShowAllScreenshots] = useState(false);
+  const [showAllPages, setShowAllPages] = useState(false);
+  const [showAllFeatures, setShowAllFeatures] = useState(false);
+  const [showMoreDetails, setShowMoreDetails] = useState(false);
+  const [showAllReviews, setShowAllReviews] = useState(false);
 
   // Share link modal states
   const [shareUrl, setShareUrl] = useState("");
@@ -316,6 +325,7 @@ export default function TemplateDetailsPage({ slug: propSlug, creatorSlug: propC
 
   const [token, setToken] = useState(null);
   const [isDownloading, setIsDownloading] = useState(false);
+  const [previewAccessUrl, setPreviewAccessUrl] = useState("");
   useEffect(() => {
     getToken().then(setToken);
   }, [getToken]);
@@ -342,6 +352,28 @@ export default function TemplateDetailsPage({ slug: propSlug, creatorSlug: propC
   const hasEditorAccess = isPurchased || Boolean(template?.is_free) || (user?.id && user?.id === template?.seller_id);
   const [showDownloadWarning, setShowDownloadWarning] = useState(false);
 
+  useEffect(() => {
+    let active = true;
+    const previewId = template?.id || template?.slug || slug;
+    setPreviewAccessUrl("");
+    if (!previewId || !token) return () => { active = false; };
+    api.previewAccess(previewId, token)
+      .then((result) => {
+        if (!active || !result?.url) return;
+        try {
+          // Relative preview capabilities belong to the API host, not the frontend
+          // origin. Resolving them against API_URL keeps the iframe on the live
+          // preview route in local development and same-origin deployments.
+          const apiBase = new URL(API_URL, window.location.origin);
+          setPreviewAccessUrl(new URL(result.url, apiBase).toString());
+        } catch {
+          setPreviewAccessUrl(result.url);
+        }
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [template?.id, template?.slug, slug, token]);
+
   const startDownloadFlow = () => {
     if (!isSignedIn) {
       navigate(`/sign-in?from=${encodeURIComponent(window.location.pathname)}`);
@@ -355,17 +387,11 @@ export default function TemplateDetailsPage({ slug: propSlug, creatorSlug: propC
     setIsDownloading(true);
     try {
       const authToken = token || await getToken();
-      const result = await api.post(`/templates/${template.id}/download?format=zip&license=${encodeURIComponent(selectedLicenseType)}`, {}, authToken);
-      if (!result?.download_url) throw new Error("The download file is not available yet.");
-      let downloadUrl = result.download_url;
-      const link = document.createElement("a");
-      link.href = downloadUrl;
-      link.target = "_blank";
-      link.rel = "noopener noreferrer";
-      link.download = "";
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
+      await api.download(
+        `/templates/${template.id}/download-package?format=zip&license=${encodeURIComponent(selectedLicenseType)}`,
+        authToken,
+        `template-${template.slug || template.id}.zip`
+      );
       setShowDownloadWarning(false);
     } catch (downloadError) {
       window.alert(downloadError.message || "Could not download this template.");
@@ -705,20 +731,15 @@ export default function TemplateDetailsPage({ slug: propSlug, creatorSlug: propC
     // Pure live website rendering endpoint: serves compiled HTML/CSS/JS with zero editor UI
     const targetIdentifier = template?.id || template?.slug || slug;
     let base = targetIdentifier ? `${API_URL}/preview/live/${targetIdentifier}/` : "";
-
-    // If a legitimate external production site is set, and NOT an internal studio editor route
-    if (
-      template?.preview_url &&
-      !template.preview_url.includes("/preview") &&
-      !template.preview_url.includes("/studio") &&
-      !template.preview_url.includes("localhost") &&
-      !template.preview_url.includes("127.0.0.1") &&
-      !template.preview_url.includes("preview.dev") &&
-      !template.preview_url.includes("example.com") &&
-      !template.preview_url.includes("preview/watermarked")
-    ) {
-      base = template.preview_url;
-    }
+    const frameworkLabel = String(template?.framework || "").toLowerCase();
+    const framework = frameworkLabel.includes("next") ? "nextjs"
+      : frameworkLabel.includes("nuxt") ? "nuxt"
+      : frameworkLabel.includes("vue") ? "vue"
+      : frameworkLabel.includes("react") ? "react"
+      : frameworkLabel.includes("svelte") ? "svelte"
+      : frameworkLabel.includes("angular") ? "angular"
+      : frameworkLabel.includes("html") || frameworkLabel.includes("tailwind") || frameworkLabel.includes("vanilla") ? "html"
+      : "";
 
     if (isGenerated) {
       const q = new URLSearchParams();
@@ -734,15 +755,13 @@ export default function TemplateDetailsPage({ slug: propSlug, creatorSlug: propC
       base = `${base}?${q.toString()}`;
     }
     if (base && (base.includes("/preview/live/") || base.includes("api/v1/preview"))) {
-      const glue = base.includes("?") ? "&" : "?";
-      let effectiveTok = token || useAuthStore.getState()?.token;
-      if (!effectiveTok && typeof window !== "undefined") {
-        try {
-          effectiveTok = localStorage.getItem("aisitestudio_token") || sessionStorage.getItem("aisitestudio_token");
-        } catch (_) { }
+      if (previewAccessUrl) {
+        const baseQuery = base.includes("?") ? base.slice(base.indexOf("?")) : "";
+        base = `${previewAccessUrl}${baseQuery}`;
       }
-      if (effectiveTok) {
-        base += `${glue}token=${encodeURIComponent(effectiveTok)}`;
+      if (framework) {
+        const separator = base.includes("?") ? "&" : "?";
+        base = `${base}${separator}framework=${encodeURIComponent(framework)}`;
       }
     }
     return base;
@@ -1320,7 +1339,7 @@ ${otherPages ? `├── app/${otherPages}/ # Additional page route handlers\n`
             <h1 className="text-2xl font-bold mb-2">Template Not Found</h1>
             <p className="text-muted-foreground mb-6">This template doesn&apos;t exist or has been removed.</p>
             {creatorSlug ? (
-              <Link href={`/creator/${creatorSlug}`} className="px-6 py-3 bg-[#dfb180] text-black rounded-xl font-semibold hover:brightness-110 transition-all">
+              <Link href={`/creator/${creatorSlug}`} className="px-6 py-3 bg-[#f94406] text-white rounded-xl font-semibold hover:bg-[#e03c04] transition-all">
                 Return to {creatorStorefront?.brand_name || "Storefront"}
               </Link>
             ) : (
@@ -1373,11 +1392,11 @@ ${otherPages ? `├── app/${otherPages}/ # Additional page route handlers\n`
 
             {/* Status / Plan Badge */}
             {hasPurchased ? (
-              <span className="text-xs font-bold text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2.5 py-0.5 rounded-full flex items-center gap-1">
+              <span className="text-xs font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-full flex items-center gap-1">
                 <Check className="w-3 h-3" /> License Active
               </span>
             ) : discountPct > 0 ? (
-              <span className="text-xs font-bold text-amber-400 bg-amber-500/10 border border-amber-500/20 px-2 py-0.5 rounded-full">
+              <span className="text-xs font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
                 Save {discountPct}%
               </span>
             ) : (
@@ -1469,17 +1488,17 @@ ${otherPages ? `├── app/${otherPages}/ # Additional page route handlers\n`
             </>
           ) : hasPurchased ? (
             <div className="space-y-2.5">
-              <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs text-emerald-200">
-                <div className="font-bold flex items-center gap-1.5 mb-1 text-emerald-300">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+              <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900">
+                <div className="font-bold flex items-center gap-1.5 mb-1 text-emerald-800">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600" />
                   Purchased ✓ (In Your Library)
                 </div>
-                <p className="text-[11px] text-emerald-100/80 mb-2.5">
+                <p className="text-[11px] text-emerald-800 mb-2.5">
                   You already own a commercial license for this template. Manage, edit, deploy, and review it in your Purchased Templates.
                 </p>
                 <Link
                   href="/marketplace?view=purchased"
-                  className="w-full py-2.5 px-3 rounded-xl font-bold bg-[#c89666] text-[#09090b] hover:bg-[#dfb180] transition-all flex items-center justify-center gap-1.5 text-xs"
+                  className="w-full py-2.5 px-3 rounded-xl font-bold bg-[#f94406] text-white hover:bg-[#e03c04] transition-all flex items-center justify-center gap-1.5 text-xs"
                   style={{ textDecoration: 'none' }}
                 >
                   <ShoppingBag className="w-3.5 h-3.5" />
@@ -1654,15 +1673,15 @@ ${otherPages ? `├── app/${otherPages}/ # Additional page route handlers\n`
                   {hasPurchased ? (
                     <Link
                       href="/marketplace?view=purchased"
-                      className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-[11px] text-emerald-300 font-semibold"
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-300 text-[11px] text-emerald-800 hover:bg-emerald-100 font-bold transition-colors"
                       style={{ textDecoration: 'none' }}
                       title="You own this template — View in Purchased Templates"
                     >
-                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
                       <span>Purchased ✓</span>
                     </Link>
                   ) : (
-                    <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-black/40 border border-white/10 text-[11px] text-[#dfb180] font-semibold">
+                    <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#fff3ed] border border-[#f94406]/25 text-[11px] text-[#f94406] font-bold">
                       <Lock className="w-3 h-3" />
                       <span>Commercial License</span>
                     </div>
@@ -1889,9 +1908,9 @@ ${otherPages ? `├── app/${otherPages}/ # Additional page route handlers\n`
                 className="details-seemore-btn"
               >
                 {isDescExpanded ? (
-                  <><ChevronUp className="w-3.5 h-3.5" /> See Less</>
+                  <><ChevronUp className="w-3.5 h-3.5" /> View Less</>
                 ) : (
-                  <><ChevronDown className="w-3.5 h-3.5" /> See More</>
+                  <><ChevronDown className="w-3.5 h-3.5" /> View More</>
                 )}
               </button>
 
@@ -1904,6 +1923,7 @@ ${otherPages ? `├── app/${otherPages}/ # Additional page route handlers\n`
                   new Set(rawTags.map((t) => t.trim().replace(/^#/, "")).filter(Boolean))
                 );
                 if (cleanUniqueTags.length === 0) return null;
+                const displayedTags = showAllTags ? cleanUniqueTags : cleanUniqueTags.slice(0, 6);
 
                 return (
                   <div className="details-tags-block">
@@ -1911,7 +1931,7 @@ ${otherPages ? `├── app/${otherPages}/ # Additional page route handlers\n`
                       <Tag className="w-3 h-3" /> Tags
                     </span>
                     <div className="details-tags-wrap">
-                      {cleanUniqueTags.map((tag) => (
+                      {displayedTags.map((tag) => (
                         <button
                           key={tag}
                           type="button"
@@ -1922,6 +1942,19 @@ ${otherPages ? `├── app/${otherPages}/ # Additional page route handlers\n`
                           #{tag}
                         </button>
                       ))}
+                      {cleanUniqueTags.length > 6 && (
+                        <button
+                          type="button"
+                          onClick={() => setShowAllTags((v) => !v)}
+                          className="px-2.5 py-0.5 rounded-full text-[11px] font-bold text-[#f94406] bg-[#fff3ed] border border-[#f94406]/25 hover:bg-[#f94406] hover:text-white transition-all cursor-pointer inline-flex items-center gap-1"
+                        >
+                          {showAllTags ? (
+                            <><ChevronUp className="w-3 h-3" /> View Less</>
+                          ) : (
+                            <><ChevronDown className="w-3 h-3" /> View More (+{cleanUniqueTags.length - 6})</>
+                          )}
+                        </button>
+                      )}
                     </div>
                   </div>
                 );
@@ -1990,7 +2023,7 @@ ${otherPages ? `├── app/${otherPages}/ # Additional page route handlers\n`
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-                {allImages.map((img, i) => {
+                {(showAllScreenshots ? allImages : allImages.slice(0, 4)).map((img, i) => {
                   const isRemovableGalleryItem = isOwnerOrAdmin && (
                     template.gallery_images && template.gallery_images.includes(img)
                   );
@@ -2062,34 +2095,65 @@ ${otherPages ? `├── app/${otherPages}/ # Additional page route handlers\n`
                   </label>
                 )}
               </div>
+              {allImages.length > 4 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllScreenshots((v) => !v)}
+                  className="details-view-toggle-btn"
+                >
+                  {showAllScreenshots ? (
+                    <><ChevronUp className="w-3.5 h-3.5" /> View Less</>
+                  ) : (
+                    <><ChevronDown className="w-3.5 h-3.5" /> View More ({allImages.length - 4} more screenshots)</>
+                  )}
+                </button>
+              )}
             </div>
 
             {/* 5. Pages Included */}
-            <div className="details-pages-included-block card-container">
-              <h3 className="section-title">Pages & Layouts Included</h3>
-              {/* Compact chip layout matching Utility & Design Features */}
-              <div className="details-pages-chips">
-                {(template.included_pages && template.included_pages.length > 0
+            {(() => {
+              const allIncludedPages =
+                template.included_pages && template.included_pages.length > 0
                   ? template.included_pages
-                  : ["Home", "About", "Services", "Portfolio Showcase", "Pricing Table", "Testimonials Panel", "Accordion FAQ", "Contact Form", "Blog Listing", "Privacy Policy", "404 Error page"]
-                ).map((page) => (
-                  <span key={page} className="details-page-chip">
-                    <Check className="w-3 h-3 text-green-500 shrink-0" />
-                    {page}
-                  </span>
-                ))}
-              </div>
-            </div>
+                  : ["Home", "About", "Services", "Portfolio Showcase", "Pricing Table", "Testimonials Panel", "Accordion FAQ", "Contact Form", "Blog Listing", "Privacy Policy", "404 Error page"];
+              const displayedPages = showAllPages ? allIncludedPages : allIncludedPages.slice(0, 6);
+              return (
+                <div className="details-pages-included-block card-container">
+                  <h3 className="section-title">Pages &amp; Layouts Included</h3>
+                  <div className="details-pages-chips">
+                    {displayedPages.map((page) => (
+                      <span key={page} className="details-page-chip">
+                        <Check className="w-3 h-3 text-emerald-600 shrink-0" />
+                        {page}
+                      </span>
+                    ))}
+                  </div>
+                  {allIncludedPages.length > 6 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAllPages((v) => !v)}
+                      className="details-view-toggle-btn"
+                    >
+                      {showAllPages ? (
+                        <><ChevronUp className="w-3.5 h-3.5" /> View Less</>
+                      ) : (
+                        <><ChevronDown className="w-3.5 h-3.5" /> View More ({allIncludedPages.length - 6} more pages)</>
+                      )}
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
 
             {/* 6. Features Section */}
             <div className="details-features-block card-container">
-              <h3 className="section-title">Utility & Design Features</h3>
+              <h3 className="section-title">Utility &amp; Design Features</h3>
               <div className="grid grid-cols-2 gap-2 sm:gap-4">
-                {featuresList.map((f, i) => {
+                {(showAllFeatures ? featuresList : featuresList.slice(0, 4)).map((f, i) => {
                   const IconComp = f.icon;
                   return (
                     <div key={i} className="flex items-center sm:items-start gap-2 sm:gap-3 p-2.5 sm:p-3 rounded-lg border border-border/30 hover:border-primary/20 transition-all bg-card/40">
-                      <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-primary/10 flex items-center justify-center text-primary shrink-0">
+                      <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-[#fff3ed] flex items-center justify-center text-[#f94406] shrink-0">
                         <IconComp className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                       </div>
                       <div className="min-w-0">
@@ -2100,6 +2164,19 @@ ${otherPages ? `├── app/${otherPages}/ # Additional page route handlers\n`
                   );
                 })}
               </div>
+              {featuresList.length > 4 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllFeatures((v) => !v)}
+                  className="details-view-toggle-btn"
+                >
+                  {showAllFeatures ? (
+                    <><ChevronUp className="w-3.5 h-3.5" /> View Less</>
+                  ) : (
+                    <><ChevronDown className="w-3.5 h-3.5" /> View More ({featuresList.length - 4} more features)</>
+                  )}
+                </button>
+              )}
             </div>
 
             {/* 7. Technology Stack & Browser Support */}
@@ -2225,6 +2302,32 @@ ${otherPages ? `├── app/${otherPages}/ # Additional page route handlers\n`
               </div>
             </div>
 
+            {/* View More / View Less Extended Technical Specifications Toggle */}
+            <button
+              type="button"
+              onClick={() => setShowMoreDetails((v) => !v)}
+              className="details-expand-bar"
+            >
+              <div>
+                <div className="text-sm font-bold text-[#111111] flex items-center gap-2">
+                  <Layers className="w-4 h-4 text-[#f94406]" />
+                  <span>{showMoreDetails ? "View Less Technical Details" : "View More Technical Details"}</span>
+                </div>
+                <p className="text-xs text-[#52525b] mt-0.5 mb-0">
+                  Architecture diagram, Lighthouse performance metrics, technical specifications, archive contents, changelog &amp; documentation.
+                </p>
+              </div>
+              <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#fff3ed] text-[#f94406] border border-[#f94406]/25 text-xs font-bold shrink-0">
+                {showMoreDetails ? (
+                  <>View Less <ChevronUp className="w-3.5 h-3.5" /></>
+                ) : (
+                  <>View More <ChevronDown className="w-3.5 h-3.5" /></>
+                )}
+              </span>
+            </button>
+
+            {showMoreDetails && (
+              <>
             {/* Live Interactive Architecture Diagram */}
             <div className="card-container">
               <TemplateArchitectureDiagram template={template} />
@@ -2377,7 +2480,7 @@ ${otherPages ? `├── app/${otherPages}/ # Additional page route handlers\n`
                     <p className="text-xs text-muted-foreground font-medium mt-1">
                       {reviewsList.length} {reviewsList.length === 1 ? "Rating" : "Ratings"} & {reviewsList.length} {reviewsList.length === 1 ? "Review" : "Reviews"}
                     </p>
-                    <div className="mt-2.5 inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-500 bg-emerald-500/10 border border-emerald-500/20 px-2.5 py-0.5 rounded-full">
+                    <div className="mt-2.5 inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-full">
                       <CheckCircle2 className="w-3.5 h-3.5" /> 100% Certified Buyers
                     </div>
                   </div>
@@ -2528,8 +2631,9 @@ ${otherPages ? `├── app/${otherPages}/ # Additional page route handlers\n`
                   Loading buyer reviews...
                 </div>
               ) : reviewsList.length > 0 ? (
+                <>
                 <div className="divide-y divide-border/30">
-                  {reviewsList.map((rev) => {
+                  {(showAllReviews ? reviewsList : reviewsList.slice(0, 3)).map((rev) => {
                     const isLiked = !!likedReviews[rev.id];
                     const isDisliked = !!dislikedReviews[rev.id];
                     const helpfulCount = (rev.helpful_count || 0) + (isLiked ? 1 : 0);
@@ -2600,6 +2704,20 @@ ${otherPages ? `├── app/${otherPages}/ # Additional page route handlers\n`
                     );
                   })}
                 </div>
+                {reviewsList.length > 3 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllReviews((v) => !v)}
+                    className="details-view-toggle-btn"
+                  >
+                    {showAllReviews ? (
+                      <><ChevronUp className="w-3.5 h-3.5" /> View Less</>
+                    ) : (
+                      <><ChevronDown className="w-3.5 h-3.5" /> View More ({reviewsList.length - 3} more reviews)</>
+                    )}
+                  </button>
+                )}
+                </>
               ) : null}
             </div>
 
@@ -2663,7 +2781,7 @@ ${otherPages ? `├── app/${otherPages}/ # Additional page route handlers\n`
               </div>
 
               {/* Doc Body */}
-              <div className="p-4 bg-neutral-950 rounded-lg border border-border/40 text-xs font-mono text-muted-foreground">
+              <div className="doc-code-block text-xs">
                 {docTab === "installation" ? (
                   <pre className="whitespace-pre overflow-x-auto leading-relaxed">{docsInstallCode}</pre>
                 ) : docTab === "structure" ? (
@@ -2687,6 +2805,19 @@ ${otherPages ? `├── app/${otherPages}/ # Additional page route handlers\n`
                 )}
               </div>
             </div>
+
+            {/* Bottom View Less trigger for Technical Section */}
+            <div className="flex justify-center">
+              <button
+                type="button"
+                onClick={() => setShowMoreDetails(false)}
+                className="details-view-toggle-btn"
+              >
+                <ChevronUp className="w-3.5 h-3.5" /> View Less Technical Details
+              </button>
+            </div>
+              </>
+            )}
 
             {/* 15. License Comparison Removed */}
 
@@ -2716,7 +2847,7 @@ ${otherPages ? `├── app/${otherPages}/ # Additional page route handlers\n`
                   {/* Published Time */}
                   <div className="flex items-center justify-between py-1 border-b border-border/30">
                     <span className="text-muted-foreground flex items-center gap-1.5">
-                      <Calendar className="w-3.5 h-3.5 text-[#c89666]" /> Published Date
+                      <Calendar className="w-3.5 h-3.5 text-[#f94406]" /> Published Date
                     </span>
                     <span className="details-specs-val font-semibold text-foreground">
                       {template.created_at
@@ -2742,7 +2873,7 @@ ${otherPages ? `├── app/${otherPages}/ # Additional page route handlers\n`
                     <span className="text-muted-foreground flex items-center gap-1.5">
                       <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" /> Access
                     </span>
-                    <span className="details-specs-val font-bold text-right max-w-[180px] leading-tight text-emerald-500">
+                    <span className="details-specs-val font-bold text-right max-w-[180px] leading-tight text-emerald-700">
                       Full Source Code • Lifetime
                     </span>
                   </div>
@@ -2763,17 +2894,26 @@ ${otherPages ? `├── app/${otherPages}/ # Additional page route handlers\n`
                           <Tag className="w-3 h-3 text-primary" /> Tags
                         </span>
                         <div className="flex flex-wrap gap-1">
-                          {cleanUniqueTags.map((tag) => (
+                          {(showAllTags ? cleanUniqueTags : cleanUniqueTags.slice(0, 6)).map((tag) => (
                             <button
                               key={tag}
                               type="button"
                               onClick={() => navigate(`/marketplace?q=${encodeURIComponent(tag)}`)}
-                              className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-primary/10 hover:bg-primary text-primary hover:text-white border border-primary/20 transition-all cursor-pointer"
+                              className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-[#fff3ed] hover:bg-[#f94406] text-[#f94406] hover:text-white border border-[#f94406]/25 transition-all cursor-pointer"
                               title={`Filter marketplace by ${tag}`}
                             >
                               #{tag}
                             </button>
                           ))}
+                          {cleanUniqueTags.length > 6 && (
+                            <button
+                              type="button"
+                              onClick={() => setShowAllTags((v) => !v)}
+                              className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-white hover:bg-[#fff3ed] text-[#111111] hover:text-[#f94406] border border-zinc-200 transition-all cursor-pointer"
+                            >
+                              {showAllTags ? "View Less" : `View More (+${cleanUniqueTags.length - 6})`}
+                            </button>
+                          )}
                         </div>
                       </div>
                     );
@@ -2795,7 +2935,7 @@ ${otherPages ? `├── app/${otherPages}/ # Additional page route handlers\n`
                   <div>
                     <div className="seller-info-name">
                       {creatorStorefront?.brand_name || template.developer_name || "Site Studio"}
-                      <Award className="w-4 h-4 text-[#dfb180]" />
+                      <Award className="w-4 h-4 text-[#f94406]" />
                     </div>
                     <span className="seller-verified-label">
                       {creatorSlug ? `Verified Creator (@${creatorSlug})` : "Verified Author"}
@@ -3100,13 +3240,13 @@ ${otherPages ? `├── app/${otherPages}/ # Additional page route handlers\n`
               {/* ── Modal Top Header ── */}
               <div className="edit-modal-header">
                 <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-xl bg-[#c89666]/10 border border-[#c89666]/30 flex items-center justify-center text-[#dfb180] shrink-0">
+                  <div className="w-10 h-10 rounded-xl bg-[#fff8f4] border border-[#f94406]/25 flex items-center justify-center text-[#f94406] shrink-0">
                     <Edit3 className="w-5 h-5" />
                   </div>
                   <div>
                     <h2 className="edit-modal-header-title">
                       <span>Edit Template Details</span>
-                      <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-[#c89666]/15 text-[#dfb180] border border-[#c89666]/30">
+                      <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-[#fff3ed] text-[#f94406] border border-[#f94406]/25">
                         #{String(template?.id || "").slice(0, 8)}
                       </span>
                     </h2>
@@ -3296,9 +3436,9 @@ ${otherPages ? `├── app/${otherPages}/ # Additional page route handlers\n`
                           </div>
                           <div className="text-[11px] text-slate-400 mt-1.5 font-medium">
                             {editForm.price_currency && editForm.price_currency !== "USD" ? (
-                              <span>Marketplace Listing Price: <strong className="text-emerald-400 font-bold">${convertToUSD(editForm.price, editForm.price_currency, rates)} USD</strong> <span className="text-slate-500">(Auto-converted to Dollars)</span></span>
+                              <span>Marketplace Listing Price: <strong className="text-emerald-700 font-bold">${convertToUSD(editForm.price, editForm.price_currency, rates)} USD</strong> <span className="text-slate-500">(Auto-converted to Dollars)</span></span>
                             ) : (
-                              <span>Marketplace Listing Price: <strong className="text-emerald-400 font-bold">${Number(editForm.price || 0)} USD</strong></span>
+                              <span>Marketplace Listing Price: <strong className="text-emerald-700 font-bold">${Number(editForm.price || 0)} USD</strong></span>
                             )}
                           </div>
                         </div>
@@ -3387,13 +3527,13 @@ ${otherPages ? `├── app/${otherPages}/ # Additional page route handlers\n`
                           />
                           {isUploadingGallery ? (
                             <>
-                              <Loader2 className="w-5 h-5 animate-spin text-[#dfb180]" />
+                              <Loader2 className="w-5 h-5 animate-spin text-[#f94406]" />
                               <span className="text-[10px] font-bold">Uploading...</span>
                             </>
                           ) : (
                             <>
-                              <div className="w-8 h-8 rounded-full bg-[#c89666]/20 group-hover:bg-[#c89666]/30 flex items-center justify-center group-hover:scale-110 transition-transform">
-                                <Plus className="w-4 h-4 text-[#dfb180]" />
+                              <div className="w-8 h-8 rounded-full bg-[#fff3ed] group-hover:bg-[#ffe7dc] flex items-center justify-center group-hover:scale-110 transition-transform">
+                                <Plus className="w-4 h-4 text-[#f94406]" />
                               </div>
                               <span className="text-[11px] font-bold">Add Screenshots</span>
                               <span className="text-[9px] text-slate-400">(Multiple allowed)</span>
@@ -3489,7 +3629,7 @@ ${otherPages ? `├── app/${otherPages}/ # Additional page route handlers\n`
                           </p>
                         </div>
 
-                        <label className="cursor-pointer inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#c89666] text-[#09090b] text-xs font-bold shadow-md shadow-black/40 hover:bg-[#dfb180] transition-all">
+                        <label className="cursor-pointer inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#f94406] text-white text-xs font-bold shadow-md shadow-black/40 hover:bg-[#dfb180] transition-all">
                           <Plus className="w-4 h-4" />
                           <span>Choose .ZIP or .HTML File</span>
                           <input
@@ -3586,7 +3726,7 @@ ${otherPages ? `├── app/${otherPages}/ # Additional page route handlers\n`
             target="_blank"
             rel="noopener noreferrer"
             className="details-mobile-bottom-btn demo"
-            style={{ textDecoration: 'none', background: 'rgba(200, 150, 102, 0.15)', color: '#dfb180', border: '1px solid rgba(200, 150, 102, 0.3)' }}
+            style={{ textDecoration: 'none', background: '#fff3ed', color: '#f94406', border: '1px solid rgba(249, 68, 6, 0.25)' }}
             title="Try Live Demo in a new page"
           >
             <Eye className="w-3.5 h-3.5" /> Demo ↗
@@ -3604,7 +3744,7 @@ ${otherPages ? `├── app/${otherPages}/ # Additional page route handlers\n`
               type="button"
               onClick={handleBuyNow}
               className="details-mobile-bottom-btn demo"
-              style={{ background: '#c89666', color: '#fff', border: 'none' }}
+              style={{ background: 'linear-gradient(135deg, #f94406 0%, #ff6b2b 100%)', color: '#ffffff', border: 'none' }}
             >
               <Zap className="w-3.5 h-3.5 fill-current" /> Buy Now
             </button>
@@ -3638,7 +3778,7 @@ ${otherPages ? `├── app/${otherPages}/ # Additional page route handlers\n`
                   {creatorStorefront?.logo_url ? (
                     <img src={creatorStorefront.logo_url} alt="" className="w-8 h-8 rounded-full object-cover" />
                   ) : (
-                    <Store className="w-6 h-6 text-[#dfb180]" />
+                    <Store className="w-6 h-6 text-[#f94406]" />
                   )}
                   <span className="font-bold text-white text-base">{creatorStorefront?.brand_name || "Creator Storefront"}</span>
                 </div>
@@ -3675,7 +3815,7 @@ ${otherPages ? `├── app/${otherPages}/ # Additional page route handlers\n`
                 </p>
                 {creatorStorefront?.support_email && (
                   <a href={`mailto:${creatorStorefront.support_email}`} className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-xs text-zinc-300 hover:text-white">
-                    <Mail className="w-3.5 h-3.5 text-[#dfb180]" />
+                    <Mail className="w-3.5 h-3.5 text-[#f94406]" />
                     <span>{creatorStorefront.support_email}</span>
                   </a>
                 )}

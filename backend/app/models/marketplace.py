@@ -59,6 +59,9 @@ class CreatorEarning(UUIDMixin, TimestampMixin, Base):
     net_creator_earning: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=True)
     creator_net_amount: Mapped[Optional[Decimal]] = mapped_column(Numeric(10, 2), nullable=True)
     currency: Mapped[str] = mapped_column(String(10), default="USD", nullable=False)
+    settlement_mode: Mapped[str] = mapped_column(
+        String(20), default="platform", server_default="legacy", nullable=False
+    )
 
     holding_until: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     available_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True, index=True)

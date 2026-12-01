@@ -297,6 +297,8 @@ async def test_stripe_fulfilment_error_returns_500(client: AsyncClient, db: Asyn
 
     monkeypatch.setattr(settings, "STRIPE_WEBHOOK_SECRET", "whsec_stripe_test_456")
     _, template, order, payment = await _seed_test_order(db)
+    payment.gateway = PaymentGateway.STRIPE
+    payment.gateway_order_id = "cs_stripe_err_123"
     order_id_val = order.id
 
     mock_event = {
@@ -306,8 +308,10 @@ async def test_stripe_fulfilment_error_returns_500(client: AsyncClient, db: Asyn
             "object": {
                 "id": "cs_stripe_err_123",
                 "payment_intent": "pi_stripe_err_123",
-                "amount_total": 490000,
+                "amount_total": int(payment.amount * 100),
                 "currency": "inr",
+                "status": "complete",
+                "mode": "payment",
                 "payment_status": "paid",
                 "metadata": {"order_id": str(order_id_val)},
             }

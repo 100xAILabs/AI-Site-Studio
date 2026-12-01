@@ -50,6 +50,7 @@ const CreatorTemplateDetailsPage = lazy(() => import('./app/creator/template/pag
 const CreatorDemoPage = lazy(() => import('./app/creator/demo/page.jsx'));
 const AuthCompletePage = lazy(() => import('./app/auth/complete/page.jsx'));
 const PurchasesPage = lazy(() => import('./app/purchases/page.jsx'));
+const WildPage = lazy(() => import('./app/wild/page.jsx'));
 
 
 import SupportButton from './components/support/SupportButton.jsx';
@@ -155,6 +156,7 @@ function AppRouteContent() {
           <Route path="/creator/:creatorSlug/login" element={<CreatorAuthPage />} />
           <Route path="/creator/:creatorSlug/register" element={<CreatorAuthPage isRegister={true} />} />
           <Route path="/creator/:slug" element={<CreatorStorefrontPage />} />
+          <Route path="/wild" element={<WildPage />} />
           <Route path="/privacy" element={<PrivacyPolicyPage />} />
           <Route path="/terms" element={<TermsPage />} />
         </Routes>
@@ -166,7 +168,25 @@ function AppRouteContent() {
 
 function AdaptiveToaster() {
   const { resolvedTheme } = useTheme();
-  return <Toaster richColors position="top-center" theme={resolvedTheme === "light" ? "light" : "dark"} />;
+  return (
+    <Toaster
+      richColors
+      closeButton
+      duration={4800}
+      position="top-center"
+      theme={resolvedTheme === "light" ? "light" : "dark"}
+      toastOptions={{
+        style: {
+          maxWidth: "430px",
+          borderRadius: "14px",
+          fontSize: "13px",
+          lineHeight: "1.45",
+          padding: "12px 14px",
+          boxShadow: "0 14px 36px rgba(17, 17, 17, 0.12)",
+        },
+      }}
+    />
+  );
 }
 
 function App() {

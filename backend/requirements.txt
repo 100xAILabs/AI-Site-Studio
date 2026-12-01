@@ -42,6 +42,9 @@ Pillow==11.0.0
 # HTTP Client
 httpx==0.28.1
 
+# Isolated per-demo template containers
+docker==7.1.0
+
 # Utilities
 beautifulsoup4==4.12.3
 email-validator==2.2.0

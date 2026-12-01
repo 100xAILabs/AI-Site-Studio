@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect } from "react";
 import { Link, useParams, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { api, API_URL } from "@/lib/api";
@@ -38,6 +38,7 @@ export default function CreatorTemplateDetailsPage() {
 
   const [deviceMode, setDeviceMode] = useState("desktop"); // "desktop" | "tablet" | "mobile"
   const [activeTab, setActiveTab] = useState("preview");
+  const [rawPreviewUrl, setRawPreviewUrl] = useState("");
 
   const { items, addItem } = useCartStore();
 
@@ -105,13 +106,24 @@ export default function CreatorTemplateDetailsPage() {
     navigate(`/creator/${creatorSlug}/checkout`);
   };
 
-  const token = typeof window !== "undefined" ? localStorage.getItem("token") : null;
+  const token = typeof window !== "undefined"
+    ? localStorage.getItem("aisitestudio_token") || sessionStorage.getItem("aisitestudio_token")
+    : null;
   const targetId = template?.id || template?.slug || templateSlug;
 
   // Direct raw live preview HTML without platform shell
-  const rawPreviewUrl = targetId
-    ? `${API_URL}/preview/live/${encodeURIComponent(targetId)}${token ? `?token=${encodeURIComponent(token)}` : ""}`
-    : "";
+  useEffect(() => {
+    let active = true;
+    const fallbackUrl = targetId ? `${API_URL}/preview/live/${encodeURIComponent(targetId)}/` : "";
+    setRawPreviewUrl(fallbackUrl);
+    if (!targetId || !token) return () => { active = false; };
+    api.previewAccess(template?.id || targetId, token)
+      .then((result) => {
+        if (active && result?.url) setRawPreviewUrl(result.url);
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [targetId, template?.id, token]);
 
   // Dedicated creator live demo page
   const creatorDemoUrl = `/creator/${encodeURIComponent(creatorSlug)}/demo/${encodeURIComponent(template?.slug || templateSlug)}`;
@@ -151,7 +163,7 @@ export default function CreatorTemplateDetailsPage() {
                 {template?.category?.name || "Premium Template"}
               </span>
               {template?.rating_avg && (
-                <span className="cr-tpl-badge-meta flex items-center gap-1 text-amber-400">
+                <span className="cr-tpl-badge-meta flex items-center gap-1 text-amber-700">
                   <Star className="w-3 h-3 fill-amber-400" />
                   <span>{template.rating_avg.toFixed(1)}</span>
                 </span>
@@ -170,7 +182,7 @@ export default function CreatorTemplateDetailsPage() {
                 {(brandName || "C").charAt(0).toUpperCase()}
               </div>
               <span className="cr-tpl-author-name">Created by {brandName}</span>
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" />
             </div>
           </div>
         </header>
@@ -252,15 +264,15 @@ export default function CreatorTemplateDetailsPage() {
                 )}
               </div>
               <div className="cr-license-info mt-2">
-                <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                <CheckCircle2 className="w-4 h-4 text-emerald-700" />
                 <span>Commercial License (Full Ownership)</span>
               </div>
             </div>
 
             <div className="flex flex-col gap-2.5">
               {storefront?.is_bank_connected === false && (
-                <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 text-amber-300 text-xs flex items-center gap-2 mb-1">
-                  <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-center gap-2 mb-1">
+                  <AlertCircle className="w-4 h-4 text-amber-700 shrink-0" />
                   <span>Purchases paused: Creator has not completed bank verification yet.</span>
                 </div>
               )}
@@ -282,7 +294,7 @@ export default function CreatorTemplateDetailsPage() {
               >
                 {isItemInCart ? (
                   <>
-                    <Check className="w-4 h-4 text-emerald-400" />
+                    <Check className="w-4 h-4 text-emerald-700" />
                     <span>In Cart (View Checkout)</span>
                   </>
                 ) : (

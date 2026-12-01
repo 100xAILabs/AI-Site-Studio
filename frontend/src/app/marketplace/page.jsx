@@ -17,7 +17,7 @@ import { useAppAuth, useAppUser } from "@/lib/auth";
 import {
   Search, X, Sparkles, SlidersHorizontal, Filter,
   TrendingUp, ArrowRight, CornerDownLeft, Eye, Zap, Layers,
-  UploadCloud, MessageCircle, ShoppingBag, Download, Star,
+  UploadCloud, ShoppingBag, Download, Star,
   CheckCircle2, Copy, ExternalLink, ShieldCheck, Loader2,
   Play, Check, Globe, Tag, AlertCircle,
 } from "lucide-react";
@@ -90,7 +90,7 @@ function highlightSearchMatch(text, query) {
   const parts = text.split(regex);
   return parts.map((part, i) =>
     part.toLowerCase() === query.trim().toLowerCase() ? (
-      <strong key={i} className="text-[#dfb180] font-bold underline decoration-[#dfb180]/50">
+      <strong key={i} className="text-[#f94406] font-bold underline decoration-[#f94406]/40">
         {part}
       </strong>
     ) : (
@@ -174,15 +174,7 @@ function Marketplace() {
   });
 
   // Auth token for mutations — initialized synchronously from store
-  const { user, isSignedIn } = useAppUser();
-  const roleStr = String(user?.role || "").toLowerCase().trim();
-  const isAdmin = isSignedIn && (roleStr === "admin" || roleStr === "super_admin");
-  const isExtreme = isSignedIn && (
-    Boolean(user?.can_retail_templates) ||
-    Boolean(user?.is_extreme_subscriber) ||
-    ["extreme", "agency", "enterprise"].includes(String(user?.subscription_tier || "").toLowerCase().trim()) ||
-    isAdmin
-  );
+  const { isSignedIn } = useAppUser();
 
   const [token, setToken] = useState(() => useAuthStore.getState().token);
   useEffect(() => {
@@ -333,19 +325,8 @@ function Marketplace() {
     if (!tId) return;
     setDownloadingId(tId);
     try {
-      const res = await api.post(`/templates/${tId}/download?format=zip&license=commercial`, {});
-      if (res?.download_url) {
-        const link = document.createElement("a");
-        link.href = res.download_url;
-        link.target = "_blank";
-        link.rel = "noopener noreferrer";
-        link.download = "";
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
-      } else {
-        alert("The clean source package is preparing, please try again in a few seconds.");
-      }
+      const token = await getToken();
+      await api.download(`/templates/${tId}/download-package?format=zip&license=commercial`, token, `template-${tId}.zip`);
     } catch (err) {
       alert(err.message || "Failed to download clean source code.");
     } finally {
@@ -619,63 +600,120 @@ function Marketplace() {
     : (isLocallyFiltering ? displayedTemplates.length : (data?.total ?? 0));
   const totalPages = data?.total_pages ?? 1;
 
+  const heroTitleLead = ["Production-Ready"];
+  const heroTitleAccent = ["Website", "Templates"];
+
   return (
     <>
       <Navbar />
       <div className="marketplace-page marketplace-redesign">
         <div className="marketplace-container">
           <header className="marketplace-hero-header">
-            <div className="marketplace-hero-badge">
-              <Sparkles className="w-3.5 h-3.5 text-[#dfb180]" />
+            <motion.div
+              initial={{ opacity: 0, y: 10 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.75, ease: [0.22, 1, 0.36, 1] }}
+              className="marketplace-hero-badge"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-[#f94406] marketplace-spin-sparkle" />
               <span>Curated Template Marketplace</span>
               <span className="marketplace-badge-dot" />
-              <span className="text-emerald-400 font-semibold">100% Production Ready</span>
-            </div>
+              <span className="marketplace-live-ready text-emerald-700 font-semibold">
+                <span className="marketplace-ready-pulse" aria-hidden="true" />
+                100% Production Ready
+              </span>
+            </motion.div>
             <div className="marketplace-hero-row">
               <div className="marketplace-hero-text">
                 <h1 className="marketplace-hero-title">
-                  Production-Ready <span className="marketplace-title-gradient">Website Templates</span>
+                  {heroTitleLead.map((word, idx) => (
+                    <span key={word}>
+                      <span className="mp-word-mask">
+                        <motion.span
+                          className="mp-word"
+                          initial={{ y: "110%", opacity: 0, filter: "blur(5px)" }}
+                          animate={{ y: "0%", opacity: 1, filter: "blur(0px)" }}
+                          transition={{
+                            duration: 0.95,
+                            delay: 0.14 + idx * 0.11,
+                            ease: [0.22, 1, 0.36, 1],
+                          }}
+                        >
+                          {word}
+                        </motion.span>
+                      </span>
+                      {idx < heroTitleLead.length - 1 ? " " : ""}
+                    </span>
+                  ))}{" "}
+                  {heroTitleAccent.map((word, idx) => (
+                    <span key={word}>
+                      <span className="mp-word-mask">
+                        <motion.span
+                          className="mp-word marketplace-title-gradient"
+                          initial={{ y: "110%", opacity: 0, filter: "blur(5px)" }}
+                          animate={{ y: "0%", opacity: 1, filter: "blur(0px)" }}
+                          transition={{
+                            duration: 1.0,
+                            delay: 0.34 + idx * 0.12,
+                            ease: [0.22, 1, 0.36, 1],
+                          }}
+                        >
+                          {word}
+                        </motion.span>
+                      </span>
+                      {idx < heroTitleAccent.length - 1 ? " " : ""}
+                    </span>
+                  ))}
                 </h1>
-                <p className="marketplace-hero-sub">
-                  Modern, multi-page templates with instant live previews, responsive reflow, and Smart Fill personalization.
-                </p>
-              </div>
-              {isExtreme ? (
-                <Link
-                  to="/dashboard?tab=creator-studio"
-                  className="marketplace-studio-cta"
-                  title="Open Extreme Creator Studio to retail your AI-generated websites"
+                <motion.p
+                  initial={{ opacity: 0, y: 12, filter: "blur(4px)" }}
+                  animate={{ opacity: 1, y: 0, filter: "blur(0px)" }}
+                  transition={{ duration: 0.85, delay: 0.52, ease: [0.22, 1, 0.36, 1] }}
+                  className="marketplace-hero-sub"
                 >
-                  <Sparkles className="w-4 h-4 text-[#dfb180]" />
-                  <span>Extreme Creator Studio</span>
-                  <ArrowRight className="w-4 h-4" />
-                </Link>
-              ) : (
+                  Modern, multi-page templates with instant live previews, responsive reflow, and Smart Fill personalization.
+                </motion.p>
+              </div>
+              <motion.div
+                initial={{ opacity: 0, y: 14, scale: 0.96 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                transition={{ duration: 0.85, delay: 0.62, ease: [0.22, 1, 0.36, 1] }}
+                whileHover={{ y: -2, transition: { duration: 0.32, ease: [0.22, 1, 0.36, 1] } }}
+                whileTap={{ scale: 0.98 }}
+              >
                 <Link
                   to="/studio"
-                  className="marketplace-create-callout"
-                  aria-label="Want to create your own website? Click to open Studio Creator"
+                  className="marketplace-studio-cta"
+                  title="Open Studio Creator to build and customize your own website"
                 >
-                  <span className="marketplace-create-icon"><MessageCircle className="w-5 h-5" /></span>
-                  <span className="marketplace-create-copy">
-                    <strong>Want to create your own?</strong>
-                    <span>Click here to open Studio Creator <ArrowRight className="w-3.5 h-3.5" /></span>
-                  </span>
+                  <Sparkles className="w-4 h-4 text-white" />
+                  <span>Studio Creator</span>
+                  <ArrowRight className="w-4 h-4 mp-cta-arrow" />
                 </Link>
-              )}
+              </motion.div>
             </div>
           </header>
           <div className="marketplace-layout">
 
             {/* ── Sidebar ── Always visible with all filters ── */}
-            <div className="marketplace-sidebar">
+            <motion.div
+              initial={{ opacity: 0, x: -14 }}
+              animate={{ opacity: 1, x: 0 }}
+              transition={{ duration: 0.8, delay: 0.4, ease: [0.22, 1, 0.36, 1] }}
+              className="marketplace-sidebar"
+            >
               <div className="sticky-sidebar">
                 <SidebarFilters categories={categories} />
               </div>
-            </div>
+            </motion.div>
 
             {/* ── Main content ────────────────────────────────────── */}
-            <div className="marketplace-main">
+            <motion.div
+              initial={{ opacity: 0, y: 16 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.85, delay: 0.48, ease: [0.22, 1, 0.36, 1] }}
+              className="marketplace-main"
+            >
 
               {/* ── Toolbar ──────────────────────────────────────── */}
               <div className={cn("marketplace-toolbar", isSearchFocused && "search-focused")}>
@@ -737,7 +775,7 @@ function Marketplace() {
                           <>
                             <div className="amazon-dropdown-section">
                               <div className="amazon-dropdown-section-title">
-                                <TrendingUp className="w-3.5 h-3.5 text-[#dfb180]" />
+                                <TrendingUp className="w-3.5 h-3.5 text-[#f94406]" />
                                 <span>Trending Searches</span>
                               </div>
                               <div className="amazon-trending-pills">
@@ -1045,7 +1083,7 @@ function Marketplace() {
                   <div className="purchased-header-banner">
                     <div className="purchased-header-text">
                       <h2 className="purchased-title">
-                        <ShoppingBag className="w-5 h-5 text-[#dfb180]" />
+                        <ShoppingBag className="w-5 h-5 text-[#f94406]" />
                         <span>Your Purchased Templates</span>
                         <span className="purchased-count-pill">{purchasedTemplatesList.length}</span>
                       </h2>
@@ -1105,8 +1143,14 @@ function Marketplace() {
                   ) : (
                     /* Use the same marketplace-grid class so columns match All Templates exactly */
                     <div className="marketplace-grid">
-                      {displayedPurchasedTemplates.map((item) => (
-                        <div key={item.id || item.uniquePurchaseNo} className="purchased-card purchased-card--grid-mode">
+                      {displayedPurchasedTemplates.map((item, idx) => (
+                        <motion.div
+                          key={item.id || item.uniquePurchaseNo}
+                          initial={{ opacity: 0, y: 18 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          transition={{ duration: 0.7, delay: Math.min(idx, 9) * 0.075, ease: [0.22, 1, 0.36, 1] }}
+                          className="purchased-card purchased-card--grid-mode"
+                        >
                           <div className="purchased-card-media">
                             {item.thumbnail_url ? (
                               <img
@@ -1127,7 +1171,7 @@ function Marketplace() {
                               </span>
                             </div>
                             <div className="purchased-tracking-pill" title="Unique Purchase Tracking Number">
-                              <Tag className="w-3 h-3 text-[#dfb180]" />
+                              <Tag className="w-3 h-3 text-[#f94406]" />
                               <span>{item.uniquePurchaseNo}</span>
                             </div>
                           </div>
@@ -1230,13 +1274,13 @@ function Marketplace() {
                               </button>
                             </div>
                           </div>
-                        </div>
+                        </motion.div>
                       ))}
                     </div>
                   )}
                 </>
               )}
-            </div>
+            </motion.div>
           </div>
         </div>
       </div>
@@ -1305,7 +1349,7 @@ function Marketplace() {
           <div className="purchased-modal-content" onClick={(e) => e.stopPropagation()}>
             <div className="purchased-modal-header">
               <div className="flex items-center gap-2">
-                <Globe className="w-5 h-5 text-[#dfb180]" />
+                <Globe className="w-5 h-5 text-[#f94406]" />
                 <h3 className="purchased-modal-title">
                   {selectedDeployItem.deployment ? "Redeploy & Update Live Website" : "Deploy Purchased Template"}
                 </h3>
@@ -1321,16 +1365,16 @@ function Marketplace() {
 
             {deploySuccess ? (
               <div className="p-4 space-y-4">
-                <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-200 text-xs">
-                  <div className="font-bold flex items-center gap-2 text-emerald-300 text-sm mb-1">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs">
+                  <div className="font-bold flex items-center gap-2 text-emerald-800 text-sm mb-1">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
                     <span>Deployment Successfully Dispatched!</span>
                   </div>
-                  <p className="text-[11px] text-emerald-100/80 mb-2">
+                  <p className="text-[11px] text-emerald-700 mb-2">
                     Your site is building and will update at your permanent canonical site URL.
                   </p>
                   {(deploySuccess.live_url || deploySuccess.site_url) && (
-                    <div className="p-2 rounded bg-black/40 border border-emerald-500/20 font-mono text-xs text-emerald-300 break-all">
+                    <div className="p-2 rounded bg-white border border-emerald-200 font-mono text-xs text-emerald-700 break-all">
                       <a href={deploySuccess.live_url || deploySuccess.site_url} target="_blank" rel="noopener noreferrer" className="hover:underline flex items-center gap-1">
                         <span>{deploySuccess.live_url || deploySuccess.site_url}</span>
                         <ExternalLink className="w-3 h-3 shrink-0" />
@@ -1345,7 +1389,7 @@ function Marketplace() {
                       setDeployModalOpen(false);
                       setDeploySuccess(null);
                     }}
-                    className="px-4 py-2 rounded-xl bg-[#c89666] text-black font-semibold text-xs cursor-pointer"
+                    className="px-4 py-2 rounded-xl bg-[#f94406] hover:bg-[#e03c04] text-white font-semibold text-xs cursor-pointer"
                   >
                     Done
                   </button>
@@ -1354,7 +1398,7 @@ function Marketplace() {
             ) : (
               <form onSubmit={handleDeploySubmit} className="p-4 space-y-4 text-xs">
                 {deployError && (
-                  <div className="p-2.5 rounded-lg bg-red-500/10 border border-red-500/30 text-red-300 text-[11px] flex items-center gap-2">
+                  <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-700 text-[11px] flex items-center gap-2">
                     <AlertCircle className="w-4 h-4 shrink-0" />
                     <span>{deployError}</span>
                   </div>
@@ -1362,9 +1406,9 @@ function Marketplace() {
 
                 <div className="space-y-1">
                   <label className="font-semibold text-muted-foreground">Template</label>
-                  <div className="p-2.5 rounded-lg bg-muted/40 border border-border/60 flex items-center justify-between">
+                  <div className="p-2.5 rounded-lg bg-[#edf1f5] border border-border/60 flex items-center justify-between">
                     <span className="font-bold text-foreground">{selectedDeployItem.title}</span>
-                    <span className="text-[10px] px-2 py-0.5 rounded bg-black/40 font-mono text-[#dfb180]">
+                    <span className="text-[10px] px-2 py-0.5 rounded bg-[#fff3ed] border border-[#f94406]/25 font-mono text-[#d93800]">
                       {selectedDeployItem.uniquePurchaseNo}
                     </span>
                   </div>
@@ -1433,7 +1477,7 @@ function Marketplace() {
                   <button
                     type="submit"
                     disabled={isDeploying}
-                    className="px-4 py-2 rounded-xl bg-[#c89666] text-black hover:bg-[#dfb180] text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer"
+                    className="px-4 py-2 rounded-xl bg-[#f94406] text-white hover:bg-[#e03c04] text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer"
                   >
                     {isDeploying ? (
                       <>
@@ -1474,10 +1518,10 @@ function Marketplace() {
 
             {reviewSuccess ? (
               <div className="p-4 space-y-4 text-center">
-                <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-200 text-xs space-y-2">
-                  <CheckCircle2 className="w-8 h-8 text-emerald-400 mx-auto" />
-                  <div className="font-bold text-emerald-300 text-sm">Review Submitted!</div>
-                  <p className="text-[11px] text-emerald-100/80">
+                <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs space-y-2">
+                  <CheckCircle2 className="w-8 h-8 text-emerald-600 mx-auto" />
+                  <div className="font-bold text-emerald-800 text-sm">Review Submitted!</div>
+                  <p className="text-[11px] text-emerald-700">
                     Thank you! Your verified purchaser review has been recorded.
                   </p>
                 </div>
@@ -1487,7 +1531,7 @@ function Marketplace() {
                     setReviewModalOpen(false);
                     setReviewSuccess(false);
                   }}
-                  className="px-4 py-2 rounded-xl bg-[#c89666] text-black font-semibold text-xs cursor-pointer"
+                  className="px-4 py-2 rounded-xl bg-[#f94406] hover:bg-[#e03c04] text-white font-semibold text-xs cursor-pointer"
                 >
                   Close
                 </button>
@@ -1495,7 +1539,7 @@ function Marketplace() {
             ) : (
               <form onSubmit={handleReviewSubmit} className="p-4 space-y-4 text-xs">
                 {reviewError && (
-                  <div className="p-2.5 rounded-lg bg-red-500/10 border border-red-500/30 text-red-300 text-[11px] flex items-center gap-2">
+                  <div className="p-2.5 rounded-lg bg-red-50 border border-red-200 text-red-700 text-[11px] flex items-center gap-2">
                     <AlertCircle className="w-4 h-4 shrink-0" />
                     <span>{reviewError}</span>
                   </div>
@@ -1567,7 +1611,7 @@ function Marketplace() {
                   <button
                     type="submit"
                     disabled={isSubmittingReview}
-                    className="px-4 py-2 rounded-xl bg-[#c89666] text-black hover:bg-[#dfb180] text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer"
+                    className="px-4 py-2 rounded-xl bg-[#f94406] text-white hover:bg-[#e03c04] text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer"
                   >
                     {isSubmittingReview ? (
                       <>

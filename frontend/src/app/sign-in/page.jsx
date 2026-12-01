@@ -258,7 +258,7 @@ export default function SignInPage({ isRegister = false }) {
           >
             {/* Eyebrow Pill */}
             <div className="auth-eyebrow-pill">
-              <Sparkles className="w-3.5 h-3.5 text-[#dfb180]" />
+              <Sparkles className="w-3.5 h-3.5 text-[#f94406]" />
               <span>Build • Create • Grow</span>
             </div>
 
@@ -281,7 +281,7 @@ export default function SignInPage({ isRegister = false }) {
               {/* Floating Badge Top-Right: AI Powered Builder */}
               <div className="floating-ai-badge">
                 <div className="ai-badge-icon-wrap">
-                  <Sparkles className="w-3.5 h-3.5 text-[#dfb180]" />
+                  <Sparkles className="w-3.5 h-3.5 text-[#f94406]" />
                 </div>
                 <div className="ai-badge-text-wrap">
                   <span className="ai-badge-title">AI Powered</span>
@@ -291,7 +291,7 @@ export default function SignInPage({ isRegister = false }) {
 
               {/* Floating Code Badge on Left */}
               <div className="floating-code-badge">
-                <Code2 className="w-5 h-5 text-[#dfb180]" />
+                <Code2 className="w-5 h-5 text-[#f94406]" />
               </div>
 
               {/* Realistic Sleek Laptop Body */}
@@ -365,15 +365,15 @@ export default function SignInPage({ isRegister = false }) {
             {/* Bottom 3 Feature Metrics */}
             <div className="auth-metrics-bar">
               <div className="auth-metric-item">
-                <Zap className="w-4 h-4 text-[#dfb180]" />
+                <Zap className="w-4 h-4 text-[#f94406]" />
                 <span className="metric-text">100+ Templates</span>
               </div>
               <div className="auth-metric-item">
-                <ShieldCheck className="w-4 h-4 text-[#dfb180]" />
+                <ShieldCheck className="w-4 h-4 text-[#f94406]" />
                 <span className="metric-text">Secure &amp; Reliable</span>
               </div>
               <div className="auth-metric-item">
-                <Headphones className="w-4 h-4 text-[#dfb180]" />
+                <Headphones className="w-4 h-4 text-[#f94406]" />
                 <span className="metric-text">24/7 Support</span>
               </div>
             </div>
@@ -416,7 +416,7 @@ export default function SignInPage({ isRegister = false }) {
                   : "Sign in to your account"}
               </p>
               {creatorSlug && (
-                <div className="mt-2 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#dfb180]/15 text-[#dfb180] border border-[#dfb180]/30 text-[11px] font-semibold">
+                <div className="mt-2 inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#f94406]/15 text-[#f94406] border border-[#f94406]/30 text-[11px] font-semibold">
                   <BadgeCheck className="w-3.5 h-3.5" />
                   <span>Official Client Portal • @{creatorSlug}</span>
                 </div>
@@ -601,7 +601,7 @@ export default function SignInPage({ isRegister = false }) {
             {duplicateAccountInfo && (
               <div className="auth-duplicate-card">
                 <div className="duplicate-card-header">
-                  <AlertCircle className="w-4 h-4 text-[#dfb180] flex-shrink-0" />
+                  <AlertCircle className="w-4 h-4 text-[#f94406] flex-shrink-0" />
                   <div>
                     <h5 className="duplicate-title">Account Already Exists</h5>
                     <p className="duplicate-desc">

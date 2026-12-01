@@ -196,6 +196,7 @@ async def test_paid_topup_tokens_preserved_for_free_user(db: AsyncSession):
         tier="free",
         credits=60,
     )
+    user.purchased_ai_credits = 50
 
     topup_order = Order(
         user_id=user.id,
@@ -482,6 +483,7 @@ def test_validate_secrets_rejects_default_workload_secret_in_production_oracle(
     """Production + remote_oracle mode must reject weak default USER_WORKLOAD_SYNC_SECRET."""
     monkeypatch.setattr(settings, "ENVIRONMENT", "production")
     monkeypatch.setattr(settings, "SECRET_KEY", "a-strong-non-default-jwt-secret-value-1234567890")
+    monkeypatch.setattr(settings, "DATABASE_URL", "postgresql+asyncpg://appuser:non-default-test-password@localhost/testdb")
     monkeypatch.setattr(settings, "USER_WORKLOAD_MODE", "remote_oracle")
     monkeypatch.setattr(settings, "USER_WORKLOAD_SYNC_SECRET", "oracle-workload-sync-secret-change-in-production")
 

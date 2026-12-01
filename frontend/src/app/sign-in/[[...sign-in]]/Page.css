@@ -79,13 +79,15 @@
 .signup-logo-text {
   font-weight: 700;
   font-size: 1.125rem;
-  letter-spacing: -0.025em;
+  letter-spacing: -0.015em;
+  word-spacing: 0.04em;
 }
 
 .signup-title {
   font-size: 1.25rem;
   font-weight: 700;
-  letter-spacing: -0.025em;
+  letter-spacing: -0.015em;
+  word-spacing: 0.04em;
 }
 
 .signup-subtitle {

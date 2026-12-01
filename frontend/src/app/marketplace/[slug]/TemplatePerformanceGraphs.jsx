@@ -187,7 +187,7 @@ export default function TemplatePerformanceGraphs({ template }) {
         </div>
 
         <div className="reflow-compat-card">
-          <div className="p-2 rounded-lg flex items-center justify-center shrink-0" style={{ background: 'rgba(200, 150, 102, 0.15)', color: '#b5804f' }}>
+          <div className="p-2 rounded-lg flex items-center justify-center shrink-0" style={{ background: 'rgba(249, 68, 6, 0.12)', color: '#f94406' }}>
             <Tablet className="w-4 h-4" />
           </div>
           <div className="min-w-0">

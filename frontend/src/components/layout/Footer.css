@@ -1,10 +1,10 @@
 /* Global Footer Styling */
 
 .global-footer {
-  background: #090a0b;
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  background: #f7f3ec;
+  border-top: 1px solid rgba(17, 17, 17, 0.08);
   padding: 60px 24px 32px;
-  color: var(--text-secondary, #a1a1aa);
+  color: #52525b;
   margin-top: auto;
 }
 
@@ -18,7 +18,7 @@
   justify-content: space-between;
   gap: 48px;
   padding-bottom: 48px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  border-bottom: 1px solid rgba(17, 17, 17, 0.08);
   flex-wrap: wrap;
 }
 
@@ -38,18 +38,20 @@
   width: 34px;
   height: 34px;
   border-radius: 8px;
-  background: rgba(223, 177, 128, 0.12);
-  border: 1px solid rgba(223, 177, 128, 0.25);
+  background: #fff3ed;
+  border: 1px solid rgba(249, 68, 6, 0.22);
   display: flex;
   align-items: center;
   justify-content: center;
 }
 
 .global-footer-logo-text {
-  font-size: 1.25rem;
-  font-weight: 700;
-  color: #ffffff;
-  letter-spacing: -0.02em;
+  font-family: var(--fonts--secondary-family);
+  font-size: 1.45rem;
+  font-weight: 400;
+  color: #111111;
+  letter-spacing: -0.01em;
+  word-spacing: 0.04em;
 }
 
 .global-footer-tagline {
@@ -72,11 +74,11 @@
   gap: 6px;
   padding: 4px 10px;
   border-radius: 9999px;
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: #ffffff;
+  border: 1px solid rgba(17, 17, 17, 0.09);
   font-size: 0.725rem;
-  font-weight: 500;
-  color: #d4d4d8;
+  font-weight: 600;
+  color: #111111;
 }
 
 .global-footer-links-grid {
@@ -91,9 +93,9 @@
 
 .global-footer-col-title {
   font-size: 0.875rem;
-  font-weight: 600;
-  color: #ffffff;
-  letter-spacing: 0.02em;
+  font-weight: 700;
+  color: #111111;
+  letter-spacing: 0.01em;
   margin-bottom: 16px;
 }
 
@@ -108,13 +110,13 @@
 
 .global-footer-link {
   font-size: 0.85rem;
-  color: var(--text-secondary, #a1a1aa);
+  color: #52525b;
   text-decoration: none;
   transition: color 0.15s ease;
 }
 
 .global-footer-link:hover {
-  color: #dfb180;
+  color: #f94406;
 }
 
 /* Bottom Bar */
@@ -140,17 +142,17 @@
 }
 
 .global-footer-sublink {
-  color: var(--text-muted, #71717a);
+  color: #52525b;
   text-decoration: none;
   transition: color 0.15s ease;
 }
 
 .global-footer-sublink:hover {
-  color: #ffffff;
+  color: #f94406;
 }
 
 .global-footer-dot {
-  color: rgba(255, 255, 255, 0.15);
+  color: rgba(17, 17, 17, 0.25);
 }
 
 @media (max-width: 768px) {

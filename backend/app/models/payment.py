@@ -51,6 +51,11 @@ class Payment(UUIDMixin, TimestampMixin, Base):
     status: Mapped[PaymentStatus] = mapped_column(
         SAEnum(PaymentStatus), default=PaymentStatus.PENDING, nullable=False
     )
+    # Platform payments remain payable through the seller ledger; external means
+    # the seller received the buyer's money directly; legacy requires reconciliation.
+    settlement_mode: Mapped[str] = mapped_column(
+        String(20), default="platform", server_default="legacy", nullable=False
+    )
 
     # Gateway-specific IDs
     gateway_payment_id: Mapped[Optional[str]] = mapped_column(String(255), index=True)

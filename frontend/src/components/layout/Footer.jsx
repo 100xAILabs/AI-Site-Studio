@@ -48,7 +48,7 @@ export default function Footer() {
           <div className="global-footer-brand">
             <Link to="/" className="global-footer-logo">
               <div className="global-footer-logo-icon">
-                <Sparkles className="w-5 h-5 text-[#dfb180]" />
+                <Sparkles className="w-5 h-5 text-[#f94406]" />
               </div>
               <span className="global-footer-logo-text">AI Site Studio</span>
             </Link>
@@ -58,11 +58,11 @@ export default function Footer() {
             </p>
             <div className="global-footer-badges">
               <div className="global-footer-badge">
-                <Shield className="w-3.5 h-3.5 text-emerald-400" />
+                <Shield className="w-3.5 h-3.5 text-emerald-600" />
                 <span>Verified Code</span>
               </div>
               <div className="global-footer-badge">
-                <Globe className="w-3.5 h-3.5 text-blue-400" />
+                <Globe className="w-3.5 h-3.5 text-blue-600" />
                 <span>Multi-Gateway Payouts</span>
               </div>
             </div>

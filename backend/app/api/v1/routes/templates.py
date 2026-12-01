@@ -13,7 +13,7 @@ from typing import Optional, List, Dict, Any
 
 logger = logging.getLogger(__name__)
 
-from fastapi import APIRouter, Depends, Query, HTTPException, status, File, UploadFile, Response, Request
+from fastapi import APIRouter, Depends, Query, Header, HTTPException, status, File, UploadFile, Response, Request
 from sqlalchemy import select, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -34,7 +34,7 @@ from app.models.template import Template, TemplateFramework, TemplateLicense, Te
 from app.models.order import Order, OrderItem, OrderStatus
 from app.models.download import Download
 from app.core.config import settings
-from app.core.security import generate_file_signature
+from app.core.security import generate_file_signature, make_download_token, check_download_token
 from app.core.redis import CacheKeys, cache_get, cache_set, cache_delete, cache_delete_pattern
 from app.services.security_scanner import security_scanner
 from decimal import Decimal
@@ -311,13 +311,13 @@ async def get_user_trash(
 @router.get("/git-repos")
 async def list_git_repos(
     username: Optional[str] = Query(None),
-    token: Optional[str] = Query(None),
+    github_token: Optional[str] = Header(None, alias="X-GitHub-Token"),
     current_user: User = Depends(require_seller_or_admin),
 ):
     """
     Fetch repository list for a GitHub user (using username or token, or stored user token).
     """
-    auth_token = token
+    auth_token = github_token
     if not auth_token and current_user.github_access_token:
         auth_token = current_user.github_access_token
 
@@ -1355,7 +1355,7 @@ Commercial Single-Use License granted to **{current_user.full_name or current_us
 @router.get("/{template_id}/download-package")
 async def download_template_package(
     template_id: str | uuid.UUID,
-    token: Optional[str] = Query(None),
+    capability: Optional[str] = Query(None, alias="cap"),
     license: Optional[str] = Query("regular"),
     format: Optional[str] = "zip",
     request: Request = None,
@@ -1364,16 +1364,18 @@ async def download_template_package(
 ):
     """
     Directly streams the finalized, watermarked or clean ZIP package.
-    Accepts JWT token in query param or Authorization header for 1-click browser downloads.
+    Accepts an Authorization header or a short-lived, template-scoped download capability.
     """
-    if not current_user and token:
-        try:
-            from app.core.security import decode_access_token
-            payload = decode_access_token(token)
-            if payload and payload.get("sub"):
-                current_user = await db.get(User, uuid.UUID(payload["sub"]))
-        except Exception:
-            pass
+    selected_lic = str(license or "regular").lower()
+    if not current_user and capability:
+        capability_user_id = check_download_token(capability, str(template_id), selected_lic)
+        if capability_user_id:
+            try:
+                candidate = await db.get(User, uuid.UUID(capability_user_id))
+                if candidate and candidate.is_active:
+                    current_user = candidate
+            except (ValueError, TypeError):
+                current_user = None
 
     if not current_user:
         raise HTTPException(status_code=401, detail="Authentication required to download template packages.")
@@ -1434,7 +1436,7 @@ async def download_template_package(
         template=template,
         current_user=current_user,
         db=db,
-        selected_lic=str(license or "regular").lower(),
+        selected_lic=selected_lic,
         req_base=req_base
     )
 
@@ -1455,7 +1457,6 @@ async def download_template(
     template_id: str | uuid.UUID,
     format: Optional[str] = "zip",
     license: Optional[str] = Query("regular"),
-    token: Optional[str] = Query(None),
     request: Request = None,
     db: AsyncSession = Depends(get_db),
     current_user: Optional[User] = Depends(get_current_user_optional),
@@ -1464,15 +1465,6 @@ async def download_template(
     Generate secure download URL for a template (supports Standard and Full Access editions).
     Supports both POST API calls and direct GET browser downloads.
     """
-    if not current_user and token:
-        try:
-            from app.core.security import decode_access_token
-            payload = decode_access_token(token)
-            if payload and payload.get("sub"):
-                current_user = await db.get(User, uuid.UUID(payload["sub"]))
-        except Exception:
-            pass
-
     if not current_user:
         raise HTTPException(status_code=401, detail="Authentication required to download templates.")
 
@@ -1545,14 +1537,6 @@ async def download_template(
     await db.flush()
     await db.commit()
 
-    from app.core.security import create_access_token
-    from datetime import timedelta
-    download_jwt = create_access_token(
-        subject=str(current_user.id),
-        expires_delta=timedelta(minutes=60),
-        role=getattr(current_user.role, "value", str(current_user.role))
-    )
-
     req_base = str(request.base_url).rstrip("/") if (request and request.base_url) else ""
 
     # If requested as direct GET in browser, immediately stream the complete ZIP package!
@@ -1576,7 +1560,8 @@ async def download_template(
         )
 
     # For POST API calls: Return clean direct package URL on our internal server (NEVER external S3!)
-    download_url = f"{req_base}/api/v1/templates/{template.id}/download-package?token={quote_plus(download_jwt)}&license={quote_plus(selected_lic)}"
+    download_capability = make_download_token(str(template.id), str(current_user.id), selected_lic)
+    download_url = f"{req_base}/api/v1/templates/{template.id}/download-package?cap={quote_plus(download_capability)}&license={quote_plus(selected_lic)}"
 
     return {
         "download_url": download_url,

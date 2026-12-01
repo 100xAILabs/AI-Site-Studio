@@ -5,9 +5,6 @@ Unit tests for Creator Onboarding, Payout Gateway Setup, and Dedicated Storefron
 import pytest
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.models.user import User, UserRole
-from app.models.category import Category
-from app.models.template import Template, TemplateStatus
 
 
 @pytest.mark.asyncio
@@ -121,21 +118,182 @@ async def test_creator_multi_gateway_payment_methods(admin_client: AsyncClient, 
     assert "stripe" in data["enabled_payment_methods"]
     assert "crypto" in data["enabled_payment_methods"]
 
-    # Verify public storefront delivers accepted methods and sanitized payment options
+    # Public storefront checkout advertises only connected, commission-aware gateways.
     sf_res = await admin_client.get("/api/v1/creator/storefront/multipay-studio")
     assert sf_res.status_code == 200
     sf_data = sf_res.json()
     assert "stripe" in sf_data["accepted_payment_methods"]
-    assert "paypal" in sf_data["accepted_payment_methods"]
-    assert "crypto" in sf_data["accepted_payment_methods"]
-    assert "upi" in sf_data["accepted_payment_methods"]
+    assert set(sf_data["accepted_payment_methods"]).issubset({"stripe", "razorpay"})
 
     opts = sf_data["payment_options"]
-    assert opts["stripe"]["payment_link"] == "https://buy.stripe.com/test_12345"
-    assert opts["paypal"]["paypal_me"] == "https://paypal.me/multipaystudio"
-    assert opts["upi"]["vpa"] == "multipay@okhdfcbank"
-    assert opts["crypto"]["address"] == "TL1xYTestAddressTRC20MultiPayStudio"
-    assert opts["crypto"]["network"] == "TRC20"
-    assert opts["bank_transfer"]["bank_name"] == "Silicon Valley Bank"
-    assert opts["bank_transfer"]["swift_code"] == "SVBUS33XXX"
-    assert opts["custom_instructions"] == "Contact for enterprise licenses"
+    # Public storefront data must not expose a creator's private Stripe email or
+    # account login email unless they explicitly publish a support address.
+    assert "email" not in opts["stripe"]
+    assert sf_data.get("support_email") is None
+    assert opts["stripe"]["payment_link"] is None
+    assert opts["paypal"]["enabled"] is False
+    assert opts["upi"]["enabled"] is False
+    assert opts["crypto"]["enabled"] is False
+    assert opts["bank_transfer"]["enabled"] is False
+    assert opts["custom_instructions"] is None
+    assert "vpa" not in opts["upi"]
+    assert "address" not in opts["crypto"]
+
+
+@pytest.mark.asyncio
+async def test_razorpay_route_403_falls_back_to_platform_checkout(
+    admin_client: AsyncClient,
+    auth_client: AsyncClient,
+    db: AsyncSession,
+    monkeypatch,
+):
+    from decimal import Decimal
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from sqlalchemy import select
+    from app.core.config import settings
+    from app.models.category import Category
+    from app.models.payment import Payment
+    from app.models.template import Template
+    from app.models.user import User
+    from app.services.gateway_provisioning import GatewayProvisionResult
+
+    monkeypatch.setattr(settings, "ENVIRONMENT", "production")
+    monkeypatch.setattr(settings, "RAZORPAY_KEY_ID", "rzp_live_platform_test_key")
+    monkeypatch.setattr(settings, "RAZORPAY_KEY_SECRET", "rzp_live_platform_secret")
+
+    route_403 = GatewayProvisionResult(
+        success=False,
+        provider="razorpay",
+        error="Razorpay denied Route access for the Site Studio platform account (HTTP 403).",
+        technical_detail="Razorpay composite /v2/accounts failed (403): Access is forbidden",
+    )
+
+    with patch(
+        "app.api.v1.routes.creator.provision_razorpay_account",
+        new=AsyncMock(return_value=route_403),
+    ):
+        # 1. Missing valid Bank/UPI settlement details on Route 403 must still be rejected cleanly (400)
+        bad_res = await admin_client.post(
+            "/api/v1/creator/connect/razorpay",
+            json={
+                "brand_name": "Route Fallback Studio",
+                "creator_name": "Jordan Dev",
+                "email": "testadmin@aisitestudio.com",
+                "phone": "+919876543210",
+            },
+        )
+        assert bad_res.status_code == 400
+
+        # 2. Valid Bank/IFSC settlement activates platform-managed Razorpay Checkout cleanly
+        ok_res = await admin_client.post(
+            "/api/v1/creator/connect/razorpay",
+            json={
+                "brand_name": "Route Fallback Studio",
+                "creator_name": "Jordan Dev",
+                "email": "testadmin@aisitestudio.com",
+                "phone": "+919876543210",
+                "bank_name": "HDFC Bank",
+                "account_holder_name": "Jordan Dev",
+                "account_number": "50100234567890",
+                "ifsc_code": "HDFC0001234",
+            },
+        )
+        assert ok_res.status_code == 200
+        ok_data = ok_res.json()
+        assert ok_data["success"] is True
+        assert ok_data["connected"] is True
+        assert ok_data["account_type"] == "platform_checkout"
+        assert ok_data["status_label"] == "platform_checkout"
+
+        # 3. Saving creator storefront profile keeps Razorpay enabled in strict mode
+        profile_res = await admin_client.put(
+            "/api/v1/creator/profile",
+            json={
+                "brand_name": "Route Fallback Studio",
+                "creator_name": "Jordan Dev",
+                "store_slug": "fallback-studio",
+                "phone": "+919876543210",
+                "payout_method": "razorpay",
+                "enabled_payment_methods": ["razorpay", "bank"],
+                "payout_bank_name": "HDFC Bank",
+                "payout_account_holder_name": "Jordan Dev",
+                "payout_account_number": "50100234567890",
+                "payout_ifsc_code": "HDFC0001234",
+            },
+        )
+        assert profile_res.status_code == 200
+        profile_json = profile_res.json()
+        assert profile_json["is_payout_setup_completed"] is True
+        assert profile_json["gateway_connections"]["razorpay"] is True
+
+    # 4. Storefront public endpoint advertises Razorpay as enabled
+    sf_res = await admin_client.get("/api/v1/creator/storefront/fallback-studio")
+    assert sf_res.status_code == 200
+    sf_data = sf_res.json()
+    assert "razorpay" in sf_data["accepted_payment_methods"]
+    assert sf_data["payment_options"]["razorpay"]["enabled"] is True
+
+    # 5. Storefront buyer can initiate a real Razorpay order without Route transfers
+    seller = await db.scalar(select(User).where(User.creator_store_slug == "fallback-studio"))
+    assert seller is not None
+    category = Category(name="Fallback Cat", slug="fallback-cat")
+    db.add(category)
+    await db.flush()
+    template = Template(
+        title="Fallback Storefront Site",
+        slug="fallback-storefront-site",
+        short_description="Storefront item using platform Razorpay",
+        description="Full verified storefront checkout.",
+        price=Decimal("49.00"),
+        price_currency="USD",
+        thumbnail_url="https://picsum.photos/seed/fallback/600/400",
+        category_id=category.id,
+        seller_id=seller.id,
+        pages_count=2,
+        status="published",
+        download_assets={"zip": "https://storage.googleapis.com/fallback.zip"},
+    )
+    db.add(template)
+    await db.flush()
+    await db.commit()
+
+    order_res = await auth_client.post(
+        "/api/v1/orders",
+        json={
+            "items": [{"template_id": str(template.id), "license_type": "regular"}],
+            "creator_slug": "fallback-studio",
+            "country_code": "IN",
+        },
+    )
+    assert order_res.status_code == 201
+    order_id = order_res.json()["id"]
+
+    captured_payloads = []
+    mock_client = MagicMock()
+
+    def _create_order(payload):
+        captured_payloads.append(payload)
+        return {"id": "order_RzpPlatformFallback01"}
+
+    mock_client.order.create.side_effect = _create_order
+
+    with patch("razorpay.Client", return_value=mock_client):
+        init_res = await auth_client.post(
+            "/api/v1/payment/initiate",
+            json={"order_id": order_id, "gateway": "razorpay"},
+        )
+
+    assert init_res.status_code == 200
+    init_data = init_res.json()
+    assert init_data["gateway"] == "razorpay"
+    assert init_data["gateway_order_id"] == "order_RzpPlatformFallback01"
+    assert init_data["currency"] == "INR"
+    assert len(captured_payloads) == 1
+    assert "transfers" not in captured_payloads[0]
+
+    import uuid as _uuid
+    pay_row = await db.scalar(select(Payment).where(Payment.order_id == _uuid.UUID(order_id)))
+    assert pay_row is not None
+    assert pay_row.settlement_mode == "platform"
+

@@ -290,9 +290,9 @@ export default function AdminModerationHub({
       case "html":
         return "text-orange-800 border-orange-200 bg-orange-50";
       case "astro":
-        return "text-[#dfb180] border-[#c89666]/30 bg-[#c89666]/15";
+        return "text-[#f94406] border-[#f94406]/25 bg-[#fff3ed]";
       default:
-        return "text-[#dfb180] border-[#c89666]/30 bg-[#c89666]/15";
+        return "text-[#f94406] border-[#f94406]/25 bg-[#fff3ed]";
     }
   };
 
@@ -345,7 +345,7 @@ export default function AdminModerationHub({
             <span className="mod-stat-label">Total Catalog</span>
             <div className="mod-stat-val-row">
               <span className="mod-stat-value">{metrics.total}</span>
-              <span className="mod-stat-pill bg-[#c89666]/15 text-[#dfb180] border border-[#c89666]/30">
+              <span className="mod-stat-pill bg-[#fff3ed] text-[#f94406] border border-[#f94406]/25">
                 All Items
               </span>
             </div>
@@ -1157,8 +1157,8 @@ export default function AdminModerationHub({
               </div>
 
               {/* Quality Audit Checklist */}
-              <div className="p-4 rounded-xl bg-[#c89666]/15 border border-[#c89666]/30 space-y-3">
-                <div className="text-xs font-bold text-[#dfb180] flex items-center gap-2">
+              <div className="p-4 rounded-xl bg-[#fff8f4] border border-[#f94406]/25 space-y-3">
+                <div className="text-xs font-bold text-[#f94406] flex items-center gap-2">
                   <ShieldCheck className="w-4 h-4 text-primary" />
                   Marketplace Quality Standard Checks
                 </div>

@@ -162,11 +162,11 @@ async def _check_user_can_plan_or_generate(user: User, db: AsyncSession, action:
         if expires < now_utc:
             user.subscription_tier = "free"
             user.subscription_status = "expired"
-            user.ai_credits = min(user.ai_credits or 0, purchased_topups) if purchased_topups > 0 else 0
+            user.ai_credits = purchased_topups
             db.add(user)
             await db.flush()
     elif tier == "free" and getattr(user, "subscription_status", "") in ("expired", "canceled"):
-        capped = min(user.ai_credits or 0, purchased_topups) if purchased_topups > 0 else 0
+        capped = purchased_topups
         if (user.ai_credits or 0) != capped:
             user.ai_credits = capped
             db.add(user)
@@ -280,13 +280,13 @@ async def get_studio_quota(
         if expires < now_utc:
             current_user.subscription_tier = "free"
             current_user.subscription_status = "expired"
-            current_user.ai_credits = min(current_user.ai_credits or 0, purchased_topups) if purchased_topups > 0 else 0
+            current_user.ai_credits = purchased_topups
             db.add(current_user)
             await db.commit()
             await db.refresh(current_user)
             tier = "free"
     elif tier == "free" and getattr(current_user, "subscription_status", "") in ("expired", "canceled"):
-        capped = min(current_user.ai_credits or 0, purchased_topups) if purchased_topups > 0 else 0
+        capped = purchased_topups
         if (current_user.ai_credits or 0) != capped:
             current_user.ai_credits = capped
             db.add(current_user)
@@ -370,6 +370,7 @@ async def generate_studio_project(
             status_code=status.HTTP_402_PAYMENT_REQUIRED,
             detail=ded_msg,
         )
+    credit_allocation = dict(getattr(current_user, "_last_ai_credit_allocation", {}))
 
     resolved_stack = detect_stack_from_prompt(request.prompt, request.category, request.genre, requested_stack=request.stack or "auto")
     build = StudioBuild(
@@ -518,7 +519,15 @@ async def generate_studio_project(
                     async with AsyncSessionLocal() as refund_db:
                         u = await refund_db.get(User, current_user.id)
                         if u:
-                            u.ai_credits = (u.ai_credits or 0) + credits_to_deduct
+                            from app.services.entitlement_service import EntitlementService
+                            refund_service = EntitlementService(refund_db)
+                            await refund_service.refund_ai_credits(
+                                user=u,
+                                operation="website_generation",
+                                credits=credits_to_deduct,
+                                allocation=credit_allocation,
+                                metadata={"build_id": str(build_id), "reason": "generation_incomplete"},
+                            )
                             await refund_db.commit()
                             logger.info("Refunded %d credits to user %s due to incomplete build.", credits_to_deduct, current_user.email)
                 except Exception as ref_exc:

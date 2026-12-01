@@ -126,6 +126,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
         print(f"[REDIS WARN] Site Studio API started | Redis check error: {e_redis} | env={settings.ENVIRONMENT}")
 
+    # Reap expired demo containers without interrupting sessions owned by other workers.
+    try:
+        from app.services.studio_runtime import studio_runtime
+
+        stale_demo_count = await asyncio.to_thread(studio_runtime.stop_expired_demo_previews)
+        if stale_demo_count:
+            print(f"[DemoRuntime] Removed {stale_demo_count} stale demo backend(s) after restart.")
+    except Exception as demo_runtime_error:
+        print(f"[DemoRuntime] Startup cleanup notice: {type(demo_runtime_error).__name__}")
+
 
 
     # Verify or auto-spawn Ollama daemon in background with CUDA
@@ -663,9 +673,9 @@ def create_application() -> FastAPI:
 
         return Response(content=svg_content, media_type="image/svg+xml")
 
-    os.makedirs("static", exist_ok=True)
+    os.makedirs("static/thumbnails", exist_ok=True)
 
-    app.mount("/static", StaticFiles(directory="static"), name="static")
+    app.mount("/static/thumbnails", StaticFiles(directory="static/thumbnails"), name="static_thumbnails")
 
     _PREVIEW_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,100}$")
 

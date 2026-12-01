@@ -166,6 +166,7 @@ async def test_account_anonymization_and_export(client: AsyncClient, db: AsyncSe
         full_name="Target For Anonymization",
         role=UserRole.BUYER,
         is_active=True,
+        is_email_verified=True,
     )
     db.add(test_user)
     await db.commit()
@@ -179,7 +180,7 @@ async def test_account_anonymization_and_export(client: AsyncClient, db: AsyncSe
     assert res_export.status_code == 200
     export_json = res_export.json()
     assert export_json["profile"]["id"] == str(test_user.id)
-    assert "GDPR" in export_json["compliance_notice"]
+    assert "Credential values" in export_json["export_note"]
 
     # 2. Anonymize personal account
     res_del = await client.delete("/api/v1/auth/me", headers=headers)

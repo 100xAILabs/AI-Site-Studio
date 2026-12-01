@@ -26,6 +26,7 @@ from app.services.email_engine import (
     EmailMessage,
 )
 from app.core.config import settings
+from app.core.dependencies import require_admin
 
 logger = logging.getLogger("app.api.v1.routes.email")
 
@@ -195,7 +196,10 @@ async def verify_email_config():
     summary="Send Generic Transactional Email",
     description="Sends a transactional email via the active email provider.",
 )
-async def send_transactional_email(payload: GenericEmailSendRequest):
+async def send_transactional_email(
+    payload: GenericEmailSendRequest,
+    _admin=Depends(require_admin),
+):
     adapter = email_engine.get_adapter()
     msg = EmailMessage(
         to=list(payload.to),

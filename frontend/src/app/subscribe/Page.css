@@ -75,12 +75,14 @@
 }
 
 .sub-main-title {
-  font-size: 2rem;
-  font-weight: 800;
-  letter-spacing: -0.02em;
+  font-family: var(--fonts--secondary-family);
+  font-size: clamp(2rem, 3.6vw, 2.5rem);
+  font-weight: 400;
+  letter-spacing: -0.01em;
+  word-spacing: 0.05em;
   color: hsl(var(--foreground));
   margin: 0 0 0.5rem 0;
-  line-height: 1.2;
+  line-height: 1.15;
 }
 
 .sub-main-sub {
@@ -348,7 +350,7 @@
   padding: 0.9rem 1.5rem;
   border-radius: 0.75rem;
   border: none;
-  background: linear-gradient(135deg, hsl(var(--primary)), #b5804f);
+  background: linear-gradient(135deg, #f94406 0%, #ff6b2b 100%);
   color: hsl(var(--primary-foreground));
   font-size: 0.95rem;
   font-weight: 800;

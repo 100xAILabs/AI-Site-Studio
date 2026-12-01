@@ -294,7 +294,7 @@ export default function CreatorStudio({
       <div className="cs-wrapper">
         <div className="cs-gate-container">
           <div className="cs-gate-icon-wrap">
-            <Crown className="w-10 h-10 text-[#dfb180]" />
+            <Crown className="w-10 h-10 text-[#f94406]" />
           </div>
 
           <div>
@@ -389,7 +389,7 @@ export default function CreatorStudio({
             {user?.avatar_url ? (
               <img src={user.avatar_url} alt={user.full_name} className="cs-avatar-img" />
             ) : (
-              <Crown className="w-6 h-6 text-[#dfb180]" />
+              <Crown className="w-6 h-6 text-[#f94406]" />
             )}
           </div>
           <div className="cs-title-wrap">
@@ -414,7 +414,7 @@ export default function CreatorStudio({
                 className="cs-btn-primary"
                 title="View Your Dedicated Storefront on Our Domain"
               >
-                <Store className="w-4 h-4 text-[#dfb180]" />
+                <Store className="w-4 h-4 text-[#f94406]" />
                 <span>Visit Storefront</span>
                 <ExternalLink className="w-3.5 h-3.5 ml-1" />
               </Link>
@@ -433,7 +433,7 @@ export default function CreatorStudio({
               className="cs-btn-secondary"
               title="View Your Dedicated Storefront on Our Domain"
             >
-              <Store className="w-4 h-4 text-[#dfb180]" />
+              <Store className="w-4 h-4 text-[#f94406]" />
               <span>Storefront Setup</span>
             </Link>
           )}
@@ -454,13 +454,13 @@ export default function CreatorStudio({
 
       {/* ── High-Priority Bank Alert Banner ── */}
       {!isBankConnected && (
-        <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 mb-6">
+        <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 mb-6">
           <div className="flex items-center justify-between gap-4">
             <div className="flex items-center gap-3">
-              <AlertCircle className="w-5 h-5 text-amber-400 shrink-0" />
+              <AlertCircle className="w-5 h-5 text-amber-600 shrink-0" />
               <div>
-                <h4 className="font-bold text-amber-200 text-sm">Action Required: Bank Account Not Connected</h4>
-                <p className="text-xs text-slate-300 mt-0.5">
+                <h4 className="font-bold text-amber-900 text-sm">Action Required: Bank Account Not Connected</h4>
+                <p className="text-xs text-[#52525b] mt-0.5">
                   Your creator storefront checkout is temporarily paused. Connect your bank account, UPI, or payout method to enable customer purchases.
                 </p>
               </div>
@@ -477,26 +477,26 @@ export default function CreatorStudio({
           {payoutAlerts.length > 0 && (
             <div className="mt-3.5 pt-3 border-t border-amber-500/20 space-y-2">
               <div className="flex items-center justify-between">
-                <span className="text-[11px] font-bold text-amber-300 uppercase tracking-wider flex items-center gap-1.5">
+                <span className="text-[11px] font-bold text-amber-800 uppercase tracking-wider flex items-center gap-1.5">
                   <Clock className="w-3.5 h-3.5 text-amber-400" />
                   <span>Payment &amp; Checkout Alerts ({payoutAlerts.length})</span>
                 </span>
-                <Link to="/creator/setup" className="text-[11px] text-amber-300 hover:text-amber-200 underline font-semibold flex items-center gap-1">
+                <Link to="/creator/setup" className="text-[11px] text-[#f94406] hover:underline font-semibold flex items-center gap-1">
                   <span>Update Payment Methods</span>
                   <ArrowRight className="w-3 h-3" />
                 </Link>
               </div>
               <div className="space-y-1.5">
                 {payoutAlerts.slice(0, 3).map((alert, idx) => (
-                  <div key={idx} className="p-3 rounded-lg bg-black/40 border border-amber-500/30 text-xs flex items-start gap-2.5">
-                    <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                  <div key={idx} className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs flex items-start gap-2.5">
+                    <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                     <div className="flex-1">
-                      <p className="text-slate-200 leading-snug font-medium">{alert.message || alert.title}</p>
+                      <p className="text-[#111111] leading-snug font-medium">{alert.message || alert.title}</p>
                       <div className="flex items-center justify-between mt-2">
-                        <span className="text-[10px] text-zinc-400 block">
+                        <span className="text-[10px] text-zinc-500 block">
                           {alert.created_at ? new Date(alert.created_at).toLocaleString() : "Recently"}
                         </span>
-                        <Link to="/creator/setup" className="text-[11px] text-[#dfb180] hover:underline font-semibold">
+                        <Link to="/creator/setup" className="text-[11px] text-[#f94406] hover:underline font-semibold">
                           Fix in Creator Setup &rarr;
                         </Link>
                       </div>
@@ -845,7 +845,7 @@ export default function CreatorStudio({
                 <button
                   type="button"
                   onClick={() => setActiveTab("orders")}
-                  className="text-xs font-semibold text-[#dfb180] hover:underline"
+                  className="text-xs font-semibold text-[#f94406] hover:underline"
                 >
                   View all ({totalPurchases})
                 </button>
@@ -911,7 +911,7 @@ export default function CreatorStudio({
                 <button
                   type="button"
                   onClick={() => setActiveTab("templates")}
-                  className="text-xs font-semibold text-[#dfb180] hover:underline"
+                  className="text-xs font-semibold text-[#f94406] hover:underline"
                 >
                   Manage listings
                 </button>
@@ -942,7 +942,7 @@ export default function CreatorStudio({
                   {bestTemplates.map((t, idx) => (
                     <div
                       key={idx}
-                      className="flex items-center justify-between p-3 rounded-xl bg-black/40 border border-white/10 gap-3"
+                      className="flex items-center justify-between p-3 rounded-xl bg-[#f7f7f5] border border-zinc-200 gap-3"
                     >
                       <div className="flex items-center gap-3 min-w-0">
                         {t.thumbnail_url ? (
@@ -1009,8 +1009,8 @@ export default function CreatorStudio({
                   onClick={() => setTemplateFilter(flt)}
                   className={`px-3 py-1.5 rounded-lg text-xs font-semibold capitalize transition-colors ${
                     templateFilter === flt
-                      ? "bg-[#dfb180]/15 text-[#dfb180] border border-[#dfb180]/30"
-                      : "text-muted-foreground hover:bg-secondary/40"
+                      ? "bg-[#fff3ed] text-[#f94406] border border-[#f94406]/25"
+                      : "text-muted-foreground hover:bg-[#f7efe8]"
                   }`}
                 >
                   {flt === "review" ? "Under Review" : flt}
@@ -1183,7 +1183,7 @@ export default function CreatorStudio({
                           <img src={item.thumbnail_url} alt={item.title} className="w-full h-full object-cover" />
                         ) : (
                           <div className="w-full h-full flex items-center justify-center text-muted-foreground">
-                            <Sparkles className="w-8 h-8 opacity-40 text-[#dfb180]" />
+                            <Sparkles className="w-8 h-8 opacity-40 text-[#f94406]" />
                           </div>
                         )}
                         <span className="absolute top-2 left-2 cs-badge cs-badge-info">
@@ -1288,15 +1288,21 @@ export default function CreatorStudio({
                       <td className="font-medium max-w-[160px] truncate">{sale.template_title}</td>
                       <td className="text-xs text-muted-foreground">{sale.purchaser_email}</td>
                       <td className="capitalize text-xs font-semibold">{sale.license_type}</td>
-                      <td className="font-medium">${Number(sale.gross_amount || sale.price).toFixed(2)}</td>
+                      <td className="font-medium">{sale.currency || "USD"} {Number(sale.gross_amount || sale.price).toFixed(2)}</td>
                       <td className="text-xs text-muted-foreground">
-                        -${Number(sale.platform_fee || 0).toFixed(2)}
+                        -{sale.currency || "USD"} {Number(sale.platform_fee || 0).toFixed(2)}
                       </td>
                       <td className="font-extrabold text-emerald-400">
-                        +${Number(sale.net_creator_earning || sale.price * 0.8).toFixed(2)}
+                        +{sale.currency || "USD"} {Number(sale.net_creator_earning ?? 0).toFixed(2)}
                       </td>
                       <td>
-                        {sale.is_available ? (
+                        {sale.settlement_mode === "external" ? (
+                          <span className="cs-badge cs-badge-warning" title="The buyer paid the creator directly">Paid directly</span>
+                        ) : sale.settlement_mode !== "platform" ? (
+                          <span className="cs-badge cs-badge-warning" title="This historical sale needs settlement reconciliation">Review required</span>
+                        ) : sale.currency !== "USD" ? (
+                          <span className="cs-badge cs-badge-warning" title="USD payouts do not support this sale currency">Currency review</span>
+                        ) : sale.is_available ? (
                           <span className="cs-badge cs-badge-success">Available</span>
                         ) : (
                           <span
@@ -1326,7 +1332,7 @@ export default function CreatorStudio({
             <div className="cs-metric-card">
               <div className="cs-metric-top">
                 <span className="cs-metric-label">Gross Revenue</span>
-                <DollarSign className="w-4 h-4 text-[#dfb180]" />
+                <DollarSign className="w-4 h-4 text-[#f94406]" />
               </div>
               <div className="cs-metric-value">${grossSales.toFixed(2)}</div>
               <div className="cs-metric-subtext">Total buyer checkouts</div>
@@ -1347,7 +1353,7 @@ export default function CreatorStudio({
                 <TrendingUp className="w-4 h-4 text-emerald-400" />
               </div>
               <div className="cs-metric-value text-emerald-400">${netEarnings.toFixed(2)}</div>
-              <div className="cs-metric-subtext">80% creator take-home</div>
+              <div className="cs-metric-subtext">Per-sale amount after recorded platform fee</div>
             </div>
 
             <div className="cs-metric-card">
@@ -1360,11 +1366,29 @@ export default function CreatorStudio({
             </div>
           </div>
 
+          {Object.keys(earningsData?.settlement_review || {}).length > 0 && (
+            <div className="p-5 rounded-2xl bg-rose-50 border border-rose-200 text-xs text-rose-900 flex items-start gap-3">
+              <AlertCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <strong className="font-bold text-rose-900">Some sales are excluded from withdrawable balance pending settlement review.</strong>
+                <p className="text-rose-800 leading-relaxed">
+                  Direct-to-creator payments have already been paid outside the platform. Older sales are marked for reconciliation so a prior transfer is not paid twice. Contact marketplace support to review those records.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {Object.keys(earningsData?.foreign_currency_earnings || {}).length > 0 && (
+            <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+              Foreign currency earnings are listed per sale and excluded from the USD payout balance until currency conversion and payout support are configured.
+            </div>
+          )}
+
           {/* Holding Period Policy Banner */}
-          <div className="p-5 rounded-2xl bg-amber-500/10 border border-amber-500/20 text-xs text-amber-200 flex items-start gap-3">
-            <Clock className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+          <div className="p-5 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900 flex items-start gap-3">
+            <Clock className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
             <div className="space-y-1">
-              <strong className="font-bold text-amber-300">
+              <strong className="font-bold text-amber-900">
                 Dispute &amp; Refund Protection Holding Window ({holdingDays} Days):
               </strong>
               <p className="text-muted-foreground leading-relaxed">
@@ -1466,7 +1490,7 @@ export default function CreatorStudio({
                     <span className="w-24 text-muted-foreground font-mono">{point.date}</span>
                     <div className="flex-1 bg-secondary/40 h-4 rounded-full overflow-hidden">
                       <div
-                        className="bg-gradient-to-r from-[#c89666] to-[#dfb180] h-full rounded-full transition-all"
+                        className="bg-gradient-to-r from-[#f94406] to-[#ff6b2b] h-full rounded-full transition-all"
                         style={{
                           width: `${Math.min(100, (point.net / (grossSales || 1)) * 100)}%`,
                         }}
@@ -1565,7 +1589,7 @@ export default function CreatorStudio({
                               href={`/api/v1/payouts/withdrawals/${w.id}/receipt`}
                               target="_blank"
                               rel="noreferrer"
-                              className="text-xs font-semibold text-[#dfb180] hover:underline flex items-center gap-1"
+                              className="text-xs font-semibold text-[#f94406] hover:underline flex items-center gap-1"
                             >
                               <Receipt className="w-3.5 h-3.5" />
                               <span>Receipt</span>
@@ -1638,7 +1662,7 @@ export default function CreatorStudio({
                   { id: "bank", label: "Bank Transfer", icon: Building2, desc: "Direct NEFT / SWIFT", tag: "Wire" },
                   { id: "upi", label: "UPI (India)", icon: Smartphone, desc: "Instant GPay / PhonePe", tag: "Zero Fee" },
                   { id: "stripe", label: "Stripe Connect", icon: CreditCard, desc: "Cards in 135+ Currencies", tag: "Global" },
-                  { id: "razorpay", label: "Razorpay Route", icon: Zap, desc: "Domestic Settlement", tag: "Fast" },
+                  { id: "razorpay", label: "Razorpay", icon: Zap, desc: "Domestic Settlement", tag: "Fast" },
                 ].map((item) => {
                   const Icon = item.icon;
                   const isSelected = payoutMethod === item.id;
@@ -1649,16 +1673,16 @@ export default function CreatorStudio({
                       onClick={() => setPayoutMethod(item.id)}
                       className={`p-3 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-between gap-2 ${
                         isSelected
-                          ? "border-[#dfb180] bg-[#dfb180]/15 ring-2 ring-[#dfb180]/40 shadow-md shadow-[#dfb180]/10"
-                          : "border-white/10 bg-black/40 hover:border-white/20 hover:bg-white/5"
+                          ? "border-[#f94406] bg-[#fff3ed] ring-2 ring-[#f94406]/20 shadow-sm"
+                          : "border-black/10 bg-[#f7f7f5] hover:border-[#f94406]/35 hover:bg-[#f7efe8]"
                       }`}
                     >
                       <div className="flex items-center justify-between w-full">
                         <div
                           className={`w-7 h-7 rounded-lg flex items-center justify-center ${
                             isSelected
-                              ? "bg-[#dfb180]/25 text-[#dfb180]"
-                              : "bg-white/5 text-muted-foreground"
+                              ? "bg-[#f94406]/15 text-[#f94406]"
+                              : "bg-white text-zinc-500 border border-black/[0.08]"
                           }`}
                         >
                           <Icon className="w-4 h-4" />
@@ -1666,15 +1690,15 @@ export default function CreatorStudio({
                         <span
                           className={`text-[9px] font-extrabold uppercase px-1.5 py-0.5 rounded ${
                             isSelected
-                              ? "bg-[#dfb180]/20 text-[#dfb180]"
-                              : "bg-white/5 text-muted-foreground"
+                              ? "bg-[#f94406]/15 text-[#f94406]"
+                              : "bg-white text-zinc-500 border border-black/[0.08]"
                           }`}
                         >
                           {item.tag}
                         </span>
                       </div>
                       <div>
-                        <strong className={`text-xs block font-bold ${isSelected ? "text-white" : "text-slate-300"}`}>
+                        <strong className={`text-xs block font-bold ${isSelected ? "text-[#111111]" : "text-zinc-700"}`}>
                           {item.label}
                         </strong>
                         <span className="text-[10px] text-muted-foreground block line-clamp-1">{item.desc}</span>
@@ -1687,8 +1711,8 @@ export default function CreatorStudio({
 
             {/* 2. Dynamic Input Fields Based on Selected Gateway */}
             {payoutMethod === "upi" && (
-              <div className="p-4 rounded-xl bg-black/40 border border-[#dfb180]/30 space-y-4">
-                <div className="flex items-center gap-2 text-xs text-[#dfb180] font-bold">
+              <div className="p-4 rounded-xl bg-[#fff8f4] border border-[#f94406]/25 space-y-4">
+                <div className="flex items-center gap-2 text-xs text-[#f94406] font-bold">
                   <Smartphone className="w-4 h-4" />
                   <span>UPI Instant Settlement Configuration</span>
                 </div>
@@ -1721,7 +1745,7 @@ export default function CreatorStudio({
             )}
 
             {payoutMethod === "stripe" && (
-              <div className="p-4 rounded-xl bg-black/40 border border-indigo-500/30 space-y-4">
+              <div className="p-4 rounded-xl bg-indigo-50/60 border border-indigo-200 space-y-4">
                 <div className="flex items-center gap-2 text-xs text-indigo-400 font-bold">
                   <CreditCard className="w-4 h-4" />
                   <span>Stripe Connect / Direct Card Payouts</span>
@@ -1744,9 +1768,9 @@ export default function CreatorStudio({
             )}
 
             {payoutMethod === "razorpay" && (
-              <div className="p-4 rounded-xl bg-black/40 border border-blue-500/30 space-y-4">
+              <div className="p-4 rounded-xl bg-blue-50/60 border border-blue-200 space-y-4">
                 <div className="flex items-center gap-2 text-xs text-blue-400 font-bold">
-                  <Zap className="w-4 h-4 text-[#dfb180]" />
+                  <Zap className="w-4 h-4 text-[#f94406]" />
                   <span>Razorpay Route / Linked Account</span>
                 </div>
                 <div className="cs-form-group">
@@ -1768,14 +1792,14 @@ export default function CreatorStudio({
 
 
             {/* Always allow configuring / backing up Bank Wire Details */}
-            <div className={`p-4 rounded-xl bg-black/40 border space-y-4 ${payoutMethod === "bank" ? "border-[#dfb180]/40" : "border-white/10"}`}>
+            <div className={`p-4 rounded-2xl bg-[#f7f7f5] border space-y-4 ${payoutMethod === "bank" ? "border-[#f94406]/40" : "border-black/[0.08]"}`}>
               <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2 text-xs font-bold text-slate-200">
-                  <Building2 className="w-4 h-4 text-[#dfb180]" />
+                <div className="flex items-center gap-2 text-xs font-bold text-[#111111]">
+                  <Building2 className="w-4 h-4 text-[#f94406]" />
                   <span>Direct Bank Wire Details {payoutMethod !== "bank" && "(Backup Payout Option)"}</span>
                 </div>
                 {payoutMethod === "bank" && (
-                  <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded bg-[#dfb180]/20 text-[#dfb180]">
+                  <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-[#fff3ed] text-[#f94406] border border-[#f94406]/25">
                     Primary Selected
                   </span>
                 )}

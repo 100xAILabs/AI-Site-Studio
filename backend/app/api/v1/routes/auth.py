@@ -20,7 +20,7 @@ from pydantic import BaseModel
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.dependencies import get_current_user
-from app.core.security import create_access_token, create_refresh_token, authenticate_token
+from app.core.security import create_access_token, create_refresh_token, authenticate_token, decode_token
 from app.models.user import User
 from app.repositories.user_repo import UserRepository
 from app.schemas.user import UserResponse, PayoutSetupRequest
@@ -32,6 +32,15 @@ from app.services.gateway_provisioning import (
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+
+
+def _mask_email_for_log(email: Optional[str]) -> str:
+    """Avoid placing full email addresses in application logs."""
+    if not isinstance(email, str) or "@" not in email:
+        return "[redacted]"
+    local_part, domain = email.rsplit("@", 1)
+    safe_domain = "".join(char for char in domain.lower() if char.isalnum() or char in ".-")[:253]
+    return f"{local_part[:1]}***@{safe_domain}" if local_part else f"***@{safe_domain}"
 
 # In-memory fallback for OAuth authorization codes if Redis is temporarily unreachable
 _oauth_codes: dict[str, tuple[str, float]] = {}
@@ -97,17 +106,17 @@ def send_smtp_email_sync(to_email: str, subject: str, body: str) -> bool:
         or not getattr(settings, "ENABLE_EMAIL_DELIVERY", True)
     )
     if is_test_env:
-        print(f"\n[TEST SIMULATION] Real SMTP skipped for {to_email} (Test/Disabled Mode). Subject: {subject}\n")
+        print(f"\n[TEST SIMULATION] Real SMTP skipped for {_mask_email_for_log(to_email)} (Test/Disabled Mode). Subject: {subject}\n")
         return False
 
     # 2. Skip placeholder / dummy domains to prevent delivery delay & bounce notices from mail providers
     if is_dummy_or_test_email(to_email):
-        print(f"\n[SIMULATION] Email to placeholder domain ({to_email}) skipped to prevent delivery bounce. Subject: {subject}\n")
+        print(f"\n[SIMULATION] Email to placeholder domain ({_mask_email_for_log(to_email)}) skipped to prevent delivery bounce. Subject: {subject}\n")
         return False
 
     # 3. Check credentials
     if not settings.SMTP_USER or not settings.SMTP_PASSWORD:
-        print(f"\n[EMAIL NOT SENT] SMTP credentials are not configured; verification email was not delivered to {to_email}.\n")
+        print(f"\n[EMAIL NOT SENT] SMTP credentials are not configured; verification email was not delivered to {_mask_email_for_log(to_email)}.\n")
         return False
 
     msg = MIMEText(body, "html")
@@ -125,15 +134,15 @@ def send_smtp_email_sync(to_email: str, subject: str, body: str) -> bool:
             with smtplib.SMTP(settings.SMTP_HOST, settings.SMTP_PORT, timeout=10) as server:
                 server.login(settings.SMTP_USER, settings.SMTP_PASSWORD)
                 server.sendmail(msg["From"], [to_email], msg.as_string())
-        logger.info("[EMAIL SENT] OTP successfully sent to %s", to_email)
+        logger.info("[EMAIL SENT] OTP successfully sent to %s", _mask_email_for_log(to_email))
         return True
     except Exception as e:
-        logger.error("[EMAIL ERROR] Failed to send email via SMTP to %s: %s", to_email, e)
+        logger.error("[EMAIL ERROR] Failed to send email via SMTP to %s (%s)", _mask_email_for_log(to_email), type(e).__name__)
         return False
 
 async def send_otp_email(to_email: str, otp: str) -> bool:
     if not to_email or "@" not in to_email or is_dummy_or_test_email(to_email):
-        logger.info("[SIMULATION/SKIP] Email to %s skipped.", to_email)
+        logger.info("[SIMULATION/SKIP] Email to %s skipped.", _mask_email_for_log(to_email))
         return False
 
     subject = f"Your OTP Verification Code - Site Studio"
@@ -171,12 +180,12 @@ async def send_otp_email(to_email: str, otp: str) -> bool:
             async with httpx.AsyncClient(timeout=10.0) as client:
                 resp = await client.post("https://api.brevo.com/v3/smtp/email", headers=headers, json=payload)
                 if resp.status_code in (200, 201):
-                    logger.info("[EMAIL SENT] OTP successfully sent via Brevo API to %s", to_email)
+                    logger.info("[EMAIL SENT] OTP successfully sent via Brevo API to %s", _mask_email_for_log(to_email))
                     return True
                 else:
-                    logger.warning("[EMAIL ERROR] Brevo API error (%s): %s", resp.status_code, resp.text)
+                    logger.warning("[EMAIL ERROR] Brevo API returned status %s", resp.status_code)
         except Exception as err:
-            logger.error("[EMAIL ERROR] Brevo API exception: %s", err)
+            logger.error("[EMAIL ERROR] Brevo API exception (%s)", type(err).__name__)
 
     # 2. If RESEND_API_KEY is configured, send via Resend REST API (HTTPS port 443 — never blocked on Render)
     if getattr(settings, "RESEND_API_KEY", ""):
@@ -195,12 +204,12 @@ async def send_otp_email(to_email: str, otp: str) -> bool:
             async with httpx.AsyncClient(timeout=10.0) as client:
                 resp = await client.post("https://api.resend.com/emails", headers=headers, json=payload)
                 if resp.status_code in (200, 201):
-                    logger.info("[EMAIL SENT] OTP successfully sent via Resend API to %s", to_email)
+                    logger.info("[EMAIL SENT] OTP successfully sent via Resend API to %s", _mask_email_for_log(to_email))
                     return True
                 else:
-                    logger.warning("[EMAIL ERROR] Resend API error (%s): %s", resp.status_code, resp.text)
+                    logger.warning("[EMAIL ERROR] Resend API returned status %s", resp.status_code)
         except Exception as err:
-            logger.error("[EMAIL ERROR] Resend API exception: %s", err)
+            logger.error("[EMAIL ERROR] Resend API exception (%s)", type(err).__name__)
 
     # 3. Fallback to standard SMTP
     try:
@@ -208,7 +217,7 @@ async def send_otp_email(to_email: str, otp: str) -> bool:
         sent = await loop.run_in_executor(None, send_smtp_email_sync, to_email, subject, body)
         return bool(sent)
     except Exception as e:
-        logger.error("Error sending email in executor: %s", e)
+        logger.error("Error sending email in executor (%s)", type(e).__name__)
         return False
 
 import hashlib
@@ -216,28 +225,96 @@ from app.core.redis import get_redis
 
 _active_background_tasks = set()
 _login_attempts: dict[str, list[float]] = {}
+_refresh_tokens_used: dict[str, float] = {}
+
+
+def _is_local_auth_environment() -> bool:
+    return str(settings.ENVIRONMENT or "").strip().lower() in {"development", "local", "test", "testing"}
+
+
+def _refresh_token_replay_key(token: str, payload: dict) -> tuple[str, int]:
+    now = int(time.time())
+    expires_at = int(payload.get("exp", now + 1))
+    ttl = max(1, min(expires_at - now, int(settings.REFRESH_TOKEN_EXPIRE_DAYS) * 86400))
+    token_id = str(payload.get("jti") or hashlib.sha256(token.encode("utf-8")).hexdigest())
+    key_hash = hashlib.sha256(token_id.encode("utf-8")).hexdigest()
+    return f"auth:refresh:used:{key_hash}", ttl
+
+
+async def _mark_refresh_token_used(token: str, payload: dict, *, once: bool) -> Optional[bool]:
+    """Atomically consume/revoke a refresh token; None means shared storage is unavailable."""
+    key, ttl = _refresh_token_replay_key(token, payload)
+    now = time.time()
+    try:
+        redis_client = await get_redis()
+        if redis_client:
+            if once:
+                return bool(await redis_client.set(key, "1", ex=ttl, nx=True))
+            await redis_client.set(key, "1", ex=ttl)
+            return True
+    except Exception as exc:
+        logger.warning("Refresh-token revocation store unavailable: %s", type(exc).__name__)
+
+    if not _is_local_auth_environment():
+        return None
+
+    expired = [used_key for used_key, expires_at in _refresh_tokens_used.items() if expires_at <= now]
+    for used_key in expired:
+        _refresh_tokens_used.pop(used_key, None)
+    if once and key in _refresh_tokens_used:
+        return False
+    _refresh_tokens_used[key] = now + ttl
+    return True
 
 async def enforce_login_rate_limit(request: Request, email: str) -> None:
-    """Limit password guessing per client and account; Redis is shared across workers."""
+    """Limit attempts per account and network so IP rotation cannot reset the account budget."""
     client_ip = request.client.host if request.client else "unknown"
-    key = f"auth:login:{client_ip}:{email.strip().lower()[:254]}"
-    redis_client = await get_redis()
+    normalized_email = email.strip().lower()[:254]
+    account_fingerprint = hmac.new(
+        settings.SECRET_KEY.encode("utf-8"), normalized_email.encode("utf-8"), hashlib.sha256
+    ).hexdigest()
+    ip_fingerprint = hashlib.sha256(str(client_ip).encode("utf-8")).hexdigest()
+    limits = (
+        (f"auth:login:pair:{ip_fingerprint}:{account_fingerprint}", 10),
+        (f"auth:login:account:{account_fingerprint}", 30),
+        (f"auth:login:ip:{ip_fingerprint}", 100),
+    )
+
+    try:
+        redis_client = await get_redis()
+    except Exception as exc:
+        logger.warning("Shared login rate-limit store unavailable: %s", type(exc).__name__)
+        redis_client = None
     if redis_client:
-        count = await redis_client.incr(key)
-        if count == 1:
-            await redis_client.expire(key, 900)
-        if count > 10:
-            raise HTTPException(status_code=429, detail="Too many sign-in attempts. Try again later.")
-        return
+        try:
+            counts = []
+            for key, _limit in limits:
+                count = await redis_client.incr(key)
+                if count == 1:
+                    await redis_client.expire(key, 900)
+                counts.append(count)
+            if any(count > limit for count, (_key, limit) in zip(counts, limits)):
+                raise HTTPException(status_code=429, detail="Too many sign-in attempts. Try again later.")
+            return
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.warning("Shared login rate-limit store unavailable: %s", type(exc).__name__)
+
+    if not _is_local_auth_environment():
+        raise HTTPException(status_code=503, detail="Sign-in is temporarily unavailable. Please try again shortly.")
 
     now = time.monotonic()
-    attempts = [stamp for stamp in _login_attempts.get(key, []) if now - stamp < 900]
-    if len(attempts) >= 10:
-        raise HTTPException(status_code=429, detail="Too many sign-in attempts. Try again later.")
-    attempts.append(now)
-    _login_attempts[key] = attempts
     if len(_login_attempts) > 10000:
-        _login_attempts.clear()
+        stale = [key for key, stamps in _login_attempts.items() if not stamps or now - stamps[-1] >= 900]
+        for key in stale:
+            _login_attempts.pop(key, None)
+    for key, limit in limits:
+        attempts = [stamp for stamp in _login_attempts.get(key, []) if now - stamp < 900]
+        if len(attempts) >= limit:
+            raise HTTPException(status_code=429, detail="Too many sign-in attempts. Try again later.")
+        attempts.append(now)
+        _login_attempts[key] = attempts
 
 async def generate_otp(email: str, purpose: str) -> tuple[str, bool]:
     email_key = email.lower().strip()
@@ -278,7 +355,7 @@ async def generate_otp(email: str, purpose: str) -> tuple[str, bool]:
     
     # Dispatch email and wait for delivery result
     sent = await send_otp_email(email, otp)
-    logger.info("OTP dispatched for %s (purpose=%s, delivered=%s)", email, purpose, sent)
+    logger.info("OTP dispatched for %s (purpose=%s, delivered=%s)", _mask_email_for_log(email), purpose, sent)
     
     return otp, sent
 
@@ -538,7 +615,7 @@ async def exchange_oauth_code(
     access_token = create_access_token(subject=str(user.id), role=user_role_str, tv=tv)
     refresh_token = create_refresh_token(subject=str(user.id), tv=tv)
 
-    is_secure = (request.url.scheme == "https" or settings.ENVIRONMENT == "production")
+    is_secure = request.url.scheme == "https" or str(settings.ENVIRONMENT).lower() in ("production", "prod")
     response.set_cookie(
         key="refresh_token",
         value=refresh_token,
@@ -584,13 +661,19 @@ async def refresh_access_token(
 
     from app.core.security import authenticate_token
     user = await authenticate_token(db, refresh_token, expected_type="refresh")
+    refresh_payload = decode_token(refresh_token)
+    consumed = await _mark_refresh_token_used(refresh_token, refresh_payload, once=True)
+    if consumed is None:
+        raise HTTPException(status_code=503, detail="Session refresh is temporarily unavailable.")
+    if not consumed:
+        raise HTTPException(status_code=401, detail="This refresh token has already been used.")
 
     user_role_str = user.role.value if hasattr(user.role, "value") else str(user.role)
     tv = getattr(user, "token_version", 0)
     new_access_token = create_access_token(subject=str(user.id), role=user_role_str, tv=tv)
     new_refresh_token = create_refresh_token(subject=str(user.id), tv=tv)
 
-    is_secure = (request.url.scheme == "https" or settings.ENVIRONMENT == "production")
+    is_secure = request.url.scheme == "https" or str(settings.ENVIRONMENT).lower() in ("production", "prod")
     response.set_cookie(
         key="refresh_token",
         value=new_refresh_token,
@@ -608,8 +691,29 @@ async def refresh_access_token(
 
 
 @router.post("/logout")
-async def logout(response: Response):
-    """Clear session refresh token cookie."""
+async def logout(
+    request: Request,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+):
+    """Revoke this refresh token and clear its browser cookie."""
+    refresh_token = request.cookies.get("refresh_token")
+    if not refresh_token:
+        auth_header = request.headers.get("authorization", "")
+        if auth_header.lower().startswith("bearer "):
+            refresh_token = auth_header[7:].strip()
+
+    if refresh_token:
+        try:
+            payload = decode_token(refresh_token)
+            if payload.get("type") == "refresh":
+                revoked = await _mark_refresh_token_used(refresh_token, payload, once=False)
+                if revoked is None:
+                    user = await authenticate_token(db, refresh_token, expected_type="refresh")
+                    user.token_version = (getattr(user, "token_version", 0) or 0) + 1
+                    await db.commit()
+        except Exception as exc:
+            logger.debug("Logout token revocation skipped: %s", type(exc).__name__)
     response.delete_cookie(key="refresh_token", path="/api/v1/auth")
     return {"message": "Logged out successfully"}
 
@@ -720,7 +824,7 @@ async def register(
         raise HTTPException(status_code=400, detail="Email and password required")
         
     role = "seller" if str(role).lower() == "seller" else "buyer"
-    print(f"\n[USER REGISTER] Email: {email} | Role: {role}\n", flush=True)
+    print(f"\n[USER REGISTER] Email: {_mask_email_for_log(email)} | Role: {role}\n", flush=True)
         
     if not is_strong_password(password):
         raise HTTPException(
@@ -767,6 +871,7 @@ async def register(
 
     creator_slug = data.get("creator_slug") or data.get("creator")
     extra_meta = {}
+    c_obj = None
     if creator_slug:
         c_slug = str(creator_slug).strip().lower()
         c_stmt = select(User).where(func.lower(User.creator_store_slug) == c_slug)
@@ -866,7 +971,7 @@ async def login_email(
             }
 
         user_role_str = user.role.value if hasattr(user.role, "value") else str(user.role)
-        print(f"\n[USER LOGIN] Email: {user.email} | Active Role: {user_role_str}\n", flush=True)
+        print(f"\n[USER LOGIN] Email: {_mask_email_for_log(user.email)} | Active Role: {user_role_str}\n", flush=True)
 
         from app.services.location_service import update_user_location
         try:
@@ -900,7 +1005,7 @@ async def login_email(
         access_token = create_access_token(subject=str(user.id), role=user_role_for_token, tv=tv)
         refresh_token = create_refresh_token(subject=str(user.id), tv=tv)
 
-        is_secure = (request.url.scheme == "https" or settings.ENVIRONMENT == "production")
+        is_secure = request.url.scheme == "https" or str(settings.ENVIRONMENT).lower() in ("production", "prod")
         response.set_cookie(
             key="refresh_token",
             value=refresh_token,
@@ -959,6 +1064,7 @@ async def verify_otp(
         raise HTTPException(status_code=404, detail="User not found.")
         
     user.is_email_verified = True
+    user.token_version = (getattr(user, "token_version", 0) or 0) + 1
 
     # Link user to creator if verifying OTP from a creator portal
     creator_param = request_data.creator_slug
@@ -999,7 +1105,7 @@ async def verify_otp(
     access_token = create_access_token(subject=str(user.id), role=user_role_for_token, tv=tv)
     refresh_token = create_refresh_token(subject=str(user.id), tv=tv)
 
-    is_secure = (request.url.scheme == "https" or settings.ENVIRONMENT == "production")
+    is_secure = request.url.scheme == "https" or str(settings.ENVIRONMENT).lower() in ("production", "prod")
     response.set_cookie(
         key="refresh_token",
         value=refresh_token,
@@ -1175,9 +1281,8 @@ async def get_me(
     from app.models.user import UserRole
     user_role_val = current_user.role.value if hasattr(current_user.role, "value") else str(current_user.role)
 
-    # Subscription expiration check:
-    # When credits run out or subscription plan is finished, unused tokens MUST NOT be preserved or shown.
-    # When plan finishes, tier becomes free, status becomes expired, and ai_credits = 0.
+    # Subscription expiration removes unused subscription credits but preserves
+    # remaining credits the user purchased as standalone top-up packs.
     now_utc = datetime.now(timezone.utc)
     tier = (current_user.subscription_tier or "free").lower()
     user_updated = False
@@ -1191,11 +1296,12 @@ async def get_me(
         if expires < now_utc:
             current_user.subscription_tier = "free"
             current_user.subscription_status = "expired"
-            current_user.ai_credits = 0
+            current_user.ai_credits = max(0, current_user.purchased_ai_credits or 0)
             user_updated = True
     elif tier == "free" and getattr(current_user, "subscription_status", "") in ("expired", "canceled"):
-        if (current_user.ai_credits or 0) > 0:
-            current_user.ai_credits = 0
+        paid_credits = max(0, current_user.purchased_ai_credits or 0)
+        if (current_user.ai_credits or 0) != paid_credits:
+            current_user.ai_credits = paid_credits
             user_updated = True
 
     if user_updated:
@@ -1430,20 +1536,104 @@ async def export_my_data(
     db: AsyncSession = Depends(get_db)
 ):
     """
-    Self-service personal data export endpoint (GDPR Art. 20 / India DPDP Act 2023 Sec. 12).
-    Returns machine-readable JSON containing all personal profile data, order history, and activity records.
+    Return a machine-readable export of the user's profile, purchases, payout
+    details, and directly user-linked activity. Credential material is omitted.
     """
-    from app.models.order import Order
-    from app.models.download import Download
+    from datetime import date, datetime
+    from decimal import Decimal
+    from enum import Enum
+    from uuid import UUID
+    from sqlalchemy import inspect as sa_inspect
     from sqlalchemy.orm import selectinload
+    from app import models
 
-    order_stmt = select(Order).options(selectinload(Order.items)).where(Order.user_id == current_user.id)
+    def json_safe(value, field_name: str = ""):
+        if isinstance(value, dict):
+            result = {}
+            for key, child in value.items():
+                lowered = str(key).lower()
+                if any(part in lowered for part in ("password", "secret", "token", "credential", "authorization")):
+                    result[str(key)] = "[redacted]"
+                else:
+                    result[str(key)] = json_safe(child, str(key))
+            return result
+        if isinstance(value, (list, tuple)):
+            return [json_safe(child, field_name) for child in value]
+        if isinstance(value, (datetime, date)):
+            return value.isoformat()
+        if isinstance(value, (UUID, Decimal)):
+            return str(value)
+        if isinstance(value, Enum):
+            return value.value
+        if isinstance(value, bytes):
+            return "[binary data omitted]"
+        return value
+
+    def serialize_row(instance) -> dict:
+        result = {}
+        for attribute in sa_inspect(type(instance)).column_attrs:
+            key = attribute.key
+            lowered = key.lower()
+            if any(part in lowered for part in ("password", "secret", "token", "credential", "authorization")):
+                continue
+            result[key] = json_safe(getattr(instance, key), key)
+        return result
+
+    from app.models.download import Download
+    from app.models.order import Order, OrderItem
+    from app.models.preview_session import PreviewSession
+    from app.models.studio_build import StudioBuild, StudioBuildEvent, StudioBuildMessage
+    from app.models.template import Template
+    from app.models.withdrawal_request import WithdrawalRequest
+
+    order_stmt = select(Order).options(
+        selectinload(Order.items).selectinload(OrderItem.template),
+        selectinload(Order.payment),
+    ).where(Order.user_id == current_user.id)
     order_res = await db.execute(order_stmt)
     orders = order_res.scalars().all()
 
-    dl_stmt = select(Download).where(Download.user_id == current_user.id)
+    dl_stmt = select(Download).options(selectinload(Download.template)).where(Download.user_id == current_user.id)
     dl_res = await db.execute(dl_stmt)
     downloads = dl_res.scalars().all()
+
+    withdrawals_res = await db.execute(
+        select(WithdrawalRequest).where(WithdrawalRequest.seller_id == current_user.id)
+    )
+    withdrawals = withdrawals_res.scalars().all()
+
+    templates_res = await db.execute(select(Template).where(Template.seller_id == current_user.id))
+    owned_templates = templates_res.scalars().all()
+    preview_sessions_res = await db.execute(
+        select(PreviewSession).where(PreviewSession.user_email == current_user.email)
+    )
+    preview_sessions = preview_sessions_res.scalars().all()
+    build_ids = select(StudioBuild.id).where(StudioBuild.user_id == current_user.id)
+    build_messages_res = await db.execute(
+        select(StudioBuildMessage).where(StudioBuildMessage.build_id.in_(build_ids))
+    )
+    build_events_res = await db.execute(
+        select(StudioBuildEvent).where(StudioBuildEvent.build_id.in_(build_ids))
+    )
+    tamper_alerts_res = await db.execute(
+        select(models.TamperAlert).where(models.TamperAlert.buyer_email == current_user.email)
+    )
+    tamper_alerts = tamper_alerts_res.scalars().all()
+
+    linked_activity = {}
+    model_names = (
+        "AIHistory", "AnalyticsEvent", "AutoHealRegistration", "DemoSession",
+        "Deployment", "DeploymentLog", "DeploymentVersion", "Domain",
+        "Favorite", "HostingSubscription", "License", "Project", "PromotionalDomainCredit",
+        "Review", "SiteIncident", "StudioBuild", "TemplateAccountView",
+        "TrialHistory", "UsageLedger", "UserSubscription", "WishlistItem",
+    )
+    for model_name in model_names:
+        model = getattr(models, model_name, None)
+        if model is None or "user_id" not in model.__table__.c:
+            continue
+        rows_result = await db.execute(select(model).where(model.user_id == current_user.id))
+        linked_activity[model.__tablename__] = [serialize_row(row) for row in rows_result.scalars().all()]
 
     return {
         "export_date": datetime.now(timezone.utc).isoformat(),
@@ -1455,22 +1645,69 @@ async def export_my_data(
             "avatar_url": current_user.avatar_url,
             "bio": current_user.bio,
             "country": current_user.country,
+            "country_code": current_user.country_code,
+            "city": current_user.city,
             "currency": current_user.currency,
+            "detected_ip": current_user.detected_ip,
             "role": current_user.role.value if hasattr(current_user.role, "value") else str(current_user.role),
+            "is_email_verified": current_user.is_email_verified,
+            "is_active": current_user.is_active,
             "ai_credits": current_user.ai_credits,
             "subscription_tier": current_user.subscription_tier,
-            "created_at": current_user.created_at.isoformat() if hasattr(current_user, "created_at") and current_user.created_at else None,
+            "subscription_status": current_user.subscription_status,
+            "subscription_expires_at": json_safe(current_user.subscription_expires_at),
+            "subscription_id": current_user.subscription_id,
+            "auto_renew": current_user.auto_renew,
+            "free_domain_claimed": current_user.free_domain_claimed,
+            "pro_auto_heal_deployment_id": json_safe(current_user.pro_auto_heal_deployment_id),
+            "pro_auto_heal_expires_at": json_safe(current_user.pro_auto_heal_expires_at),
+            "stripe_customer_id": current_user.stripe_customer_id,
+            "stripe_connect_account_id": current_user.stripe_connect_account_id,
+            "razorpay_customer_id": current_user.razorpay_customer_id,
+            "google_id": current_user.google_id,
+            "facebook_id": current_user.facebook_id,
+            "github_id": current_user.github_id,
+            "payout": {
+                "bank_name": current_user.payout_bank_name,
+                "account_number": current_user.payout_account_number,
+                "account_holder_name": current_user.payout_account_holder_name,
+                "ifsc_code": current_user.payout_ifsc_code,
+                "method": current_user.payout_method,
+                "stripe_email": current_user.payout_stripe_email,
+                "paypal_email": current_user.payout_paypal_email,
+                "razorpay_vpa": current_user.payout_razorpay_vpa,
+                "creator_details": json_safe(current_user.creator_payout_details or {}),
+            },
+            "creator_profile": {
+                "brand_name": current_user.creator_brand_name,
+                "store_slug": current_user.creator_store_slug,
+                "logo_url": current_user.creator_logo_url,
+                "banner_url": current_user.creator_banner_url,
+                "tagline": current_user.creator_tagline,
+                "bio": current_user.creator_bio,
+                "support_email": current_user.creator_support_email,
+                "website": current_user.creator_website,
+                "social_links": json_safe(current_user.creator_social_links or {}),
+                "storefront_distribution": current_user.storefront_distribution,
+                "onboarding_completed": current_user.is_creator_onboarding_completed,
+            },
+            "extra_metadata": json_safe(current_user.extra_metadata or {}),
+            "created_at": json_safe(current_user.created_at),
         },
         "orders": [
             {
+                "id": str(o.id),
                 "order_number": o.order_number,
                 "status": o.status.value if hasattr(o.status, "value") else str(o.status),
                 "total": float(o.total),
-                "currency": getattr(o, "currency", "USD"),
+                "currency": (o.extra_metadata or {}).get("currency", "USD"),
                 "created_at": o.created_at.isoformat() if o.created_at else None,
+                "metadata": json_safe(o.extra_metadata or {}),
+                "payment": serialize_row(o.payment) if o.payment else None,
                 "items": [
                     {
                         "template_id": str(item.template_id),
+                        "title": item.template.title if item.template else None,
                         "price": float(item.price),
                         "license_type": getattr(item, "license_type", "regular"),
                     }
@@ -1479,8 +1716,27 @@ async def export_my_data(
             }
             for o in orders
         ],
-        "downloads_count": len(downloads),
-        "compliance_notice": "Data export prepared in compliance with GDPR Art. 20 and DPDP Act 2023.",
+        "downloads": [
+            {
+                "id": str(item.id),
+                "template_id": str(item.template_id),
+                "template_title": item.template.title if item.template else None,
+                "format": item.format,
+                "ip_address": item.ip_address,
+                "created_at": json_safe(item.created_at),
+            }
+            for item in downloads
+        ],
+        "withdrawals": [serialize_row(item) for item in withdrawals],
+        "templates": [serialize_row(item) for item in owned_templates],
+        "preview_sessions": [serialize_row(item) for item in preview_sessions],
+        "tamper_alerts": [serialize_row(item) for item in tamper_alerts],
+        "studio_build_history": {
+            "messages": [serialize_row(item) for item in build_messages_res.scalars().all()],
+            "events": [serialize_row(item) for item in build_events_res.scalars().all()],
+        },
+        "activity": linked_activity,
+        "export_note": "Credential values such as passwords, bearer tokens, and provider secrets are omitted or redacted.",
     }
 
 
@@ -1490,10 +1746,11 @@ async def delete_my_account(
     db: AsyncSession = Depends(get_db)
 ):
     """
-    Self-service account deletion and personal data anonymization (GDPR Art. 17 / DPDP Act 2023 Sec. 12).
-    Anonymizes identifying personal information while preserving financial/order records for statutory compliance.
+    Close the account and remove its personal/payout profile while preserving
+    orders, licenses, and financial records needed for account history.
     """
     user_id_str = str(current_user.id)
+    original_email = current_user.email
     anonymized_tag = uuid.uuid4().hex[:12]
 
     # Anonymize personal profile data
@@ -1502,18 +1759,128 @@ async def delete_my_account(
     current_user.full_name = "Deleted User"
     current_user.avatar_url = None
     current_user.bio = None
+    current_user.country = None
+    current_user.country_code = None
+    current_user.city = None
     current_user.detected_ip = None
+    current_user.currency = "USD"
+    current_user.ai_credits = 0
+    current_user.purchased_ai_credits = 0
     current_user.hashed_password = None
     current_user.github_access_token = None
     current_user.google_id = None
     current_user.github_id = None
     current_user.facebook_id = None
+    current_user.stripe_customer_id = None
+    current_user.stripe_connect_account_id = None
+    current_user.razorpay_customer_id = None
+    current_user.subscription_id = None
+    current_user.subscription_tier = "free"
+    current_user.subscription_status = "cancelled"
+    current_user.subscription_expires_at = None
+    current_user.auto_renew = False
+    current_user.free_domain_claimed = False
+    current_user.pro_auto_heal_deployment_id = None
+    current_user.pro_auto_heal_expires_at = None
+    current_user.is_email_verified = False
+    current_user.token_version = (getattr(current_user, "token_version", 0) or 0) + 1
     current_user.payout_account_number = None
     current_user.payout_bank_name = None
     current_user.payout_ifsc_code = None
     current_user.payout_account_holder_name = None
+    current_user.payout_method = None
+    current_user.payout_stripe_email = None
+    current_user.payout_paypal_email = None
+    current_user.payout_razorpay_vpa = None
     current_user.is_payout_setup_completed = False
+    current_user.creator_support_email = None
+    current_user.creator_website = None
+    current_user.creator_social_links = {}
+    current_user.creator_payout_details = {}
+    current_user.creator_brand_name = None
+    current_user.creator_store_slug = None
+    current_user.creator_logo_url = None
+    current_user.creator_banner_url = None
+    current_user.creator_tagline = None
+    current_user.creator_bio = None
+    current_user.storefront_distribution = None
+    current_user.is_creator_onboarding_completed = False
+    current_user.client_of_creator_id = None
+    current_user.client_of_creator_slug = None
+    current_user.client_of_brand = None
+    current_user.extra_metadata = {}
     current_user.is_active = False
+
+    # These records are keyed by email rather than user_id, so clear their
+    # identifying customer fields explicitly while retaining non-personal
+    # transaction and security history.
+    from app.models.preview_session import PreviewSession
+    from app.models.tamper_alert import TamperAlert
+    from app.models.download import Download
+    from app.models.demo_session import DemoSession
+    from app.models.analytics import AnalyticsEvent
+    preview_result = await db.execute(
+        select(PreviewSession).where(PreviewSession.user_email == original_email)
+    )
+    for preview in preview_result.scalars().all():
+        preview.user_email = None
+        preview.business_data = None
+        preview.generated_content = None
+        preview.preview_image_url = None
+
+    alert_result = await db.execute(
+        select(TamperAlert).where(TamperAlert.buyer_email == original_email)
+    )
+    for alert in alert_result.scalars().all():
+        alert.buyer_email = None
+        alert.ip_address = None
+        alert.user_agent = None
+
+    from app.models.incident import SiteIncident
+    incident_result = await db.execute(
+        select(SiteIncident).where(SiteIncident.reporter_email == original_email)
+    )
+    for incident in incident_result.scalars().all():
+        incident.reporter_email = None
+        incident.reporter_name = None
+
+    downloads_result = await db.execute(select(Download).where(Download.user_id == current_user.id))
+    for download in downloads_result.scalars().all():
+        download.ip_address = None
+
+    demo_result = await db.execute(select(DemoSession).where(DemoSession.user_id == current_user.id))
+    for demo in demo_result.scalars().all():
+        demo.is_active = False
+        demo.ended_at = demo.ended_at or datetime.now(timezone.utc)
+        demo.session_token = uuid.uuid4().hex
+        demo.custom_draft_id = None
+        demo.wiped_summary = None
+        demo.data_wiped = True
+        demo.wipe_reason = "account_closed"
+
+    analytics_result = await db.execute(select(AnalyticsEvent).where(AnalyticsEvent.user_id == current_user.id))
+    for event in analytics_result.scalars().all():
+        event.user_id = None
+        event.user_agent = None
+        event.ip_address = None
+        event.referrer = None
+
+    # Account-view rows remain attached to the pseudonymized account so existing
+    # aggregate template metrics and referential integrity remain intact.
+
+    # Keep unsettled withdrawal snapshots until the requested payout is resolved;
+    # erase recipient details from completed/rejected records but retain amounts/status.
+    from app.models.withdrawal_request import WithdrawalRequest
+    withdrawal_result = await db.execute(
+        select(WithdrawalRequest).where(WithdrawalRequest.seller_id == current_user.id)
+    )
+    for withdrawal in withdrawal_result.scalars().all():
+        withdrawal_status = str(getattr(withdrawal.status, "value", withdrawal.status)).lower()
+        if withdrawal_status in {"paid", "rejected"}:
+            withdrawal.bank_name = None
+            withdrawal.account_number = None
+            withdrawal.ifsc_code = None
+            withdrawal.account_holder_name = None
 
     await db.flush()
     await db.commit()
@@ -1528,7 +1895,7 @@ async def delete_my_account(
 
     return {
         "status": "success",
-        "message": "Your personal data has been permanently anonymized and your account has been closed.",
+        "message": "Your account has been closed and personal profile and payout details have been cleared. Order and financial records needed for account history are retained.",
     }
 
 

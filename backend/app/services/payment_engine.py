@@ -19,12 +19,17 @@ import uuid
 import hmac
 import hashlib
 import logging
+from decimal import Decimal
 from abc import ABC, abstractmethod
 from enum import Enum
 from typing import Dict, List, Optional, Any, Tuple
 from pydantic import BaseModel, Field
 
 logger = logging.getLogger("app.services.payment_engine")
+
+
+class PaymentConfigurationError(RuntimeError):
+    """Raised when no real payment provider is configured outside local development."""
 
 
 # ==============================================================================
@@ -55,14 +60,14 @@ class PaymentProvider(str, Enum):
 
 class PaymentItem(BaseModel):
     name: str
-    unit_amount: float
+    unit_amount: Decimal = Field(gt=Decimal("0"))
     quantity: int = 1
     description: Optional[str] = None
 
 
 class PaymentOrderPayload(BaseModel):
     order_id: str = Field(default_factory=lambda: f"ord_{uuid.uuid4().hex[:12]}")
-    amount: float
+    amount: Decimal = Field(gt=Decimal("0"))
     currency: str = "USD"
     items: List[PaymentItem] = Field(default_factory=list)
     customer_email: Optional[str] = None
@@ -70,7 +75,7 @@ class PaymentOrderPayload(BaseModel):
     customer_phone: Optional[str] = None
     seller_id: Optional[str] = None
     destination_account: Optional[str] = None
-    platform_fee_percent: Optional[float] = None
+    platform_fee_percent: Optional[Decimal] = None
     metadata: Dict[str, Any] = Field(default_factory=dict)
     success_url: Optional[str] = None
     cancel_url: Optional[str] = None
@@ -82,7 +87,7 @@ class CheckoutSessionResult(BaseModel):
     order_id: str
     session_id: str
     checkout_url: str
-    amount: float
+    amount: Decimal
     currency: str
     publishable_key: Optional[str] = None
     client_secret: Optional[str] = None
@@ -326,6 +331,22 @@ class StripePaymentAdapter(BasePaymentAdapter):
                 error="STRIPE_SECRET_KEY is not configured.",
             )
 
+        if (
+            payload.destination_account
+            or payload.platform_fee_percent is not None
+            or (payload.metadata or {}).get("destination_account")
+        ):
+            return CheckoutSessionResult(
+                success=False,
+                provider="stripe",
+                order_id=payload.order_id,
+                session_id="",
+                checkout_url="",
+                amount=payload.amount,
+                currency=payload.currency,
+                error="Connected-account transfers must use the authenticated Site Studio order checkout.",
+            )
+
         try:
             import stripe
             stripe.api_key = self.secret_key
@@ -359,10 +380,19 @@ class StripePaymentAdapter(BasePaymentAdapter):
             success_url = payload.success_url or "https://example.com/checkout/success?session_id={CHECKOUT_SESSION_ID}"
             cancel_url = payload.cancel_url or "https://example.com/checkout/cancel"
 
-            metadata = dict(payload.metadata)
+            reserved_metadata = {
+                "purchase_type", "seller_id", "destination_account", "platform_fee_percent", "user_id"
+            }
+            metadata = {
+                key: value
+                for key, value in dict(payload.metadata or {}).items()
+                if key not in reserved_metadata
+            }
             metadata["order_id"] = payload.order_id
-            if payload.seller_id or metadata.get("seller_id"):
-                metadata["seller_id"] = str(payload.seller_id or metadata.get("seller_id"))
+            # This generic engine is not allowed to mark an arbitrary request as
+            # a Site Studio marketplace purchase; only the order payment route
+            # creates that trusted metadata value.
+            metadata["purchase_type"] = "standalone"
 
             session_params: Dict[str, Any] = {
                 "mode": "payment",
@@ -377,9 +407,11 @@ class StripePaymentAdapter(BasePaymentAdapter):
             # Connected Account transfer for instant automated payout
             dest_account = payload.destination_account or metadata.get("destination_account")
             if dest_account and str(dest_account).startswith("acct_"):
-                fee_pct = payload.platform_fee_percent if payload.platform_fee_percent is not None else metadata.get("platform_fee_percent", 0.0)
+                fee_pct = payload.platform_fee_percent if payload.platform_fee_percent is not None else Decimal(str(metadata.get("platform_fee_percent", "0")))
+                if not isinstance(fee_pct, Decimal):
+                    fee_pct = Decimal(str(fee_pct))
                 total_cents = int(round(payload.amount * 100))
-                app_fee = int(round(total_cents * (float(fee_pct) / 100.0))) if fee_pct and fee_pct > 0 else 0
+                app_fee = int(round(Decimal(total_cents) * (fee_pct / Decimal("100")))) if fee_pct and fee_pct > 0 else 0
 
                 payment_intent_data: Dict[str, Any] = {
                     "transfer_data": {
@@ -659,8 +691,13 @@ class PaymentEngine:
                 webhook_secret=env.get("RAZORPAY_WEBHOOK_SECRET"),
             )
 
-        # 3. Safe Mock Sandbox
-        return self._mock_adapter
+        # Mock payments are a local development aid only. Never report a fake
+        # payment as successful in staging or production when a provider is absent.
+        from app.core.config import settings
+        environment = str(env.get("ENVIRONMENT", settings.ENVIRONMENT)).strip().lower()
+        if environment in ("development", "local", "test", "testing"):
+            return self._mock_adapter
+        raise PaymentConfigurationError("No real payment provider is configured; mock payments are disabled outside local development.")
 
     async def initiate_checkout(
         self,

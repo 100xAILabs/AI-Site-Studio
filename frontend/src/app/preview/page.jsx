@@ -616,8 +616,23 @@ export default function PreviewPage() {
   const isSignedIn = useAuthStore((s) => s.isSignedIn);
   const authToken = useAuthStore((s) => s.token);
   const user = useAuthStore((s) => s.user);
+  const [previewAccessUrl, setPreviewAccessUrl] = useState("");
   const [userTokens, setUserTokens] = useState(user?.ai_credits ?? 0);
   const [showTokensDepletedModal, setShowTokensDepletedModal] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    setPreviewAccessUrl("");
+    if (!effectiveTemplateId || effectiveTemplateId === "default" || !authToken) {
+      return () => { active = false; };
+    }
+    api.previewAccess(effectiveTemplateId, authToken)
+      .then((result) => {
+        if (active) setPreviewAccessUrl(result?.url || "");
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [effectiveTemplateId, authToken]);
 
   useEffect(() => {
     if (typeof user?.ai_credits === "number") {
@@ -2186,7 +2201,7 @@ export default function PreviewPage() {
           <div className="sb-auth-lock-info-box">
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "6px" }}>
               <span style={{ fontWeight: 700, color: "#fff", fontSize: "14px" }}>{templateData.title}</span>
-              <span style={{ fontWeight: 800, color: "#dfb180", fontSize: "15px" }}>
+              <span style={{ fontWeight: 800, color: "#f94406", fontSize: "15px" }}>
                 {templateData.is_free ? "FREE" : formatPrice(templateData.price || 49, "USD")}
               </span>
             </div>
@@ -2249,36 +2264,12 @@ export default function PreviewPage() {
   }
 
   const detectedFrameworkParam = (templateData?.framework || "").toLowerCase();
-  const effectiveToken = (() => {
-    if (authToken) return authToken;
-    const storeToken = useAuthStore.getState()?.token;
-    if (storeToken) return storeToken;
-    if (typeof window !== "undefined") {
-      try {
-        const direct = localStorage.getItem("aisitestudio_token") || sessionStorage.getItem("aisitestudio_token");
-        if (direct) return direct;
-      } catch (_) {}
-      try {
-        const s = sessionStorage.getItem("aisitestudio_auth");
-        if (s) {
-          const p = JSON.parse(s);
-          if (p?.state?.token) return p.state.token;
-        }
-      } catch (_) {}
-      try {
-        const l = localStorage.getItem("aisitestudio_auth");
-        if (l) {
-          const p = JSON.parse(l);
-          if (p?.state?.token) return p.state.token;
-        }
-      } catch (_) {}
-    }
-    return "";
-  })();
-
   // Keep liveServerUrl completely stable during keystrokes and color changes to eliminate automatic canvas refreshing
+  const previewBase = previewAccessUrl
+    ? `${previewAccessUrl}${pageRouteParam ? `${String(pageRouteParam).replace(/^\/+/, "")}` : ""}`
+    : `${API_BASE}/preview/live/${effectiveTemplateId}${pageRouteParam ? `/${pageRouteParam}` : "/"}`;
   const liveServerUrl = effectiveTemplateId && effectiveTemplateId !== "default"
-    ? `${API_BASE}/preview/live/${effectiveTemplateId}${pageRouteParam ? `/${pageRouteParam}` : "/"}?v=${iframeKey}${stableColorForIframeRef.current ? `&primaryColor=${encodeURIComponent(stableColorForIframeRef.current)}` : ""}${detectedFrameworkParam ? `&framework=${encodeURIComponent(detectedFrameworkParam)}` : ""}${effectiveToken ? `&token=${encodeURIComponent(effectiveToken)}` : ""}`
+    ? `${previewBase}?v=${iframeKey}${stableColorForIframeRef.current ? `&primaryColor=${encodeURIComponent(stableColorForIframeRef.current)}` : ""}${detectedFrameworkParam ? `&framework=${encodeURIComponent(detectedFrameworkParam)}` : ""}`
     : null;
 
   return (
@@ -2301,7 +2292,7 @@ export default function PreviewPage() {
                   setShowTokensDepletedModal(false);
                   navigate("/pricing");
                 }}
-                className="w-full py-2.5 px-4 rounded-xl font-bold text-sm bg-gradient-to-r from-[#c89666] to-[#b5804f] text-[#09090b] hover:brightness-110 transition-all shadow-md flex items-center justify-center gap-2 cursor-pointer"
+                className="w-full py-2.5 px-4 rounded-xl font-bold text-sm bg-gradient-to-r from-[#f94406] to-[#ff6b2b] text-white hover:brightness-110 transition-all shadow-md flex items-center justify-center gap-2 cursor-pointer"
               >
                 <Sparkles className="w-4 h-4" />
                 View Plans & Top-Up Tokens
@@ -2329,7 +2320,7 @@ export default function PreviewPage() {
             <button
               type="button"
               onClick={() => navigate(`/studio/launch?template=${encodeURIComponent(effectiveTemplateId || "")}`)}
-              className="sb-ghost-btn text-xs font-semibold py-1.5 px-3 border border-[#c89666]/30 text-[#dfb180] hover:text-white hover:bg-[#c89666]/20"
+              className="sb-ghost-btn text-xs font-semibold py-1.5 px-3 border border-[#f94406]/30 text-[#f94406] hover:text-white hover:bg-[#f94406]"
               title="Return to Launch Hub"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
@@ -2370,7 +2361,7 @@ export default function PreviewPage() {
                     : fw.includes("next")
                     ? "bg-blue-500/15 text-blue-400 border-blue-500/30"
                     : fw.includes("html")
-                    ? "bg-[#c89666]/15 text-[#dfb180] border-[#c89666]/30"
+                    ? "bg-[#f94406]/15 text-[#f94406] border-[#f94406]/30"
                     : "bg-sky-500/15 text-sky-400 border-sky-500/30";
                   return (
                     <span className={cn("text-[10px] font-bold px-2 py-0.5 rounded-full border", badgeClass)}>
@@ -2389,7 +2380,7 @@ export default function PreviewPage() {
                   className={cn(
                     "flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold border transition-all cursor-pointer select-none",
                     editorMode === "assets"
-                      ? "bg-emerald-500/20 border-emerald-500/50 text-emerald-300 shadow-sm"
+                      ? "bg-emerald-500/20 border-emerald-500/50 text-emerald-700 shadow-sm"
                       : "bg-card/80 hover:bg-emerald-500/10 border-border hover:border-emerald-500/40 text-muted-foreground hover:text-emerald-400"
                   )}
                   title="Replace template photos & media assets"
@@ -2417,12 +2408,12 @@ export default function PreviewPage() {
                   className={cn(
                     "flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold border transition-all cursor-pointer select-none",
                     editorMode === "ai"
-                      ? "bg-[#c89666]/20 border-[#c89666]/50 text-[#dfb180] shadow-sm"
-                      : "bg-card/80 hover:bg-[#c89666]/10 border-border hover:border-[#c89666]/40 text-muted-foreground hover:text-[#dfb180]"
+                      ? "bg-[#f94406]/20 border-[#f94406]/50 text-[#f94406] shadow-sm"
+                      : "bg-card/80 hover:bg-[#f94406]/10 border-border hover:border-[#f94406]/40 text-muted-foreground hover:text-[#f94406]"
                   )}
                   title="Automated Code Synthesis (Extreme Plan)"
                 >
-                  <Sparkles className="w-3.5 h-3.5 text-[#dfb180]" />
+                  <Sparkles className="w-3.5 h-3.5 text-[#f94406]" />
                   <span>{editorMode === "ai" ? "Synthesizing Code..." : "Automated Code Edit"}</span>
                   {!["extreme", "agency", "enterprise"].includes((user?.subscription_tier || "free").toLowerCase()) && !user?.is_admin && user?.role !== "admin" && (
                     <span className="text-[9px] uppercase px-1 py-0.5 bg-amber-500/20 text-amber-400 border border-amber-500/30 rounded font-black ml-0.5">Extreme</span>
@@ -2506,8 +2497,8 @@ export default function PreviewPage() {
                 <span className="hidden md:inline">Private Draft (Protected)</span>
               </div>
             ) : (
-              <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#c89666]/15 border border-[#c89666]/30 text-[#dfb180] text-xs font-semibold" title="Marketplace master preview. Edits auto-copy to your private draft.">
-                <Sparkles className="w-3.5 h-3.5 text-[#dfb180]" />
+              <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#f94406]/15 border border-[#f94406]/30 text-[#f94406] text-xs font-semibold" title="Marketplace master preview. Edits auto-copy to your private draft.">
+                <Sparkles className="w-3.5 h-3.5 text-[#f94406]" />
                 <span className="hidden md:inline">Marketplace Sandbox</span>
               </div>
             )}
@@ -2526,7 +2517,7 @@ export default function PreviewPage() {
               className="sb-primary-gradient-btn"
               title="Fast direct save: Saves your edits directly into files (uses 2 credits)"
             >
-              <Zap className="w-3.5 h-3.5 text-amber-300 fill-amber-300" />
+              <Zap className="w-3.5 h-3.5 text-white fill-white" />
               <span>{savingManual ? "Saving..." : "Save (2 cr)"}</span>
             </button>
 
@@ -2534,7 +2525,7 @@ export default function PreviewPage() {
               type="button"
               onClick={() => handleFinalizeChanges(true)}
               disabled={savingManual || savingWithAi}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-[#c89666] to-[#b5804f] hover:from-[#dfb180] hover:to-[#c89666] text-[#09090b] text-xs font-bold shadow-lg shadow-black/40 transition-all border border-[#c89666]/30 cursor-pointer disabled:opacity-50"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-[#f94406] to-[#ff6b2b] hover:opacity-95 text-white text-xs font-bold shadow-lg shadow-black/40 transition-all border border-[#f94406]/30 cursor-pointer disabled:opacity-50"
               title="AI Deep Save: Scans and refactors the entire codebase with AI (uses 5 credits)"
             >
               <Sparkles className={`w-3.5 h-3.5 text-amber-300 ${savingWithAi ? "animate-spin" : ""}`} />
@@ -2546,7 +2537,7 @@ export default function PreviewPage() {
                 type="button"
                 onClick={handleRevokeChanges}
                 disabled={isRevoking}
-                className="sb-ghost-btn text-xs text-rose-400 hover:text-rose-300 hover:bg-rose-500/10 border border-rose-500/20"
+                className="sb-ghost-btn text-xs text-rose-600 hover:text-rose-700 hover:bg-rose-500/10 border border-rose-500/20"
                 title="Revoke changes and restore original template"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
@@ -2569,8 +2560,8 @@ export default function PreviewPage() {
                   </span>
                 </button>
                 {/* Tech Stack Badge */}
-                <span className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/5 border border-white/10 text-[11px] font-semibold text-slate-300">
-                  <Code className="w-3.5 h-3.5 text-[#dfb180]" />
+                <span className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#fff3ed] border border-[#f94406]/20 text-[11px] font-semibold text-[#111111]">
+                  <Code className="w-3.5 h-3.5 text-[#f94406]" />
                   <span>{({ react: "React + FastAPI", vue: "Vue + FastAPI", angular: "Angular + FastAPI", nextjs: "Next.js + FastAPI", svelte: "Svelte + FastAPI" }[String(templateData?.framework || "html").toLowerCase()] || "HTML5 + CSS + JS")}</span>
                 </span>
 
@@ -2590,10 +2581,10 @@ export default function PreviewPage() {
                     const targetId = customDraftId || activeTemplateId;
                     navigate(`/dashboard?tab=deployments&deployTemplate=${targetId}&autoOpen=true`);
                   }}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-[#c89666] to-[#b5804f] hover:from-[#dfb180] hover:to-[#c89666] text-[#09090b] text-xs font-bold shadow-lg shadow-emerald-500/20 transition-all border-0 cursor-pointer"
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-[#f94406] to-[#ff6b2b] hover:opacity-95 text-white text-xs font-bold shadow-lg shadow-emerald-500/20 transition-all border-0 cursor-pointer"
                   title="Deploy this website live with managed hosting"
                 >
-                  <Zap className="w-3.5 h-3.5 text-amber-300 fill-amber-300" />
+                  <Zap className="w-3.5 h-3.5 text-white fill-white" />
                   <span className="hidden sm:inline">Deploy Live</span>
                 </button>
               </>
@@ -2609,14 +2600,14 @@ export default function PreviewPage() {
               className="sb-primary-gradient-btn py-1.5 px-2.5 text-xs flex items-center gap-1"
               title="Fast direct save (uses 2 credits)"
             >
-              <Zap className="w-3.5 h-3.5 text-amber-300 fill-amber-300" />
+              <Zap className="w-3.5 h-3.5 text-white fill-white" />
               <span>{savingManual ? "Saving" : "Save (2 cr)"}</span>
             </button>
             <button
               type="button"
               onClick={() => handleFinalizeChanges(true)}
               disabled={savingManual || savingWithAi}
-              className="py-1.5 px-2.5 rounded-xl bg-gradient-to-r from-[#c89666] to-[#b5804f] hover:from-[#dfb180] hover:to-[#c89666] text-[#09090b] text-xs font-bold flex items-center gap-1 border border-[#c89666]/30 disabled:opacity-50"
+              className="py-1.5 px-2.5 rounded-xl bg-gradient-to-r from-[#f94406] to-[#ff6b2b] hover:opacity-95 text-white text-xs font-bold flex items-center gap-1 border border-[#f94406]/30 disabled:opacity-50"
               title="AI Deep Save across entire codebase (uses 5 credits)"
             >
               <Sparkles className={`w-3 h-3 text-amber-300 ${savingWithAi ? "animate-spin" : ""}`} />
@@ -2861,7 +2852,7 @@ export default function PreviewPage() {
           <div className="sb-page-switcher-bar">
             <div className="flex items-center gap-1.5 overflow-x-auto py-1 scrollbar-none flex-1">
               <div className="flex items-center gap-1 text-[11px] font-extrabold uppercase tracking-wider text-muted-foreground mr-1 shrink-0">
-                <Layers className="w-3.5 h-3.5 text-[#dfb180]" />
+                <Layers className="w-3.5 h-3.5 text-[#f94406]" />
                 <span className="hidden sm:inline">Pages ({pages.length}):</span>
               </div>
               {pages.map((p) => {
@@ -2880,7 +2871,7 @@ export default function PreviewPage() {
                     <span>{p.icon || "📄"}</span>
                     <span>{p.title}</span>
                     {p.isNew && (
-                      <span className="text-[9px] px-1 py-0.2 rounded bg-[#c89666]/20 text-[#dfb180] font-bold">NEW</span>
+                      <span className="text-[9px] px-1 py-0.2 rounded bg-[#f94406]/20 text-[#f94406] font-bold">NEW</span>
                     )}
                   </button>
                 );
@@ -2891,7 +2882,7 @@ export default function PreviewPage() {
                 className="sb-add-page-btn"
                 title="Create a new subpage in this website"
               >
-                <Plus className="w-3 h-3 text-[#dfb180]" />
+                <Plus className="w-3 h-3 text-[#f94406]" />
                 <span>+ Add Page</span>
               </button>
             </div>
@@ -3193,7 +3184,7 @@ export default function PreviewPage() {
                       </button>
                       <span className={cn(
                         "text-[10px] font-bold px-2 py-0.5 rounded-full transition-all flex items-center gap-1",
-                        lastEditedFieldKey ? "bg-emerald-500/25 text-emerald-300 ring-1 ring-emerald-500/40" : "bg-emerald-500/15 text-emerald-400"
+                        lastEditedFieldKey ? "bg-emerald-500/25 text-emerald-700 ring-1 ring-emerald-500/40" : "bg-emerald-500/15 text-emerald-400"
                       )}>
                         <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
                         <span>{lastEditedFieldKey ? "Live Synced to Demo" : "Live Synced"}</span>
@@ -3239,7 +3230,7 @@ export default function PreviewPage() {
                       type="button"
                       onClick={() => handleFinalizeChanges(true)}
                       disabled={savingManual || savingWithAi}
-                      className="py-1 px-2 rounded-lg bg-gradient-to-r from-[#c89666] to-[#b5804f] hover:from-[#dfb180] hover:to-[#c89666] text-[#09090b] font-bold text-[10px] flex items-center gap-1 shadow cursor-pointer border border-[#c89666]/30 transition-all disabled:opacity-50"
+                      className="py-1 px-2 rounded-lg bg-gradient-to-r from-[#f94406] to-[#ff6b2b] hover:opacity-95 text-white font-bold text-[10px] flex items-center gap-1 shadow cursor-pointer border border-[#f94406]/30 transition-all disabled:opacity-50"
                       title="Deep Synthesis Save: Scans and verifies the entire codebase"
                     >
                       <Sparkles className={`w-3 h-3 text-amber-300 ${savingWithAi ? "animate-spin" : ""}`} />
@@ -3304,7 +3295,7 @@ export default function PreviewPage() {
                         type="button"
                         onClick={handleAddToCart}
                         disabled={addedToCart || isInCart?.(activeTemplateId)}
-                        className="w-full py-2 px-3 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-300 text-xs font-bold flex items-center justify-center gap-2 transition-all disabled:opacity-60 cursor-pointer"
+                        className="w-full py-2 px-3 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-700 text-xs font-bold flex items-center justify-center gap-2 transition-all disabled:opacity-60 cursor-pointer"
                       >
                         <ShoppingCart className="w-3.5 h-3.5" />
                         {addedToCart || isInCart?.(activeTemplateId) ? "In Cart ✓" : "Add to Cart"}
@@ -3344,10 +3335,10 @@ export default function PreviewPage() {
                     type="button"
                     onClick={handleSaveAllSections}
                     disabled={savingManual}
-                    className="flex-1 py-2.5 px-3 rounded-xl bg-gradient-to-r from-[#c89666] to-[#b5804f] hover:from-[#dfb180] hover:to-[#c89666] text-[#09090b] font-bold text-xs shadow-lg shadow-emerald-500/25 flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:opacity-50"
+                    className="flex-1 py-2.5 px-3 rounded-xl bg-gradient-to-r from-[#f94406] to-[#ff6b2b] hover:opacity-95 text-white font-bold text-xs shadow-lg shadow-emerald-500/25 flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:opacity-50"
                     title="Save and permanently finalize all sections across the entire website at once"
                   >
-                    <Zap className="w-4 h-4 fill-amber-300 text-amber-300" />
+                    <Zap className="w-4 h-4 text-white fill-white" />
                     <span>{savingManual ? "Saving All Sections..." : "Save All Sections at Once"}</span>
                   </button>
 
@@ -3437,7 +3428,7 @@ export default function PreviewPage() {
                   projectAssets.map((asset, idx) => (
                     <div key={idx} className="p-3 rounded-xl border border-border/70 bg-card/50 hover:border-emerald-500/40 transition-all space-y-2">
                       <div className="flex items-center gap-3">
-                        <div className="w-14 h-14 rounded-lg overflow-hidden bg-black/40 border border-border flex items-center justify-center shrink-0">
+                        <div className="w-14 h-14 rounded-lg overflow-hidden bg-[#f7f7f5] border border-zinc-200 flex items-center justify-center shrink-0">
                           <img
                             key={`${asset.rel_path}-${assetTimestamp}-${asset.timestamp || ""}`}
                             src={`${API_BASE}/preview/live/${templateId}/${asset.rel_path}?t=${asset.timestamp || assetTimestamp}`}
@@ -3507,7 +3498,7 @@ export default function PreviewPage() {
                       type="button"
                       onClick={handleFinalizeChanges}
                       disabled={savingManual || !hasUnfinalizedChanges}
-                      className="flex-1 py-2.5 px-4 rounded-xl bg-gradient-to-r from-[#c89666] to-[#b5804f] hover:from-[#dfb180] hover:to-[#c89666] text-[#09090b] font-bold text-xs shadow-lg shadow-emerald-500/20 flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-40"
+                      className="flex-1 py-2.5 px-4 rounded-xl bg-gradient-to-r from-[#f94406] to-[#ff6b2b] hover:opacity-95 text-white font-bold text-xs shadow-lg shadow-emerald-500/20 flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-40"
                     >
                       <Check className="w-4 h-4" />
                       <span>Save &amp; Finalize Photos</span>
@@ -3548,7 +3539,7 @@ export default function PreviewPage() {
                     <ArrowLeft className="w-3.5 h-3.5 group-hover:-translate-x-0.5 transition-transform" />
                     <span>Content Editor</span>
                   </button>
-                  <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#c89666]/15 border border-[#c89666]/25 text-[#dfb180] text-[11px] font-bold">
+                  <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#f94406]/15 border border-[#f94406]/25 text-[#f94406] text-[11px] font-bold">
                     <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
                     <span>Engine Ready</span>
                   </div>
@@ -3556,7 +3547,7 @@ export default function PreviewPage() {
 
                 <div className="flex items-center justify-between pt-0.5">
                   <div className="flex items-center gap-1.5">
-                    <div className="w-6 h-6 rounded-lg bg-[#c89666]/20 border border-[#c89666]/30 flex items-center justify-center text-[#dfb180]">
+                    <div className="w-6 h-6 rounded-lg bg-[#f94406]/20 border border-[#f94406]/30 flex items-center justify-center text-[#f94406]">
                       <Sparkles className="w-3.5 h-3.5" />
                     </div>
                     <h3 className="font-extrabold text-xs text-foreground tracking-tight">Smart Prompt Assistant</h3>
@@ -3603,7 +3594,7 @@ export default function PreviewPage() {
                       type="button"
                       onClick={() => handleFinalizeChanges(true)}
                       disabled={savingManual || savingWithAi}
-                      className="py-1 px-2.5 rounded-lg bg-gradient-to-r from-[#c89666] to-[#b5804f] hover:from-[#dfb180] hover:to-[#c89666] text-[#09090b] font-bold text-[10px] flex items-center gap-1 shadow cursor-pointer border border-[#c89666]/30 transition-all disabled:opacity-50"
+                      className="py-1 px-2.5 rounded-lg bg-gradient-to-r from-[#f94406] to-[#ff6b2b] hover:opacity-95 text-white font-bold text-[10px] flex items-center gap-1 shadow cursor-pointer border border-[#f94406]/30 transition-all disabled:opacity-50"
                       title="Deep Synthesis Save: Scans and verifies the entire codebase"
                     >
                       <Sparkles className={`w-3 h-3 text-amber-300 ${savingWithAi ? "animate-spin" : ""}`} />
@@ -3629,7 +3620,7 @@ export default function PreviewPage() {
                   item.id === "init" ? (
                     <div key={item.id} className="p-3.5 rounded-2xl bg-card/80 border border-border/80 text-foreground space-y-3 shadow-sm">
                       <div className="flex items-center gap-2">
-                        <div className="w-6 h-6 rounded-lg bg-[#c89666] flex items-center justify-center text-white shadow-sm shrink-0">
+                        <div className="w-6 h-6 rounded-lg bg-[#f94406] flex items-center justify-center text-white shadow-sm shrink-0">
                           <Bot className="w-3.5 h-3.5" />
                         </div>
                         <div className="min-w-0 flex-1">
@@ -3655,9 +3646,9 @@ export default function PreviewPage() {
                               onClick={() => {
                                 setAiInput(suggestion);
                               }}
-                              className="text-left text-[11px] px-2.5 py-1.5 rounded-lg bg-muted/40 hover:bg-[#c89666]/15 hover:text-[#dfb180] border border-border/60 hover:border-[#c89666]/30 text-foreground transition-all flex items-center gap-1.5 cursor-pointer"
+                              className="text-left text-[11px] px-2.5 py-1.5 rounded-lg bg-muted/40 hover:bg-[#f94406]/15 hover:text-[#f94406] border border-border/60 hover:border-[#f94406]/30 text-foreground transition-all flex items-center gap-1.5 cursor-pointer"
                             >
-                              <Sparkles className="w-2.5 h-2.5 text-[#dfb180] shrink-0" />
+                              <Sparkles className="w-2.5 h-2.5 text-[#f94406] shrink-0" />
                               <span className="truncate">{suggestion}</span>
                             </button>
                           ))}
@@ -3677,7 +3668,7 @@ export default function PreviewPage() {
                       <div className="flex items-center gap-1.5 text-[10px] font-bold text-muted-foreground mb-1 px-1">
                         {item.role === "assistant" ? (
                           <>
-                            <Sparkles className="w-3 h-3 text-[#dfb180]" />
+                            <Sparkles className="w-3 h-3 text-[#f94406]" />
                             <span>Smart Assistant</span>
                           </>
                         ) : (
@@ -3691,7 +3682,7 @@ export default function PreviewPage() {
                           "p-3 rounded-2xl shadow-sm text-xs font-normal whitespace-pre-wrap break-words",
                           item.role === "assistant"
                             ? "bg-muted/70 border border-border/80 text-foreground rounded-tl-xs"
-                            : "bg-gradient-to-r from-[#c89666] to-[#b5804f] text-[#09090b] border border-[#c89666]/40 rounded-tr-xs shadow-black/40"
+                            : "bg-gradient-to-r from-[#f94406] to-[#ff6b2b] text-white border border-[#f94406]/40 rounded-tr-xs shadow-black/40"
                         )}
                       >
                         {item.text}
@@ -3703,15 +3694,15 @@ export default function PreviewPage() {
                 {/* Automation Refactoring / Thinking Spinner */}
                 {isAiProcessing && (
                   <div className="mr-auto items-start max-w-[90%] space-y-1">
-                    <div className="flex items-center gap-1.5 text-[10px] font-bold text-[#dfb180] px-1">
+                    <div className="flex items-center gap-1.5 text-[10px] font-bold text-[#f94406] px-1">
                       <Sparkles className="w-3 h-3 animate-spin" />
                       <span>Automation Code Engine</span>
                     </div>
-                    <div className="p-3 rounded-2xl rounded-tl-xs bg-[#c89666]/10 border border-[#c89666]/30 text-[#f4ecdf] text-xs flex items-center gap-2.5 shadow-sm animate-pulse">
-                      <RefreshCw className="w-3.5 h-3.5 animate-spin text-[#dfb180] flex-shrink-0" />
+                    <div className="p-3 rounded-2xl rounded-tl-xs bg-[#f94406]/10 border border-[#f94406]/30 text-[#f4ecdf] text-xs flex items-center gap-2.5 shadow-sm animate-pulse">
+                      <RefreshCw className="w-3.5 h-3.5 animate-spin text-[#f94406] flex-shrink-0" />
                       <div>
                         <div className="font-semibold">Refactoring template code...</div>
-                        <div className="text-[10px] text-[#dfb180]/80">Updating live preview in center canvas</div>
+                        <div className="text-[10px] text-[#f94406]/80">Updating live preview in center canvas</div>
                       </div>
                     </div>
                   </div>
@@ -3722,7 +3713,7 @@ export default function PreviewPage() {
 
               {/* Bottom Message Sender: Docked at bottom */}
               <div className="p-3 pb-4 border-t border-border/60 bg-card/95 backdrop-blur-md flex-shrink-0 space-y-2">
-                <div className="flex items-end gap-2 bg-background/90 border border-border/80 focus-within:border-[#c89666]/80 focus-within:ring-1 focus-within:ring-[#c89666]/30 rounded-2xl p-2 pl-3 shadow-inner transition-all">
+                <div className="flex items-end gap-2 bg-background/90 border border-border/80 focus-within:border-[#f94406]/80 focus-within:ring-1 focus-within:ring-[#f94406]/30 rounded-2xl p-2 pl-3 shadow-inner transition-all">
                   <textarea
                     rows={1}
                     placeholder="Describe changes to synthesize..."
@@ -3745,7 +3736,7 @@ export default function PreviewPage() {
                     type="button"
                     onClick={() => executeAiPrompt()}
                     disabled={!aiInput.trim() || isAiProcessing}
-                    className="h-8 w-8 rounded-xl bg-[#c89666] hover:bg-[#dfb180] text-white flex items-center justify-center shrink-0 shadow transition-all disabled:opacity-30 disabled:hover:bg-[#c89666] cursor-pointer"
+                    className="h-8 w-8 rounded-xl bg-[#f94406] hover:bg-[#f94406] text-white flex items-center justify-center shrink-0 shadow transition-all disabled:opacity-30 disabled:hover:bg-[#f94406] cursor-pointer"
                     title="Send (Enter ↵)"
                   >
                     {isAiProcessing ? (
@@ -3793,7 +3784,7 @@ export default function PreviewPage() {
                 type="button"
                 onClick={handleFinalizeAndExit}
                 disabled={savingManual}
-                className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-[#c89666] to-[#b5804f] hover:from-[#dfb180] hover:to-[#c89666] text-[#09090b] font-bold text-xs flex items-center justify-center gap-2 shadow-lg transition-all cursor-pointer"
+                className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-[#f94406] to-[#ff6b2b] hover:opacity-95 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-lg transition-all cursor-pointer"
               >
                 <Check className="w-4 h-4" />
                 <span>{savingManual ? "Saving..." : "Finalize & Save Changes, Then Exit"}</span>
@@ -3827,7 +3818,7 @@ export default function PreviewPage() {
           <div className="bg-card border border-border/80 rounded-2xl shadow-2xl max-w-md w-full p-5 space-y-4 animate-in fade-in zoom-in-95">
             <div className="flex items-center justify-between border-b border-border/40 pb-3">
               <div className="flex items-center gap-2">
-                <div className="w-8 h-8 rounded-xl bg-[#c89666]/15 border border-[#c89666]/30 flex items-center justify-center text-[#dfb180]">
+                <div className="w-8 h-8 rounded-xl bg-[#f94406]/15 border border-[#f94406]/30 flex items-center justify-center text-[#f94406]">
                   <Plus className="w-4 h-4" />
                 </div>
                 <div>
@@ -3874,7 +3865,7 @@ export default function PreviewPage() {
                       className={cn(
                         "p-2.5 rounded-xl border text-left transition-all text-xs",
                         newPagePreset === preset.id
-                          ? "border-[#c89666] bg-[#c89666]/10 text-[#dfb180] font-bold"
+                          ? "border-[#f94406] bg-[#f94406]/10 text-[#f94406] font-bold"
                           : "border-border/60 hover:bg-muted/40 text-muted-foreground"
                       )}
                     >
@@ -3912,7 +3903,7 @@ export default function PreviewPage() {
 }
 
 function renderDesignedOutputView(sectionId, props) {
-  const themeColor = props.themeColor || "#b5804f";
+  const themeColor = props.themeColor || "#ff6b2b";
   const sid = (sectionId || "").toLowerCase();
 
   // 🧭 1. NAVIGATION HEADER
@@ -4433,7 +4424,7 @@ function hslToRgb(h, s, l) {
 }
 
 function normalizeToHex(input) {
-  if (!input) return "#b5804f";
+  if (!input) return "#ff6b2b";
   const str = input.trim();
   if (str.startsWith("#")) {
     const raw = str.replace(/[^0-9a-fA-F]/g, "");
@@ -4488,7 +4479,7 @@ const ADDITIONAL_COLOR_SWATCHES = [
   { name: "Cyan Aqua", hex: "#06b6d4", tag: "Neon Cyan" },
   { name: "Slate Navy", hex: "#1e293b", tag: "Dark Slate" },
   { name: "Obsidian", hex: "#09090b", tag: "Obsidian Black" },
-  { name: "Plum Purple", hex: "#c89666", tag: "Deep Purple" },
+  { name: "Plum Purple", hex: "#f94406", tag: "Deep Purple" },
   { name: "Classic Ruby", hex: "#c4222c", tag: "Classic Ruby" },
 ];
 
@@ -4503,7 +4494,7 @@ function ThemeColorPicker({
   templateId = null,
   onApplyColor = null
 }) {
-  const currentColor = value || "#b5804f";
+  const currentColor = value || "#ff6b2b";
   const [format, setFormat] = useState("HEX"); // "HEX" | "RGB" | "HSL"
   const [copied, setCopied] = useState(false);
   const [isApplying, setIsApplying] = useState(false);
@@ -4571,7 +4562,7 @@ function ThemeColorPicker({
   };
 
   const currentHex = normalizeToHex(currentColor).toLowerCase();
-  const isPrimaryActive = currentHex === "#b5804f" || currentHex === "#c89666";
+  const isPrimaryActive = currentHex === "#ff6b2b" || currentHex === "#f94406";
   const isSecondaryActive = currentHex === "#0ea5e9" || currentHex === "#0284c7";
 
   return (
@@ -4605,7 +4596,7 @@ function ThemeColorPicker({
       <div className="space-y-1.5">
         <div className="flex items-center justify-between text-[10px] font-bold text-muted-foreground uppercase tracking-wider">
           <span>Application Brand Colors</span>
-          <span className="font-mono text-[9px] text-[#c89666] font-bold bg-[#c89666]/10 px-1.5 py-0.5 rounded border border-[#c89666]/20">
+          <span className="font-mono text-[9px] text-[#f94406] font-bold bg-[#f94406]/10 px-1.5 py-0.5 rounded border border-[#f94406]/20">
             Design Tokens
           </span>
         </div>
@@ -4613,29 +4604,29 @@ function ThemeColorPicker({
           {/* Primary Preset */}
           <button
             type="button"
-            onClick={() => handleSelectColor("#b5804f")}
+            onClick={() => handleSelectColor("#ff6b2b")}
             className={cn(
               "sb-color-brand-item",
               isPrimaryActive
-                ? "border-[#c89666] bg-[#c89666]/10 ring-2 ring-[#c89666]/30 shadow-sm"
-                : "border-border/70 hover:bg-muted/40 hover:border-[#c89666]/40"
+                ? "border-[#f94406] bg-[#f94406]/10 ring-2 ring-[#f94406]/30 shadow-sm"
+                : "border-border/70 hover:bg-muted/40 hover:border-[#f94406]/40"
             )}
           >
             <div className="flex items-center justify-between w-full">
               <div className="flex items-center gap-1.5">
                 <span
                   className="w-3.5 h-3.5 rounded-full shadow-sm flex-shrink-0 border border-white/20"
-                  style={{ backgroundColor: "#b5804f" }}
+                  style={{ backgroundColor: "#ff6b2b" }}
                 />
                 <span className="text-xs font-bold text-foreground">Primary</span>
               </div>
-              <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-[#c89666]/15 text-[#dfb180] border border-[#c89666]/30 uppercase">
+              <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-[#f94406]/15 text-[#f94406] border border-[#f94406]/30 uppercase">
                 Brand
               </span>
             </div>
             <div className="flex items-center justify-between text-[10px] font-mono text-muted-foreground">
               <span>{format === "HEX" ? "#4F46E5" : format === "RGB" ? "rgb(79, 70, 229)" : "hsl(231, 58%, 55%)"}</span>
-              {isPrimaryActive && <Check className="w-3.5 h-3.5 text-[#c89666] flex-shrink-0" />}
+              {isPrimaryActive && <Check className="w-3.5 h-3.5 text-[#f94406] flex-shrink-0" />}
             </div>
           </button>
 
@@ -4697,7 +4688,7 @@ function ThemeColorPicker({
                   <Check
                     className={cn(
                       "w-3.5 h-3.5 stroke-[3]",
-                      sw.hex === "#09090b" || sw.hex === "#1e293b" || sw.hex === "#c89666" || sw.hex === "#c4222c" || sw.hex === "#e11d48" || sw.hex === "#2563eb"
+                      sw.hex === "#09090b" || sw.hex === "#1e293b" || sw.hex === "#f94406" || sw.hex === "#c4222c" || sw.hex === "#e11d48" || sw.hex === "#2563eb"
                         ? "text-white"
                         : "text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.8)]"
                     )}
@@ -4730,7 +4721,7 @@ function ThemeColorPicker({
             />
             <input
               type="color"
-              value={currentHex.length === 7 ? currentHex : "#b5804f"}
+              value={currentHex.length === 7 ? currentHex : "#ff6b2b"}
               onChange={(e) => handleSelectColor(e.target.value)}
               className="absolute inset-0 opacity-0 w-full h-full cursor-pointer"
               title="Click to open system color picker"
@@ -4773,7 +4764,7 @@ function ThemeColorPicker({
             "w-full py-2.5 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-2 shadow-md transition-all cursor-pointer border",
             isApplied
               ? "bg-emerald-600 text-white border-emerald-500 shadow-emerald-500/20"
-              : "bg-gradient-to-r from-[#c89666] to-[#b5804f] text-[#09090b] border-[#c89666]/30"
+              : "bg-gradient-to-r from-[#f94406] to-[#ff6b2b] text-white border-[#f94406]/30"
           )}
         >
           {isApplying ? (
@@ -4837,7 +4828,7 @@ function InlineColorPicker({
     { name: "White", hex: "#ffffff" },
     { name: "Slate", hex: "#94a3b8" },
     { name: "Dark", hex: "#0f172a" },
-    { name: "Brand Amber", hex: "#b5804f" },
+    { name: "Brand Amber", hex: "#ff6b2b" },
     { name: "Rose Red", hex: "#f43f5e" },
     { name: "Sunset Orange", hex: "#f97316" },
     { name: "Gold", hex: "#eab308" },
@@ -4923,7 +4914,7 @@ function InlineColorPicker({
             <label className="relative flex-shrink-0 cursor-pointer" title="Open Color Wheel">
               <input
                 type="color"
-                value={normalizeToHex(value || "#b5804f")}
+                value={normalizeToHex(value || "#ff6b2b")}
                 onChange={(e) => onChange(e.target.value)}
                 className="w-7 h-7 p-0 rounded-md border border-border cursor-pointer bg-transparent block"
               />

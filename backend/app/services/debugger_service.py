@@ -10,8 +10,6 @@ import json
 import tempfile
 import logging
 import asyncio
-import subprocess
-import platform
 from typing import Optional, Tuple, Dict, Any
 
 from app.core.config import settings
@@ -396,6 +394,14 @@ DEBUGGING & REPAIR INSTRUCTIONS:
         4. Repeats up to `max_attempts` until build succeeds or max iterations reached.
         Returns: (is_success, final_log, dict_of_repaired_files)
         """
+        command_parts = [str(part) for part in build_cmd]
+        if len(command_parts) >= 3 and command_parts[-2] in ("run", "run-script"):
+            build_script_name = command_parts[-1]
+        else:
+            build_script_name = "build"
+        if not re.fullmatch(r"[A-Za-z0-9:_-]{1,50}", build_script_name) or build_script_name.startswith("-"):
+            return False, "Build command is not an approved npm script.", {}
+
         loop = asyncio.get_running_loop()
         current_error_log = initial_error_log
         repaired_files = {}
@@ -435,35 +441,12 @@ DEBUGGING & REPAIR INSTRUCTIONS:
             failing_files = self.extract_failing_files_from_error(project_root, current_error_log, framework=framework)
             logger.info(f"🔍 [AI Debugger] Identified {len(failing_files)} potentially failing file(s): {failing_files}")
 
-            tenant_clean_env = {
-                "PATH": os.environ.get("PATH", ""),
-                "NODE_ENV": "production",
-                "SYSTEMROOT": os.environ.get("SYSTEMROOT", "C:\\Windows"),
-                "TEMP": os.environ.get("TEMP", tempfile.gettempdir()),
-                "TMP": os.environ.get("TMP", tempfile.gettempdir()),
-            }
-            if platform.system() == "Windows":
-                for key in ("USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH", "PATHEXT", "WINDIR"):
-                    val = os.environ.get(key)
-                    if val:
-                        tenant_clean_env[key] = val
-                cmd_exe = os.path.join(tenant_clean_env["SYSTEMROOT"], "System32", "cmd.exe")
-                tenant_clean_env["COMSPEC"] = os.environ.get("COMSPEC", cmd_exe)
-
             def run_build_check():
-                is_win = platform.system() == "Windows"
-                cmd = build_cmd
-                if is_win and cmd:
-                    first = str(cmd[0]).lower()
-                    if not first.endswith(".exe") and not first.endswith(".cmd") and first not in ("cmd.exe", "cmd"):
-                        cmd = ["cmd.exe", "/d", "/c"] + cmd
-                return subprocess.run(
-                    cmd,
-                    cwd=project_root,
-                    env=tenant_clean_env,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    timeout=90,
+                from app.services.studio_runtime import studio_runtime
+                return studio_runtime.run_project_build_sync(
+                    project_root,
+                    script_name=build_script_name,
+                    timeout_seconds=int(getattr(settings, "STUDIO_BUILD_TIMEOUT_SECONDS", 900)),
                 )
 
             # Step 1: Fast Heuristic AST Repair pass (instant syntax healing without LLM latency)
@@ -488,7 +471,7 @@ DEBUGGING & REPAIR INSTRUCTIONS:
 
             if heuristic_repaired:
                 build_res = await loop.run_in_executor(None, run_build_check)
-                if build_res.returncode == 0:
+                if build_res.exit_code == 0:
                     logger.info(f"🎉 [AI Debugger] Build SUCCEEDED via instant AST heuristic healing!")
                     return True, "Build succeeded after instant AST syntax self-repair.", repaired_files
 
@@ -518,29 +501,13 @@ DEBUGGING & REPAIR INSTRUCTIONS:
                 except Exception as e_file:
                     logger.error(f"❌ [AI Debugger] Failed to repair file {fpath}: {e_file}")
 
-            # 2. Re-test the build
-            def run_build_check():
-                is_win = platform.system() == "Windows"
-                cmd = build_cmd
-                if is_win and cmd:
-                    first = str(cmd[0]).lower()
-                    if not first.endswith(".exe") and not first.endswith(".cmd") and first not in ("cmd.exe", "cmd"):
-                        cmd = ["cmd.exe", "/d", "/c"] + cmd
-                return subprocess.run(
-                    cmd,
-                    cwd=project_root,
-                    env=tenant_clean_env,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    timeout=90,
-                )
-
+            # 2. Re-test the build in a fresh isolated workspace.
             build_res = await loop.run_in_executor(None, run_build_check)
-            if build_res.returncode == 0:
+            if build_res.exit_code == 0:
                 logger.info(f"🎉 [AI Debugger] Build SUCCEEDED after {attempt} repair iteration(s)!")
                 return True, "Build succeeded after AI Debugger self-repair.", repaired_files
 
-            current_error_log = (build_res.stderr or build_res.stdout or b"").decode("utf-8", errors="ignore")
+            current_error_log = build_res.logs or "Isolated build failed without diagnostic output."
             logger.warning(f"⚠️ [AI Debugger] Build iteration {attempt} failed: {current_error_log[:200]}...")
 
         return False, current_error_log, repaired_files

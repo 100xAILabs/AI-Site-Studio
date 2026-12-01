@@ -39,7 +39,6 @@ import {
   Trash2,
   Loader2,
   Sparkles,
-  Key,
   Folder,
   BarChart3,
   TrendingUp,
@@ -194,7 +193,7 @@ function StoreOrderAlerts({ identifier, token }) {
   return (
     <div className="border-t border-slate-200 dark:border-slate-800 pt-3">
       <button type="button" onClick={open ? () => setOpen(false) : load}
-        className="w-full text-left text-xs font-bold text-[#dfb180] hover:underline">
+        className="w-full text-left text-xs font-bold text-[#f94406] hover:underline">
         {open ? "Hide order alerts" : "Configure order email & SMS alerts"}
       </button>
       {open && <div className="mt-3 rounded-xl border border-slate-200 dark:border-slate-700 p-3 space-y-3">
@@ -210,7 +209,7 @@ function StoreOrderAlerts({ identifier, token }) {
                 className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent px-3 py-2" />
             </label>
             <button disabled={saving || (!email.trim() && !phone.trim())}
-              className="rounded-lg bg-[#c89666]/15 px-3 py-2 text-xs font-bold text-white disabled:opacity-50">
+              className="rounded-lg bg-[#f94406] hover:bg-[#e53b00] px-3 py-2 text-xs font-bold text-white disabled:opacity-50">
               {saving ? "Saving…" : "Save destinations"}
             </button>
           </form>
@@ -329,33 +328,6 @@ function Dashboard() {
     try {
       localStorage.removeItem("hidden_purchased_templates");
     } catch { }
-  };
-
-  const [deploymentKeyInput, setDeploymentKeyInput] = useState("");
-  const [isImportingKey, setIsImportingKey] = useState(false);
-  const [importedTemplateSuccess, setImportedTemplateSuccess] = useState(null);
-
-  const handleImportDeploymentKey = async (e) => {
-    if (e) e.preventDefault();
-    const cleanKey = (deploymentKeyInput || "").trim();
-    if (!cleanKey) {
-      toast.error("Please enter a valid Token ID or Deployment Key (e.g. site-... or DEP-...)");
-      return;
-    }
-    setIsImportingKey(true);
-    try {
-      const res = await api.post("/deployments/import-by-key", { key: cleanKey }, authToken);
-      setImportedTemplateSuccess(res);
-      toast.success(res?.message || "Website template successfully imported into your Deployments!");
-      qc.invalidateQueries({ queryKey: ["deployments"] });
-      qc.invalidateQueries({ queryKey: ["seller-templates"] });
-      qc.invalidateQueries({ queryKey: ["orders"] });
-      qc.invalidateQueries({ queryKey: ["myPurchasedTemplates"] });
-    } catch (err) {
-      toast.error(err?.response?.data?.detail || err?.message || "Failed to import template. Please verify the key.");
-    } finally {
-      setIsImportingKey(false);
-    }
   };
 
   const handlePurgeAllDrafts = async () => {
@@ -724,7 +696,7 @@ function Dashboard() {
         price: "$11.99/yr",
         tag: "Modern Company",
         category: "Startup & Brand",
-        tagStyle: "bg-[#c89666]/15 text-[#dfb180] dark:text-[#dfb180] border border-[#c89666]/30",
+        tagStyle: "bg-[#fff3ed] text-[#f94406] dark:text-[#f94406] border border-[#f94406]/25",
       },
       {
         name: `${clean}.online`,
@@ -888,11 +860,7 @@ function Dashboard() {
       setUserCity(user.city || "");
       setUserCurrencyPref(user.currency || "USD");
       const tabParam = searchParams.get("tab");
-      const importKeyParam = searchParams.get("importKey");
-      if (importKeyParam) {
-        setDeploymentKeyInput(importKeyParam);
-        setActiveTab("deployments");
-      } else if (tabParam === "purchased" || tabParam === "purchases") {
+      if (tabParam === "purchased" || tabParam === "purchases") {
         setActiveTab("buyer-templates");
         setTemplatesSubTab("purchased");
       } else if (tabParam) {
@@ -1577,9 +1545,9 @@ function Dashboard() {
     ? ((sellerTotalSalesCount / sellerTotalViews) * 100).toFixed(1) + "%"
     : "0.0%";
 
-  // Auto-select first available downloaded template if none selected or mock selected
+  // Auto-select a real available project for the deployment form.
   useEffect(() => {
-    if (availableTemplatesForDeployment.length > 0 && (!deployTemplateId || deployTemplateId === "mock-project-id")) {
+    if (availableTemplatesForDeployment.length > 0 && !deployTemplateId) {
       const first = availableTemplatesForDeployment[0];
       setDeployTemplateId(first.id);
       setDeployProjectName(first.title);
@@ -1589,13 +1557,6 @@ function Dashboard() {
   // Auto-detect build configurations based on selected template framework
   useEffect(() => {
     if (!deployTemplateId) return;
-
-    if (deployTemplateId === "mock-project-id") {
-      setDeployBranch("main");
-      setDeployBuildCommand("none");
-      setDeployOutputDir(".");
-      return;
-    }
 
     const matched = availableTemplatesForDeployment.find(t => t.id === deployTemplateId);
     if (!matched) {
@@ -1713,55 +1674,13 @@ function Dashboard() {
 
   // Download Trigger Mutation
   const triggerDownload = useMutation({
-    mutationFn: ({ templateId, format }) =>
-      api.post(
-        `/templates/${templateId}/download?format=${format}`,
-        {},
-        authToken ?? undefined
-      ),
-    onSuccess: async (data, variables) => {
-      if (data?.download_url) {
-        let downloadUrl = data.download_url;
-        if (downloadUrl.startsWith("/")) {
-          downloadUrl = `${window.location.origin}${downloadUrl}`;
-        }
-
-        try {
-          // Direct authenticated stream download for clean instant saving without popup blocker
-          const res = await fetch(downloadUrl, {
-            headers: authToken ? { Authorization: `Bearer ${authToken}` } : {},
-          });
-          if (res.ok) {
-            const blob = await res.blob();
-            const blobUrl = window.URL.createObjectURL(blob);
-            const a = document.createElement("a");
-            a.style.display = "none";
-            a.href = blobUrl;
-
-            const disposition = res.headers.get("content-disposition");
-            let filename = `template-${variables?.templateId || "source"}.zip`;
-            if (disposition && disposition.includes("filename=")) {
-              const match = disposition.match(/filename[^;=\n]*=((['"]).*?\2|[^;\n]*)/);
-              if (match && match[1]) {
-                filename = match[1].replace(/['"]/g, "").trim();
-              }
-            }
-            a.download = filename;
-            document.body.appendChild(a);
-            a.click();
-            setTimeout(() => {
-              window.URL.revokeObjectURL(blobUrl);
-              a.remove();
-            }, 1000);
-            return;
-          }
-        } catch (err) {
-          console.warn("Direct blob download failed, falling back to window open:", err);
-        }
-
-        // Fallback: window navigation
-        window.open(downloadUrl, "_blank");
-      }
+    mutationFn: async ({ templateId, format }) => {
+      const token = authToken || await getToken();
+      return api.download(
+        `/templates/${templateId}/download-package?format=${encodeURIComponent(format || "zip")}&license=regular`,
+        token,
+        `template-${templateId}.zip`
+      );
     },
     onError: (err) => {
       const errorMsg = err?.response?.data?.detail || err?.detail || err?.message || "Failed to download template source code.";
@@ -2365,11 +2284,11 @@ function Dashboard() {
     try {
       const query = new URLSearchParams();
       if (githubUsername) query.append("username", githubUsername.trim());
-      if (githubToken) query.append("token", githubToken.trim());
 
       const res = await fetch(`${API_BASE}/templates/git-repos?${query.toString()}`, {
         headers: {
-          "Authorization": `Bearer ${authToken}`
+          "Authorization": `Bearer ${authToken}`,
+          ...(githubToken ? { "X-GitHub-Token": githubToken.trim() } : {}),
         }
       });
 
@@ -2764,7 +2683,7 @@ function Dashboard() {
                         <button
                           type="button"
                           onClick={handleUnhideAllPurchased}
-                          className="text-[11px] text-[#dfb180] hover:text-[#dfb180] underline font-bold bg-transparent border-0 cursor-pointer ml-2"
+                          className="text-[11px] text-[#f94406] hover:text-[#f94406] underline font-bold bg-transparent border-0 cursor-pointer ml-2"
                         >
                           Restore {hiddenPurchasedTemplates.length} hidden
                         </button>
@@ -2772,7 +2691,7 @@ function Dashboard() {
                       <div className="mt-2.5 p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-start gap-2 text-xs text-emerald-200">
                         <span className="text-sm">✦</span>
                         <div>
-                          <strong className="text-emerald-100">Unlimited Lifetime Downloads:</strong> All acquired and purchased templates are permanently available for re-download anytime directly from your dashboard.
+                          <strong className="text-emerald-800">Unlimited Lifetime Downloads:</strong> All acquired and purchased templates are permanently available for re-download anytime directly from your dashboard.
                         </div>
                       </div>
                     </>
@@ -2823,7 +2742,7 @@ function Dashboard() {
                 onClick={() => setTemplatesSubTab("purchased")}
                 className={cn("mt-tab-btn", templatesSubTab === "purchased" && "active")}
               >
-                <ShoppingCart className="w-4 h-4" style={{ color: templatesSubTab === "purchased" ? "#b5804f" : "#64748b" }} />
+                <ShoppingCart className="w-4 h-4" style={{ color: templatesSubTab === "purchased" ? "#f94406" : "#64748b" }} />
                 <span>Purchased</span>
                 <span className={cn("mt-tab-count", templatesSubTab === "purchased" ? "active" : "inactive")}>
                   {purchasedItems.length}
@@ -2851,7 +2770,7 @@ function Dashboard() {
                   onClick={() => setTemplatesSubTab("uploaded")}
                   className={cn("mt-tab-btn", templatesSubTab === "uploaded" && "active")}
                 >
-                  <ShoppingBag className="w-4 h-4" style={{ color: templatesSubTab === "uploaded" ? "#b5804f" : "#64748b" }} />
+                  <ShoppingBag className="w-4 h-4" style={{ color: templatesSubTab === "uploaded" ? "#f94406" : "#64748b" }} />
                   <span>Retail Listings</span>
                   <span className={cn("mt-tab-count", templatesSubTab === "uploaded" ? "active" : "inactive")}>
                     {uploadedItems.length}
@@ -2920,7 +2839,7 @@ function Dashboard() {
         {/* ── Content Area ── */}
         {templatesLoading && (!templateResponse || templateResponse.length === 0) ? (
           <div className="py-20 text-center rounded-2xl border border-slate-200 bg-white">
-            <Loader2 className="w-8 h-8 animate-spin mx-auto text-[#dfb180]" />
+            <Loader2 className="w-8 h-8 animate-spin mx-auto text-[#f94406]" />
             <p className="text-xs text-slate-500 mt-3 font-semibold">Loading templates...</p>
           </div>
         ) : templatesSubTab === "purchased" ? (
@@ -3043,52 +2962,13 @@ function Dashboard() {
                               ✦ Full Access (Clean)
                             </span>
                           ) : (
-                            <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-[#c89666]/15 text-[#dfb180] border border-[#c89666]/30 flex items-center gap-1" title="Standard Edition with lifetime downloads">
+                            <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-[#fff3ed] text-[#f94406] border border-[#f94406]/25 flex items-center gap-1" title="Standard Edition with lifetime downloads">
                               <span>✦ Lifetime Access</span>
                             </span>
                           )}
                           <span className="text-[10px] font-medium text-muted-foreground">
                             {item.seller_name ? `by ${item.seller_name}` : "Verified"}
                           </span>
-                        </div>
-                      </div>
-
-                      {/* Cloud Deployment Key Quick Box */}
-                      <div className="mb-3 p-2.5 rounded-xl bg-black/40 border border-[#dfb180]/30 flex flex-col gap-1.5">
-                        <div className="flex items-center justify-between text-[10px] font-bold text-[#dfb180] uppercase tracking-wider">
-                          <span className="flex items-center gap-1">
-                            <Key className="w-3 h-3" />
-                            <span>Cloud Deployment Key</span>
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const rawCode = String(item.license_key || item.template_id || item.id).replace("LIC-", "").replace("DEP-", "").slice(0, 12).toUpperCase();
-                              const key = `DEP-${rawCode}`;
-                              navigator.clipboard.writeText(key);
-                              toast.success(`Copied Deployment Key ${key}!`);
-                            }}
-                            className="text-[#dfb180] hover:underline font-semibold bg-transparent border-0 cursor-pointer p-0"
-                          >
-                            Copy Key
-                          </button>
-                        </div>
-                        <div className="flex items-center justify-between gap-2">
-                          <code className="text-xs font-mono font-bold text-white truncate bg-white/5 px-2 py-1 rounded border border-white/10 flex-1">
-                            {item.deployment_key || (item.license_key ? `DEP-${item.license_key.replace("LIC-", "")}` : `DEP-${String(item.template_id || item.id).replace(/-/g, "").slice(0, 12).toUpperCase()}`)}
-                          </code>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const rawCode = String(item.license_key || item.template_id || item.id).replace("LIC-", "").replace("DEP-", "").replace("site-", "").slice(0, 12).toLowerCase();
-                              const key = item.token_id || `site-${rawCode}`;
-                              navigate(`/dashboard?tab=deployments&importKey=${encodeURIComponent(key)}`);
-                            }}
-                            className="px-2.5 py-1 rounded-md bg-[#dfb180] hover:bg-[#ebd2b0] text-[#09090b] text-[11px] font-bold transition shrink-0 cursor-pointer shadow-sm"
-                            title="Import key directly into Deployment Dashboard"
-                          >
-                            Import ➔
-                          </button>
                         </div>
                       </div>
 
@@ -3138,7 +3018,7 @@ function Dashboard() {
                             className="db-btn-secondary"
                             title="Live Demo Preview"
                           >
-                            <Globe className="w-3.5 h-3.5 text-[#dfb180]" />
+                            <Globe className="w-3.5 h-3.5 text-[#f94406]" />
                             <span>Demo</span>
                           </a>
 
@@ -3201,68 +3081,68 @@ function Dashboard() {
                     const targetStudioId = userDraft ? userDraft.id : (item.template_id || item.id);
 
                     return (
-                    <tr key={item.id} className="hover:bg-muted/20 transition-colors">
-                      <td className="p-4">
-                        <div className="flex items-center gap-3">
-                          <img
-                            src={item.thumbnail_url}
-                            alt=""
-                            className="w-10 h-10 rounded-lg object-cover bg-muted shrink-0"
-                            onError={(e) => { e.target.style.display = "none"; }}
-                          />
-                          <div>
-                            <div className="font-bold text-foreground text-xs">{item.title}</div>
-                            <div className="text-[11px] text-muted-foreground line-clamp-1">{item.short_description || "Purchased Template"}</div>
+                      <tr key={item.id} className="hover:bg-muted/20 transition-colors">
+                        <td className="p-4">
+                          <div className="flex items-center gap-3">
+                            <img
+                              src={item.thumbnail_url}
+                              alt=""
+                              className="w-10 h-10 rounded-lg object-cover bg-muted shrink-0"
+                              onError={(e) => { e.target.style.display = "none"; }}
+                            />
+                            <div>
+                              <div className="font-bold text-foreground text-xs">{item.title}</div>
+                              <div className="text-[11px] text-muted-foreground line-clamp-1">{item.short_description || "Purchased Template"}</div>
+                            </div>
                           </div>
-                        </div>
-                      </td>
-                      <td className="p-4">
-                        <span className="px-2 py-0.5 bg-muted text-foreground border border-border/50 rounded-md font-mono font-bold uppercase text-[10px]">
-                          {item.framework || "HTML"}
-                        </span>
-                      </td>
-                      <td className="p-4 font-bold text-foreground">{formatPrice(item.price || 0)}</td>
-                      <td className="p-4">
-                        <span className="px-2 py-0.5 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 text-[10px] font-bold rounded-full uppercase">
-                          {item.license_type || "Standard"}
-                        </span>
-                      </td>
-                      <td className="p-4 text-right">
-                        <div className="flex items-center justify-end gap-1.5">
-                          <Link
-                            href={`/preview?template=${targetStudioId}&mode=live`}
-                            className="px-2.5 py-1.5 bg-primary text-white text-[11px] font-bold rounded-lg flex items-center gap-1 text-decoration-none shadow-sm"
-                          >
-                            <Sparkles className="w-3 h-3" /> Redesign
-                          </Link>
-                          <button
-                            type="button"
-                            onClick={() => requestDownloadWithWarning(item, "zip")}
-                            className="p-1.5 text-muted-foreground hover:text-foreground rounded-lg border border-border/40 bg-muted/40 cursor-pointer"
-                            title="Download Source"
-                          >
-                            <Download className="w-3.5 h-3.5" />
-                          </button>
-                          <a
-                            href={getReceiptUrl(item)}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="p-1.5 text-muted-foreground hover:text-foreground rounded-lg border border-border/40 bg-muted/40"
-                            title="Invoice Receipt"
-                          >
-                            <FileText className="w-3.5 h-3.5" />
-                          </a>
-                          <button
-                            type="button"
-                            onClick={() => handleHidePurchasedTemplate(item.template_id || item.id)}
-                            className="p-1.5 text-muted-foreground hover:text-rose-400 rounded-lg border border-border/40 bg-muted/40 cursor-pointer"
-                            title="Remove from list"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
+                        </td>
+                        <td className="p-4">
+                          <span className="px-2 py-0.5 bg-muted text-foreground border border-border/50 rounded-md font-mono font-bold uppercase text-[10px]">
+                            {item.framework || "HTML"}
+                          </span>
+                        </td>
+                        <td className="p-4 font-bold text-foreground">{formatPrice(item.price || 0)}</td>
+                        <td className="p-4">
+                          <span className="px-2 py-0.5 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 text-[10px] font-bold rounded-full uppercase">
+                            {item.license_type || "Standard"}
+                          </span>
+                        </td>
+                        <td className="p-4 text-right">
+                          <div className="flex items-center justify-end gap-1.5">
+                            <Link
+                              href={`/preview?template=${targetStudioId}&mode=live`}
+                              className="px-2.5 py-1.5 bg-primary text-white text-[11px] font-bold rounded-lg flex items-center gap-1 text-decoration-none shadow-sm"
+                            >
+                              <Sparkles className="w-3 h-3" /> Redesign
+                            </Link>
+                            <button
+                              type="button"
+                              onClick={() => requestDownloadWithWarning(item, "zip")}
+                              className="p-1.5 text-muted-foreground hover:text-foreground rounded-lg border border-border/40 bg-muted/40 cursor-pointer"
+                              title="Download Source"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                            </button>
+                            <a
+                              href={getReceiptUrl(item)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="p-1.5 text-muted-foreground hover:text-foreground rounded-lg border border-border/40 bg-muted/40"
+                              title="Invoice Receipt"
+                            >
+                              <FileText className="w-3.5 h-3.5" />
+                            </a>
+                            <button
+                              type="button"
+                              onClick={() => handleHidePurchasedTemplate(item.template_id || item.id)}
+                              className="p-1.5 text-muted-foreground hover:text-rose-400 rounded-lg border border-border/40 bg-muted/40 cursor-pointer"
+                              title="Remove from list"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
                     );
                   })}
                 </tbody>
@@ -3338,7 +3218,7 @@ function Dashboard() {
                             <CheckCircle2 className="w-2.5 h-2.5" /> Purchased
                           </span>
                         ) : (
-                          <span className="px-2 py-0.5 bg-gradient-to-r from-[#c89666] to-[#b5804f] text-[#09090b] text-[9px] font-black uppercase tracking-wider rounded-full shadow-sm flex items-center gap-1">
+                          <span className="px-2 py-0.5 bg-gradient-to-r from-[#f94406] to-[#ff6b2b] text-white text-[9px] font-black uppercase tracking-wider rounded-full shadow-sm flex items-center gap-1">
                             <Sparkles className="w-2.5 h-2.5" /> Edited Draft
                           </span>
                         )}
@@ -3419,7 +3299,7 @@ function Dashboard() {
                             className="db-btn-secondary"
                             title="Live Demo Preview"
                           >
-                            <Globe className="w-3.5 h-3.5 text-[#dfb180]" />
+                            <Globe className="w-3.5 h-3.5 text-[#f94406]" />
                             <span>Demo</span>
                           </a>
 
@@ -3447,10 +3327,10 @@ function Dashboard() {
                                   licenseType: "regular",
                                 });
                               }}
-                              className={cn("db-btn-review", inCart && "bg-[#c89666]/15 text-[#dfb180] font-extrabold")}
+                              className={cn("db-btn-review", inCart && "bg-[#fff3ed] text-[#f94406] font-extrabold")}
                               title="Add to Cart to purchase and unlock ZIP"
                             >
-                              <ShoppingCart className="w-3.5 h-3.5 text-[#dfb180]" />
+                              <ShoppingCart className="w-3.5 h-3.5 text-[#f94406]" />
                               <span>{inCart ? "In Cart ✓" : `Cart ($${item.price || 49})`}</span>
                             </button>
                           )}
@@ -3515,7 +3395,7 @@ function Dashboard() {
                               Purchased
                             </span>
                           ) : (
-                            <span className="px-2 py-0.5 bg-[#c89666]/15 text-[#dfb180] border border-[#c89666]/30 text-[10px] font-bold rounded-full uppercase">
+                            <span className="px-2 py-0.5 bg-[#fff3ed] text-[#f94406] border border-[#f94406]/25 text-[10px] font-bold rounded-full uppercase">
                               Edited Draft
                             </span>
                           )}
@@ -3551,7 +3431,7 @@ function Dashboard() {
                                     licenseType: "regular",
                                   });
                                 }}
-                                className="px-2.5 py-1.5 bg-[#c89666]/15 hover:bg-[#c89666]/15 text-white text-[11px] font-bold rounded-lg flex items-center gap-1 cursor-pointer border-0 shadow-sm"
+                                className="px-2.5 py-1.5 bg-[#fff3ed] hover:bg-[#fff3ed] text-white text-[11px] font-bold rounded-lg flex items-center gap-1 cursor-pointer border-0 shadow-sm"
                                 title="Add to Cart to purchase"
                               >
                                 <ShoppingCart className="w-3 h-3" />
@@ -3582,7 +3462,7 @@ function Dashboard() {
           uploadedItems.length === 0 ? (
             <div className="mt-empty-card">
               <div className="mt-empty-icon">
-                <Sparkles className="w-7 h-7 text-[#dfb180]" />
+                <Sparkles className="w-7 h-7 text-[#f94406]" />
               </div>
               <h4 className="mt-empty-title">No Retailed Websites Yet</h4>
               <p className="mt-empty-desc">
@@ -3697,7 +3577,7 @@ function Dashboard() {
                           {item.views_count || 0}
                         </span>
                         <span className="text-[10px] text-muted-foreground font-semibold mt-1 flex items-center gap-1">
-                          <Users className="w-3 h-3 text-[#dfb180]" /> Accounts
+                          <Users className="w-3 h-3 text-[#f94406]" /> Accounts
                         </span>
                       </div>
                     </div>
@@ -3749,7 +3629,7 @@ function Dashboard() {
                           className="db-btn-secondary"
                           title="Edit Template Details"
                         >
-                          <Pencil className="w-3.5 h-3.5 text-[#dfb180]" />
+                          <Pencil className="w-3.5 h-3.5 text-[#f94406]" />
                           <span>Edit</span>
                         </button>
 
@@ -3867,7 +3747,9 @@ function Dashboard() {
   return (
     <>
       <Navbar />
-      <div className="db-page-wrapper">
+      <div className="db-page-wrapper db-studio-theme">
+        <div className="db-sun" aria-hidden="true" />
+        <div className="db-meadow" aria-hidden="true" />
         <div className="db-container">
           {/* Dashboard Header Banner */}
           <div className="db-user-header">
@@ -3891,27 +3773,26 @@ function Dashboard() {
                     {user?.role || "buyer"}
                   </span>
                   <span
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
-                      canRetail
-                        ? "bg-[#dfb180]/15 text-[#dfb180] border-[#dfb180]/40 shadow-[0_0_10px_rgba(223,177,128,0.2)]"
+                    className={`inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full text-[11px] font-bold border ${canRetail
+                        ? "bg-[#fff3ed] text-[#f94406] border-[#f94406]/25 shadow-xs"
                         : String(user?.subscription_tier || "").toLowerCase() === "pro"
-                        ? "bg-[#8b5cf6]/15 text-[#a78bfa] border-[#8b5cf6]/40"
-                        : "bg-[#27272a] text-[#a1a1aa] border-[#3f3f46]"
-                    }`}
+                          ? "bg-indigo-50 text-indigo-700 border-indigo-200"
+                          : "bg-zinc-100 text-zinc-600 border-zinc-200"
+                      }`}
                   >
                     {canRetail ? (
                       <>
-                        <Crown className="w-3 h-3 text-[#dfb180]" />
+                        <Crown className="w-3 h-3 text-[#f94406]" />
                         <span>Extreme Plan • Creator Enabled</span>
                       </>
                     ) : String(user?.subscription_tier || "").toLowerCase() === "pro" ? (
                       <>
-                        <Sparkles className="w-3 h-3 text-[#a78bfa]" />
+                        <Sparkles className="w-3 h-3 text-indigo-600" />
                         <span>Pro Plan</span>
                       </>
                     ) : (
                       <>
-                        <span className="w-1.5 h-1.5 rounded-full bg-[#71717a]" />
+                        <span className="w-1.5 h-1.5 rounded-full bg-zinc-400" />
                         <span>Free Plan</span>
                       </>
                     )}
@@ -3931,28 +3812,28 @@ function Dashboard() {
                     }
                     setActiveTab("creator-studio");
                   }}
-                  className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-[#dfb180]/20 to-[#c89666]/20 hover:from-[#dfb180]/30 hover:to-[#c89666]/30 border border-[#dfb180]/60 text-xs font-bold text-[#dfb180] flex items-center gap-1.5 transition cursor-pointer shadow-sm hover:shadow-[0_0_12px_rgba(223,177,128,0.3)]"
+                  className="db-sell-header-btn"
                   title="Open Creator Studio to sell and retail your templates"
                 >
-                  <Crown className="w-3.5 h-3.5 text-[#dfb180]" />
+                  <Crown className="w-3.5 h-3.5 text-white" />
                   <span>Sell Your Template</span>
                 </button>
               )}
               <button
                 type="button"
                 onClick={toggleSidebar}
-                className="px-3.5 py-2 rounded-xl bg-[#141417] hover:bg-[#1f1f26] border border-[#27272a] hover:border-[#c89666]/50 text-xs font-bold text-[#e4e4e7] hover:text-[#dfb180] flex items-center gap-2 transition cursor-pointer shadow-sm"
+                className="db-menu-toggle-btn"
                 title={isSidebarHidden ? "Show Sidebar Menu" : "Hide Sidebar Menu (Full-Width Workspace)"}
               >
                 {isSidebarHidden ? (
                   <>
-                    <PanelLeftOpen className="w-4 h-4 text-[#c89666]" />
-                    <span className="hidden sm:inline">Show Menu</span>
+                    <PanelLeftOpen className="w-4 h-4 text-[#f94406]" />
+                    <span className="db-menu-toggle-label">Show Menu</span>
                   </>
                 ) : (
                   <>
-                    <PanelLeftClose className="w-4 h-4 text-[#a8a29e]" />
-                    <span className="hidden sm:inline">Hide Menu</span>
+                    <PanelLeftClose className="w-4 h-4 text-zinc-500" />
+                    <span className="db-menu-toggle-label">Hide Menu</span>
                   </>
                 )}
               </button>
@@ -3971,14 +3852,14 @@ function Dashboard() {
             {/* Sidebar Navigation */}
             {!isSidebarHidden && (
               <div className="db-sidebar">
-                <div className="flex items-center justify-between pb-2 mb-1 px-1 border-b border-[#27272a]/60">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-[#a8a29e] flex items-center gap-1.5">
-                    <LayoutDashboard className="w-3.5 h-3.5 text-[#c89666]" /> Menu
+                <div className="flex items-center justify-between pb-2.5 mb-1.5 px-2 border-b border-black/[0.07]">
+                  <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-zinc-500 flex items-center gap-1.5">
+                    <LayoutDashboard className="w-3.5 h-3.5 text-[#f94406]" /> Workspace
                   </span>
                   <button
                     type="button"
                     onClick={toggleSidebar}
-                    className="p-1.5 rounded-lg hover:bg-[#1c1c22] text-[#a8a29e] hover:text-[#dfb180] transition cursor-pointer"
+                    className="p-1.5 rounded-lg hover:bg-[#f7efe8] text-zinc-500 hover:text-[#f94406] transition cursor-pointer"
                     title="Hide sidebar menu (expand workspace)"
                   >
                     <PanelLeftClose className="w-4 h-4" />
@@ -4001,7 +3882,6 @@ function Dashboard() {
                       : [
                         { id: "buyer-home", label: "Dashboard", icon: LayoutDashboard },
                         { id: "marketplace-redirect", label: "Marketplace", icon: ShoppingBag, isLink: true, url: "/marketplace" },
-                        { id: "purchased-keys", label: "Purchased & Keys", icon: Key, isLink: true, url: "/purchases" },
                         { id: "buyer-templates", label: "My Templates", icon: Folder },
                         { id: "customized-files", label: "Customized Files", icon: Sparkles },
                         { id: "studio-projects", label: "Studio Projects", icon: Cpu },
@@ -4060,12 +3940,12 @@ function Dashboard() {
                   <button
                     type="button"
                     onClick={toggleSidebar}
-                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#141417] hover:bg-[#1a1a20] border border-[#27272a] hover:border-[#c89666]/60 text-xs font-bold text-[#dfb180] transition cursor-pointer shadow-md group"
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-white hover:bg-[#f7efe8] border border-black/10 hover:border-[#f94406]/40 text-xs font-semibold text-[#111111] transition cursor-pointer shadow-xs group"
                   >
-                    <PanelLeftOpen className="w-4 h-4 text-[#c89666] group-hover:scale-110 transition-transform" />
+                    <PanelLeftOpen className="w-4 h-4 text-[#f94406] group-hover:scale-105 transition-transform" />
                     <span>Show Sidebar Menu</span>
                   </button>
-                  <span className="text-[11px] text-[#71717a] font-medium hidden sm:inline">
+                  <span className="text-[11px] text-zinc-500 font-medium hidden sm:inline">
                     Full-width workspace mode
                   </span>
                 </div>
@@ -4076,9 +3956,9 @@ function Dashboard() {
                 <div className="space-y-6">
                   {/* Premium Greeting Banner */}
                   <motion.div
-                    initial={{ opacity: 0, y: 15 }}
+                    initial={{ opacity: 0, y: 16 }}
                     animate={{ opacity: 1, y: 0 }}
-                    transition={{ duration: 0.4 }}
+                    transition={{ duration: 0.75, ease: [0.22, 1, 0.36, 1] }}
                     className="db-greeting-banner"
                   >
                     <div className="db-greeting-tag">
@@ -4110,17 +3990,17 @@ function Dashboard() {
                           }}
                           className="db-banner-btn"
                           style={{
-                            background: "linear-gradient(135deg, #dfb180 0%, #b8860b 100%)",
-                            color: "#18140e",
-                            fontWeight: 700,
-                            border: "none",
+                            background: "#111111",
+                            color: "#ffffff",
+                            fontWeight: 600,
+                            border: "1px solid #111111",
                             cursor: "pointer",
                             display: "inline-flex",
                             alignItems: "center",
                             gap: "6px",
                           }}
                         >
-                          <Crown className="w-3.5 h-3.5 text-[#18140e]" />
+                          <Crown className="w-3.5 h-3.5 text-[#ff6b2b]" />
                           Sell Your Template
                         </button>
                       )}
@@ -4180,11 +4060,13 @@ function Dashboard() {
                     return (
                       <>
                         <div className="db-metrics-grid">
-                          {buyerMetricCards.map(({ label, value, icon: Icon, desc, onClick }) => (
+                          {buyerMetricCards.map(({ label, value, icon: Icon, desc, onClick }, idx) => (
                             <motion.div
                               key={label}
-                              whileHover={{ y: -4, scale: 1.01 }}
-                              transition={{ duration: 0.2 }}
+                              initial={{ opacity: 0, y: 14 }}
+                              animate={{ opacity: 1, y: 0 }}
+                              transition={{ duration: 0.65, delay: 0.1 + idx * 0.06, ease: [0.22, 1, 0.36, 1] }}
+                              whileHover={{ y: -3, transition: { duration: 0.3, ease: [0.22, 1, 0.36, 1] } }}
                               onClick={onClick}
                               className="db-card cursor-pointer hover:border-primary/50 transition-all"
                               style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}
@@ -4240,7 +4122,7 @@ function Dashboard() {
                                         </span>
                                       ) : (
                                         <span className="db-custom-draft-badge">
-                                          <Sparkles className="w-2.5 h-2.5 text-[#dfb180]" /> Private Draft
+                                          <Sparkles className="w-2.5 h-2.5 text-[#f94406]" /> Private Draft
                                         </span>
                                       )}
                                       <span className="db-custom-fw-badge">
@@ -4273,7 +4155,7 @@ function Dashboard() {
                                         className="db-custom-icon-btn"
                                         title="Live Demo Preview"
                                       >
-                                        <Globe className="w-3.5 h-3.5 text-[#dfb180]" />
+                                        <Globe className="w-3.5 h-3.5 text-[#f94406]" />
                                         <span>Demo</span>
                                       </a>
                                       {isPurchased ? (
@@ -4395,10 +4277,10 @@ function Dashboard() {
                         <div className="text-2xl font-black font-mono text-foreground">
                           {deploymentsData.length > 0
                             ? `${Math.round(
-                                (deploymentsData.filter(d => ['success', 'deployed', 'live'].includes(d.status) || d.live_url || d.custom_domain).length /
-                                  deploymentsData.length) *
-                                  100
-                              )}%`
+                              (deploymentsData.filter(d => ['success', 'deployed', 'live'].includes(d.status) || d.live_url || d.custom_domain).length /
+                                deploymentsData.length) *
+                              100
+                            )}%`
                             : "N/A"}
                         </div>
                         <p className="text-[11px] text-muted-foreground">
@@ -4697,7 +4579,7 @@ function Dashboard() {
                     {/* ── Content Area ── */}
                     {templatesLoading && (!templateResponse || templateResponse.length === 0) ? (
                       <div className="py-20 text-center rounded-2xl border border-border/50 bg-card">
-                        <Loader2 className="w-8 h-8 animate-spin mx-auto text-[#dfb180]" />
+                        <Loader2 className="w-8 h-8 animate-spin mx-auto text-[#f94406]" />
                         <p className="text-xs text-muted-foreground mt-3 font-semibold">Loading your studio projects...</p>
                       </div>
                     ) : studioProjectsSubTab === "created" ? (
@@ -4759,7 +4641,7 @@ function Dashboard() {
 
                                   {/* Top-Left Floating Badge */}
                                   <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
-                                    <span className="px-2 py-0.5 bg-gradient-to-r from-[#c89666] to-[#b5804f] text-[#09090b] text-[9px] font-black uppercase tracking-wider rounded-full shadow-sm flex items-center gap-1">
+                                    <span className="px-2 py-0.5 bg-gradient-to-r from-[#f94406] to-[#ff6b2b] text-white text-[9px] font-black uppercase tracking-wider rounded-full shadow-sm flex items-center gap-1">
                                       <Sparkles className="w-2.5 h-2.5" /> Draft Project
                                     </span>
                                   </div>
@@ -4884,7 +4766,7 @@ function Dashboard() {
                                         className="db-btn-secondary"
                                         title="Live Demo Preview"
                                       >
-                                        <Globe className="w-3.5 h-3.5 text-[#dfb180]" />
+                                        <Globe className="w-3.5 h-3.5 text-[#f94406]" />
                                         <span>Demo</span>
                                       </a>
 
@@ -4902,7 +4784,7 @@ function Dashboard() {
                                               licenseType: "regular",
                                             });
                                           }}
-                                          className={cn("db-btn-review", inCart && "bg-[#c89666]/15 text-[#dfb180] font-extrabold")}
+                                          className={cn("db-btn-review", inCart && "bg-[#fff3ed] text-[#f94406] font-extrabold")}
                                           title="Add to cart"
                                         >
                                           <ShoppingCart className="w-3.5 h-3.5" />
@@ -4982,7 +4864,7 @@ function Dashboard() {
                                         {isStudio ? (
                                           <Link
                                             href={`/studio/launch?template=${item.slug || item.id}`}
-                                            className="px-2.5 py-1.5 bg-gradient-to-r from-[#c89666] to-[#b5804f] hover:from-[#dfb180] hover:to-[#c89666] text-[#09090b] text-[11px] font-black rounded-lg flex items-center gap-1 shadow-sm transition-all"
+                                            className="px-2.5 py-1.5 bg-gradient-to-r from-[#f94406] to-[#ff6b2b] hover:opacity-95 text-white text-[11px] font-black rounded-lg flex items-center gap-1 shadow-sm transition-all"
                                           >
                                             <Rocket className="w-3 h-3 stroke-[2.5]" /> Launch Hub
                                           </Link>
@@ -5210,7 +5092,7 @@ function Dashboard() {
                                       className="db-btn-secondary"
                                       title="Open in Studio"
                                     >
-                                      <Sparkles className="w-3.5 h-3.5 text-[#dfb180]" />
+                                      <Sparkles className="w-3.5 h-3.5 text-[#f94406]" />
                                       <span>Editor</span>
                                     </Link>
 
@@ -5221,7 +5103,7 @@ function Dashboard() {
                                       className="db-btn-secondary"
                                       title="Live Demo Preview"
                                     >
-                                      <Globe className="w-3.5 h-3.5 text-[#dfb180]" />
+                                      <Globe className="w-3.5 h-3.5 text-[#f94406]" />
                                       <span>Demo</span>
                                     </a>
 
@@ -5305,7 +5187,7 @@ function Dashboard() {
                                         className="p-1.5 text-muted-foreground hover:text-foreground rounded-lg border border-border/40 bg-muted/40"
                                         title="Editor"
                                       >
-                                        <Sparkles className="w-3.5 h-3.5 text-[#dfb180]" />
+                                        <Sparkles className="w-3.5 h-3.5 text-[#f94406]" />
                                       </Link>
                                       <a
                                         href={`${API_BASE}/preview/live/${item.id}`}
@@ -5314,7 +5196,7 @@ function Dashboard() {
                                         className="p-1.5 text-muted-foreground hover:text-foreground rounded-lg border border-border/40 bg-muted/40"
                                         title="Live Demo Preview"
                                       >
-                                        <Globe className="w-3.5 h-3.5 text-[#dfb180]" />
+                                        <Globe className="w-3.5 h-3.5 text-[#f94406]" />
                                       </a>
                                       <button
                                         type="button"
@@ -5343,21 +5225,21 @@ function Dashboard() {
 
               {/* === MY WEBSITES === */}
               {activeTab === "my-websites" && (
-                <div className="rounded-xl border border-[#27272a] bg-[#0c0c0e] p-5 sm:p-6 space-y-6">
+                <div className="rounded-[22px] border border-black/[0.08] bg-white p-6 sm:p-8 space-y-6 shadow-[0_14px_38px_-12px_rgba(17,17,17,0.06)]">
                   {/* Top Bar */}
-                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#222226] pb-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-black/[0.07] pb-5">
                     <div>
-                      <h3 className="text-lg font-bold text-white flex items-center gap-2">
-                        <Globe className="w-5 h-5 text-[#c89666]" />
+                      <h3 className="text-2xl font-normal text-[#111111] flex items-center gap-2.5" style={{ fontFamily: 'var(--fonts--secondary-family, "Instrument Serif", Georgia, serif)' }}>
+                        <Globe className="w-5 h-5 text-[#f94406]" />
                         <span>Websites &amp; Custom Domains</span>
                       </h3>
-                      <p className="text-xs text-[#a8a29e] mt-0.5">
+                      <p className="text-xs text-zinc-500 mt-1">
                         Link custom domains and manage DNS routing.
                       </p>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-xs px-2.5 py-1 rounded bg-[#18181d] text-[#dfb180] border border-[#2e2e38] flex items-center gap-1.5 font-medium">
-                        <ShieldCheck className="w-3.5 h-3.5 text-[#c89666]" /> SSL Included
+                    <div className="flex items-center gap-2.5">
+                      <span className="text-xs px-3 py-1.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center gap-1.5 font-semibold">
+                        <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" /> SSL Included
                       </span>
                       <button
                         type="button"
@@ -5366,7 +5248,7 @@ function Dashboard() {
                           setDeployTemplateId("");
                           setIsDeployModalOpen(true);
                         }}
-                        className="px-3 py-1.5 rounded-lg bg-[#c89666] hover:bg-[#dfb180] text-[#09090b] text-xs font-bold transition flex items-center gap-1 cursor-pointer"
+                        className="px-4 py-2 rounded-full bg-gradient-to-r from-[#f94406] to-[#ff6b2b] hover:opacity-95 text-white text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer shadow-[0_6px_16px_rgba(249,68,6,0.22)]"
                       >
                         <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
                         <span>New Site</span>
@@ -5382,22 +5264,22 @@ function Dashboard() {
 
                       {/* 1. Live Sites List */}
                       <div className="space-y-3">
-                        <div className="flex items-center justify-between pb-2 border-b border-[#222226]">
+                        <div className="flex items-center justify-between pb-2.5 border-b border-black/[0.07]">
                           <div className="flex items-center gap-2">
-                            <Server className="w-4 h-4 text-[#c89666]" />
-                            <span className="text-sm font-bold text-white">Live Sites</span>
-                            <span className="text-xs text-[#a8a29e]">({deploymentsData.length})</span>
+                            <Server className="w-4 h-4 text-[#f94406]" />
+                            <span className="text-sm font-bold text-[#111111]">Live Sites</span>
+                            <span className="text-xs text-zinc-500">({deploymentsData.length})</span>
                           </div>
-                          <span className="text-[11px] text-[#71717a]">Click site to target</span>
+                          <span className="text-[11px] text-zinc-500">Click site to target</span>
                         </div>
 
                         {deploymentsData.length === 0 ? (
-                          <div className="py-6 text-center text-xs text-[#a8a29e] border border-dashed border-[#222226] rounded-lg">
+                          <div className="py-6 text-center text-xs text-zinc-500 border border-dashed border-black/15 rounded-xl bg-[#f7f7f5]">
                             <p>No active sites deployed.</p>
                             <button
                               type="button"
                               onClick={() => setIsDeployModalOpen(true)}
-                              className="mt-2 text-[#dfb180] hover:underline font-bold inline-flex items-center gap-1 cursor-pointer"
+                              className="mt-2 text-[#f94406] hover:underline font-bold inline-flex items-center gap-1 cursor-pointer"
                             >
                               <Plus className="w-3.5 h-3.5" /> Deploy a website
                             </button>
@@ -5411,20 +5293,20 @@ function Dashboard() {
                                 <div
                                   key={d.id}
                                   onClick={() => handleSelectTargetDeployment(d)}
-                                  className={`p-3 rounded-lg border transition cursor-pointer flex items-center justify-between gap-3 ${isSelected
-                                      ? "border-[#c89666] bg-[#c89666]/10 text-white shadow-xs"
-                                      : "border-[#222226] bg-[#121216] hover:border-[#33333a] text-[#d4d4d8]"
+                                  className={`p-3 rounded-xl border transition cursor-pointer flex items-center justify-between gap-3 ${isSelected
+                                    ? "border-[#f94406] bg-[#fff3ed] text-[#111111] shadow-xs"
+                                    : "border-black/[0.08] bg-[#f7f7f5] hover:border-[#f94406]/35 text-[#111111]"
                                     }`}
                                 >
                                   <div className="min-w-0 flex items-center gap-2.5">
-                                    <div className={`w-3.5 h-3.5 rounded-full border flex items-center justify-center shrink-0 ${isSelected ? "border-[#c89666] bg-[#c89666]" : "border-[#52525b]"
+                                    <div className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${isSelected ? "border-[#f94406] bg-[#f94406]" : "border-zinc-300 bg-white"
                                       }`}>
-                                      {isSelected && <Check className="w-2.5 h-2.5 text-[#09090b] stroke-[3]" />}
+                                      {isSelected && <Check className="w-2.5 h-2.5 text-white stroke-[3]" />}
                                     </div>
                                     <div className="min-w-0">
                                       <div className="flex items-center gap-2">
-                                        <span className="text-xs font-bold text-white truncate">{d.project_name || "Untitled"}</span>
-                                        <span className="text-[10px] font-mono text-[#a8a29e]">{d.site_id}</span>
+                                        <span className="text-xs font-bold text-[#111111] truncate">{d.project_name || "Untitled"}</span>
+                                        <span className="text-[10px] font-mono text-zinc-500">{d.site_id}</span>
                                       </div>
                                       <div className="flex items-center gap-2 mt-0.5 text-[11px]">
                                         <a
@@ -5432,18 +5314,17 @@ function Dashboard() {
                                           target="_blank"
                                           rel="noopener noreferrer"
                                           onClick={(e) => e.stopPropagation()}
-                                          style={{ color: "#dfb180" }}
                                           className="site-live-link font-mono hover:underline inline-flex items-center gap-1 truncate"
                                         >
-                                          <ExternalLink className="w-2.5 h-2.5 text-[#c89666]" /> Live URL
+                                          <ExternalLink className="w-2.5 h-2.5 text-[#f94406]" /> Live URL
                                         </a>
                                         {d.custom_domain && (
-                                          <span className="text-emerald-400 font-mono text-[10px]">&bull; {d.custom_domain}</span>
+                                          <span className="text-emerald-700 font-mono text-[10px]">&bull; {d.custom_domain}</span>
                                         )}
                                       </div>
                                     </div>
                                   </div>
-                                  <span className={`text-[11px] font-bold shrink-0 ${isSelected ? "text-[#dfb180]" : "text-[#71717a]"}`}>
+                                  <span className={`text-[11px] font-bold shrink-0 ${isSelected ? "text-[#f94406]" : "text-zinc-500"}`}>
                                     {isSelected ? "Target ✓" : "Select"}
                                   </span>
                                 </div>
@@ -5454,14 +5335,14 @@ function Dashboard() {
                       </div>
 
                       {/* 2. Connect Existing Domain via DNS */}
-                      <div className="space-y-3 pt-3 border-t border-[#222226]">
+                      <div className="space-y-3 pt-4 border-t border-black/[0.07]">
                         <div className="flex items-center justify-between">
                           <div className="flex items-center gap-2">
-                            <ShieldCheck className="w-4 h-4 text-[#c89666]" />
-                            <span className="text-sm font-bold text-white">Connect Domain</span>
+                            <ShieldCheck className="w-4 h-4 text-[#f94406]" />
+                            <span className="text-sm font-bold text-[#111111]">Connect Domain</span>
                           </div>
-                          <span className="text-[11px] text-[#71717a]">
-                            Target: <strong className="text-white">{selectedTargetDeployment?.project_name || "None"}</strong>
+                          <span className="text-[11px] text-zinc-500">
+                            Target: <strong className="text-[#111111]">{selectedTargetDeployment?.project_name || "None"}</strong>
                           </span>
                         </div>
 
@@ -5478,87 +5359,104 @@ function Dashboard() {
                                 setOwnershipMessage(null);
                                 handleCheckDomainChallenge(val);
                               }}
-                              className="flex-1 px-3 py-2 rounded-lg bg-[#09090b] border border-[#27272a] text-white font-mono text-xs outline-none focus:border-[#c89666]"
+                              className="flex-1 px-3 py-2 rounded-xl bg-[#f7f7f5] border border-black/10 text-[#111111] font-mono text-xs outline-none focus:border-[#f94406]"
                             />
                             <button
                               type="button"
                               onClick={() => handleCheckDomainChallenge(connectDomainName)}
                               disabled={challengeLoading || !connectDomainName}
-                              className="px-3.5 py-2 rounded-lg bg-[#222228] hover:bg-[#2c2c34] text-white text-xs font-semibold border border-[#383842] shrink-0 disabled:opacity-50 cursor-pointer"
+                              className="px-3.5 py-2 rounded-xl bg-[#111111] hover:bg-zinc-800 text-white text-xs font-semibold shrink-0 disabled:opacity-50 cursor-pointer"
                             >
                               {challengeLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : "Check DNS"}
                             </button>
                           </div>
 
-                          {ownershipMessage && (
-                            <div className={`p-2.5 rounded-lg text-xs flex items-start gap-2 ${ownershipMessage.type === "success"
-                                ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"
-                                : ownershipMessage.type === "warning"
-                                  ? "bg-amber-500/10 text-amber-400 border border-amber-500/20"
-                                  : "bg-rose-500/10 text-rose-400 border border-rose-500/20"
-                              }`}>
-                              {ownershipMessage.type === "success" ? (
-                                <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                              ) : (
-                                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                              )}
-                              <span>{ownershipMessage.text}</span>
-                            </div>
-                          )}
+                          {ownershipMessage && (() => {
+                            const isDnsPending =
+                              ownershipMessage.type !== "success" &&
+                              /ownership verification failed|no matching dns txt/i.test(ownershipMessage.text || "");
+                            const boxClass =
+                              ownershipMessage.type === "success"
+                                ? "bg-emerald-50 text-emerald-800 border border-emerald-200"
+                                : isDnsPending || ownershipMessage.type === "warning"
+                                  ? "bg-amber-50/90 text-amber-900 border border-amber-200"
+                                  : "bg-rose-50 text-rose-800 border border-rose-200";
+                            return (
+                              <div className={`p-3 rounded-xl text-xs flex items-start gap-2.5 ${boxClass}`}>
+                                {ownershipMessage.type === "success" ? (
+                                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600" />
+                                ) : (
+                                  <AlertTriangle className={`w-4 h-4 shrink-0 mt-0.5 ${isDnsPending || ownershipMessage.type === "warning" ? "text-amber-600" : "text-rose-600"}`} />
+                                )}
+                                <div className="space-y-0.5 leading-relaxed">
+                                  {isDnsPending ? (
+                                    <>
+                                      <div className="font-bold">DNS verification pending for {connectDomainName || "your domain"}</div>
+                                      <div className="opacity-90">
+                                        No matching TXT record was found yet. Add the TXT record shown below in your DNS provider, then click <strong>Check DNS</strong>.
+                                      </div>
+                                    </>
+                                  ) : (
+                                    <span>{ownershipMessage.text}</span>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })()}
 
                           {domainChallengeData && !domainChallengeData.is_protected && (
                             <div className="space-y-2 pt-1">
                               {/* DNS Table */}
-                              <div className="overflow-x-auto rounded border border-[#222226]">
+                              <div className="overflow-x-auto rounded-xl border border-black/[0.08]">
                                 <table className="w-full text-[11px] font-mono">
                                   <thead>
-                                    <tr className="text-[#a8a29e] bg-[#121216] border-b border-[#222226] text-left">
+                                    <tr className="text-zinc-500 bg-[#f7f7f5] border-b border-black/[0.07] text-left">
                                       <th className="py-1.5 px-2.5 font-sans font-semibold">Type</th>
                                       <th className="py-1.5 px-2.5 font-sans font-semibold">Host</th>
                                       <th className="py-1.5 px-2.5 font-sans font-semibold">Value</th>
                                       <th className="py-1.5 px-2.5 text-right font-sans font-semibold">Copy</th>
                                     </tr>
                                   </thead>
-                                  <tbody className="divide-y divide-[#222226]">
+                                  <tbody className="divide-y divide-black/[0.06] bg-white">
                                     <tr>
-                                      <td className="py-2 px-2.5 text-[#dfb180] font-bold">TXT</td>
-                                      <td className="py-2 px-2.5 text-white truncate max-w-[80px]">{domainChallengeData.txt_host || "_studio-challenge"}</td>
-                                      <td className="py-2 px-2.5 text-[#a8a29e] truncate max-w-[130px]" title={domainChallengeData.txt_value}>{domainChallengeData.txt_value}</td>
+                                      <td className="py-2 px-2.5 text-[#f94406] font-bold">TXT</td>
+                                      <td className="py-2 px-2.5 text-[#111111] truncate max-w-[80px]">{domainChallengeData.txt_host || "_studio-challenge"}</td>
+                                      <td className="py-2 px-2.5 text-zinc-600 truncate max-w-[130px]" title={domainChallengeData.txt_value}>{domainChallengeData.txt_value}</td>
                                       <td className="py-2 px-2.5 text-right">
                                         <button
                                           type="button"
                                           onClick={() => handleCopyDnsText(domainChallengeData.txt_value, "txt_value")}
-                                          className="text-[#a8a29e] hover:text-white p-0.5 cursor-pointer"
+                                          className="text-zinc-500 hover:text-[#111111] p-0.5 cursor-pointer"
                                         >
-                                          {copiedDnsKey === "txt_value" ? <Check className="w-3 h-3 text-emerald-400 inline" /> : <Copy className="w-3 h-3 inline" />}
+                                          {copiedDnsKey === "txt_value" ? <Check className="w-3 h-3 text-emerald-600 inline" /> : <Copy className="w-3 h-3 inline" />}
                                         </button>
                                       </td>
                                     </tr>
                                     <tr>
-                                      <td className="py-2 px-2.5 text-emerald-400 font-bold">A</td>
-                                      <td className="py-2 px-2.5 text-white">@</td>
-                                      <td className="py-2 px-2.5 text-[#a8a29e]">{domainChallengeData.a_value || "149.28.243.12"}</td>
+                                      <td className="py-2 px-2.5 text-emerald-700 font-bold">A</td>
+                                      <td className="py-2 px-2.5 text-[#111111]">@</td>
+                                      <td className="py-2 px-2.5 text-zinc-600">{domainChallengeData.a_value || "149.28.243.12"}</td>
                                       <td className="py-2 px-2.5 text-right">
                                         <button
                                           type="button"
                                           onClick={() => handleCopyDnsText(domainChallengeData.a_value || "149.28.243.12", "a_value")}
-                                          className="text-[#a8a29e] hover:text-white p-0.5 cursor-pointer"
+                                          className="text-zinc-500 hover:text-[#111111] p-0.5 cursor-pointer"
                                         >
-                                          {copiedDnsKey === "a_value" ? <Check className="w-3 h-3 text-emerald-400 inline" /> : <Copy className="w-3 h-3 inline" />}
+                                          {copiedDnsKey === "a_value" ? <Check className="w-3 h-3 text-emerald-600 inline" /> : <Copy className="w-3 h-3 inline" />}
                                         </button>
                                       </td>
                                     </tr>
                                     <tr>
-                                      <td className="py-2 px-2.5 text-sky-400 font-bold">CNAME</td>
-                                      <td className="py-2 px-2.5 text-white">www</td>
-                                      <td className="py-2 px-2.5 text-[#a8a29e]">{domainChallengeData.cname_value || "site-studio.live"}</td>
+                                      <td className="py-2 px-2.5 text-sky-700 font-bold">CNAME</td>
+                                      <td className="py-2 px-2.5 text-[#111111]">www</td>
+                                      <td className="py-2 px-2.5 text-zinc-600">{domainChallengeData.cname_value || "site-studio.live"}</td>
                                       <td className="py-2 px-2.5 text-right">
                                         <button
                                           type="button"
                                           onClick={() => handleCopyDnsText(domainChallengeData.cname_value || "site-studio.live", "cname_value")}
-                                          className="text-[#a8a29e] hover:text-white p-0.5 cursor-pointer"
+                                          className="text-zinc-500 hover:text-[#111111] p-0.5 cursor-pointer"
                                         >
-                                          {copiedDnsKey === "cname_value" ? <Check className="w-3 h-3 text-emerald-400 inline" /> : <Copy className="w-3 h-3 inline" />}
+                                          {copiedDnsKey === "cname_value" ? <Check className="w-3 h-3 text-emerald-600 inline" /> : <Copy className="w-3 h-3 inline" />}
                                         </button>
                                       </td>
                                     </tr>
@@ -5567,11 +5465,11 @@ function Dashboard() {
                               </div>
 
                               <div className="flex items-center justify-between text-[11px] pt-1">
-                                <span className="text-[#71717a]">Point records to Studio Edge</span>
+                                <span className="text-zinc-500">Point records to Studio Edge</span>
                                 <button
                                   type="button"
                                   onClick={handleCopyAllDnsRecords}
-                                  className="text-[#dfb180] hover:underline flex items-center gap-1 font-medium cursor-pointer"
+                                  className="text-[#f94406] hover:underline flex items-center gap-1 font-semibold cursor-pointer"
                                 >
                                   <Copy className="w-3 h-3" />
                                   <span>{copiedDnsKey === "all_records" ? "Copied!" : "Copy all records"}</span>
@@ -5583,7 +5481,7 @@ function Dashboard() {
                           <button
                             type="submit"
                             disabled={verifyingOwnershipLoading || !connectDomainName}
-                            className="w-full py-2 rounded-lg bg-[#c89666] hover:bg-[#dfb180] disabled:opacity-50 text-[#09090b] font-bold text-xs transition flex items-center justify-center gap-1.5 cursor-pointer"
+                            className="w-full py-2.5 rounded-full bg-gradient-to-r from-[#f94406] to-[#ff6b2b] hover:opacity-95 disabled:opacity-50 text-white font-semibold text-xs transition flex items-center justify-center gap-1.5 cursor-pointer shadow-[0_6px_16px_rgba(249,68,6,0.2)]"
                           >
                             {verifyingOwnershipLoading ? (
                               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -5598,20 +5496,20 @@ function Dashboard() {
 
                     {/* ── RIGHT SIDE: BUY ON GODADDY ── */}
                     <div className="space-y-4 min-w-0">
-                      <div className="flex items-center justify-between pb-2 border-b border-[#222226]">
+                      <div className="flex items-center justify-between pb-2.5 border-b border-black/[0.07]">
                         <div className="flex items-center gap-2">
-                          <ShoppingCart className="w-4 h-4 text-[#c89666]" />
-                          <span className="text-sm font-bold text-white">Buy Domain</span>
+                          <ShoppingCart className="w-4 h-4 text-[#f94406]" />
+                          <span className="text-sm font-bold text-[#111111]">Buy Domain</span>
                         </div>
-                        <span className="text-[11px] text-[#71717a]">
-                          Target: <strong className="text-white">{selectedTargetDeployment?.project_name || "Select site"}</strong>
+                        <span className="text-[11px] text-zinc-500">
+                          Target: <strong className="text-[#111111]">{selectedTargetDeployment?.project_name || "Select site"}</strong>
                         </span>
                       </div>
 
                       {/* Search */}
                       <div className="flex gap-2">
                         <div className="relative flex-1">
-                          <Search className="w-3.5 h-3.5 text-[#71717a] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                           <input
                             type="text"
                             placeholder="Search name (e.g. mystudio.com)"
@@ -5623,14 +5521,14 @@ function Dashboard() {
                                 handleSearchGoDaddy(godaddySearchQuery);
                               }
                             }}
-                            className="w-full pl-8 pr-3 py-2 rounded-lg bg-[#09090b] border border-[#27272a] text-white text-xs font-mono outline-none focus:border-[#c89666]"
+                            className="w-full pl-8 pr-3 py-2 rounded-xl bg-[#f7f7f5] border border-black/10 text-[#111111] text-xs font-mono outline-none focus:border-[#f94406]"
                           />
                         </div>
                         <button
                           type="button"
                           onClick={() => handleSearchGoDaddy(godaddySearchQuery)}
                           disabled={godaddySearching || !godaddySearchQuery}
-                          className="px-3.5 py-2 rounded-lg bg-[#c89666] hover:bg-[#dfb180] text-[#09090b] text-xs font-bold shrink-0 disabled:opacity-50 transition cursor-pointer"
+                          className="px-4 py-2 rounded-xl bg-gradient-to-r from-[#f94406] to-[#ff6b2b] hover:opacity-95 text-white text-xs font-semibold shrink-0 disabled:opacity-50 transition cursor-pointer"
                         >
                           {godaddySearching ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : "Search"}
                         </button>
@@ -5639,7 +5537,7 @@ function Dashboard() {
                       {/* Results List */}
                       <div className="space-y-1.5 max-h-[320px] overflow-y-auto pr-1">
                         {godaddySearchResults.length === 0 ? (
-                          <div className="py-8 text-center text-xs text-[#71717a] border border-dashed border-[#222226] rounded-lg">
+                          <div className="py-8 text-center text-xs text-zinc-500 border border-dashed border-black/15 rounded-xl bg-[#f7f7f5]">
                             Search a domain above to check GoDaddy registry.
                           </div>
                         ) : (
@@ -5652,18 +5550,18 @@ function Dashboard() {
                             return (
                               <div
                                 key={idx}
-                                className="py-2.5 px-3 rounded-lg bg-[#121216] border border-[#222226] hover:border-[#33333a] flex items-center justify-between gap-2"
+                                className="py-2.5 px-3 rounded-xl bg-[#f7f7f5] border border-black/[0.07] hover:border-[#f94406]/35 flex items-center justify-between gap-2"
                               >
                                 <div className="min-w-0">
                                   <div className="flex items-center gap-1.5">
-                                    <span className="font-mono text-xs font-bold text-white truncate">{domName}</span>
+                                    <span className="font-mono text-xs font-bold text-[#111111] truncate">{domName}</span>
                                     {isAvail ? (
-                                      <span className="text-[10px] text-emerald-400 font-semibold">Available</span>
+                                      <span className="text-[10px] text-emerald-700 font-semibold">Available</span>
                                     ) : (
-                                      <span className="text-[10px] text-rose-400 font-semibold">Taken</span>
+                                      <span className="text-[10px] text-rose-600 font-semibold">Taken</span>
                                     )}
                                   </div>
-                                  <span className="text-[11px] text-[#a8a29e]">${priceVal}/yr</span>
+                                  <span className="text-[11px] text-zinc-500">${priceVal}/yr</span>
                                 </div>
                                 {isAvail ? (
                                   <button
@@ -5671,12 +5569,12 @@ function Dashboard() {
                                     onClick={() => {
                                       navigate(`/domains/buy?domain=${encodeURIComponent(domName)}&deployment_id=${targetDep}&price=${encodeURIComponent(priceVal)}&from=${encodeURIComponent("/dashboard?tab=my-websites")}`);
                                     }}
-                                    className="px-3 py-1 rounded bg-[#c89666] hover:bg-[#dfb180] text-[#09090b] text-xs font-bold transition cursor-pointer"
+                                    className="px-3.5 py-1.5 rounded-full bg-[#111111] hover:bg-[#f94406] text-white text-xs font-semibold transition cursor-pointer"
                                   >
                                     Buy
                                   </button>
                                 ) : (
-                                  <span className="text-[11px] text-[#52525b]">Unavailable</span>
+                                  <span className="text-[11px] text-zinc-400">Unavailable</span>
                                 )}
                               </div>
                             );
@@ -5684,56 +5582,55 @@ function Dashboard() {
                         )}
                       </div>
 
-                      <p className="text-[11px] text-[#71717a] pt-1">
+                      <p className="text-[11px] text-zinc-500 pt-1">
                         Domains link automatically to your target site with instant SSL.
                       </p>
                     </div>
                   </div>
 
                   {/* ── BOTTOM: MAPPED DOMAINS ── */}
-                  <div className="pt-4 border-t border-[#222226] space-y-3">
+                  <div className="pt-4 border-t border-black/[0.07] space-y-3">
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-2">
-                        <Globe className="w-4 h-4 text-[#c89666]" />
-                        <span className="text-sm font-bold text-white">Mapped Domains</span>
-                        <span className="text-xs text-[#a8a29e]">({deploymentsData.filter(d => d.custom_domain).length})</span>
+                        <Globe className="w-4 h-4 text-[#f94406]" />
+                        <span className="text-sm font-bold text-[#111111]">Mapped Domains</span>
+                        <span className="text-xs text-zinc-500">({deploymentsData.filter(d => d.custom_domain).length})</span>
                       </div>
                     </div>
 
                     {deploymentsData.filter(d => d.custom_domain).length === 0 ? (
-                      <div className="py-4 text-center text-xs text-[#71717a]">
+                      <div className="py-4 text-center text-xs text-zinc-500">
                         No custom domains linked yet.
                       </div>
                     ) : (
-                      <div className="overflow-x-auto rounded border border-[#222226]">
+                      <div className="overflow-x-auto rounded-xl border border-black/[0.08]">
                         <table className="w-full text-left text-xs">
                           <thead>
-                            <tr className="border-b border-[#222226] bg-[#121216] text-[11px] text-[#a8a29e]">
-                              <th className="py-2 px-3 font-semibold">Domain</th>
-                              <th className="py-2 px-3 font-semibold">Site</th>
-                              <th className="py-2 px-3 font-semibold">SSL</th>
-                              <th className="py-2 px-3 font-semibold">Auto-Renewal</th>
-                              <th className="py-2 px-3 text-right font-semibold">Actions</th>
+                            <tr className="border-b border-black/[0.07] bg-[#f7f7f5] text-[11px] text-zinc-500">
+                              <th className="py-2.5 px-3 font-semibold">Domain</th>
+                              <th className="py-2.5 px-3 font-semibold">Site</th>
+                              <th className="py-2.5 px-3 font-semibold">SSL</th>
+                              <th className="py-2.5 px-3 font-semibold">Auto-Renewal</th>
+                              <th className="py-2.5 px-3 text-right font-semibold">Actions</th>
                             </tr>
                           </thead>
-                          <tbody className="divide-y divide-[#222226]">
+                          <tbody className="divide-y divide-black/[0.06] bg-white">
                             {deploymentsData.filter(d => d.custom_domain).map((deploy) => (
-                              <tr key={deploy.id} className="hover:bg-[#16161b]">
-                                <td className="py-2.5 px-3 font-mono font-bold text-[#dfb180]">
+                              <tr key={deploy.id} className="hover:bg-[#faf8f5]">
+                                <td className="py-2.5 px-3 font-mono font-bold text-[#f94406]">
                                   <a
                                     href={deploy.live_url}
                                     target="_blank"
                                     rel="noopener noreferrer"
-                                    style={{ color: "#dfb180" }}
                                     className="site-live-link hover:underline inline-flex items-center gap-1"
                                   >
                                     {deploy.custom_domain}
-                                    <ExternalLink className="w-2.5 h-2.5 text-[#a8a29e]" />
+                                    <ExternalLink className="w-2.5 h-2.5 text-zinc-400" />
                                   </a>
                                 </td>
-                                <td className="py-2.5 px-3 text-white truncate max-w-[150px]">{deploy.project_name}</td>
+                                <td className="py-2.5 px-3 text-[#111111] truncate max-w-[150px]">{deploy.project_name}</td>
                                 <td className="py-2.5 px-3">
-                                  <span className="text-[10px] text-emerald-400 flex items-center gap-1">
+                                  <span className="text-[10px] text-emerald-700 font-semibold flex items-center gap-1">
                                     <CheckCircle2 className="w-3 h-3" /> Active
                                   </span>
                                 </td>
@@ -5745,20 +5642,20 @@ function Dashboard() {
                                       toggleAutoRenewMutation.mutate({ domain: deploy.custom_domain, autoRenew: nextState });
                                     }}
                                     disabled={toggleAutoRenewMutation.isPending}
-                                    className={`px-2 py-0.5 rounded text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer transition border ${deploy.auto_renew
-                                        ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-400 hover:bg-emerald-500/25"
-                                        : "bg-[#1c1c24] border-[#383842] text-[#a8a29e] hover:text-white"
+                                    className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer transition border ${deploy.auto_renew
+                                      ? "bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100"
+                                      : "bg-zinc-100 border-zinc-200 text-zinc-600 hover:text-[#111111]"
                                       }`}
                                     title={deploy.auto_renew ? "Auto-renewal authorized. Click to revoke authority." : "Click to authorize automatic annual renewal debit."}
                                   >
                                     {deploy.auto_renew ? (
                                       <>
-                                        <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+                                        <CheckCircle2 className="w-3 h-3 text-emerald-600" />
                                         <span>Auto: ON</span>
                                       </>
                                     ) : (
                                       <>
-                                        <span className="w-1.5 h-1.5 rounded-full bg-[#71717a]" />
+                                        <span className="w-1.5 h-1.5 rounded-full bg-zinc-400" />
                                         <span>Auto: OFF</span>
                                       </>
                                     )}
@@ -5769,7 +5666,7 @@ function Dashboard() {
                                     <button
                                       type="button"
                                       onClick={() => openDomainTransferModal(deploy.custom_domain)}
-                                      className="text-[11px] text-[#dfb180] hover:underline cursor-pointer"
+                                      className="text-[11px] text-[#f94406] hover:underline font-semibold cursor-pointer"
                                     >
                                       Transfer
                                     </button>
@@ -5780,7 +5677,7 @@ function Dashboard() {
                                           unlinkDomainMutation.mutate(deploy.id);
                                         }
                                       }}
-                                      className="text-[11px] text-rose-400 hover:underline cursor-pointer"
+                                      className="text-[11px] text-rose-600 hover:underline font-semibold cursor-pointer"
                                     >
                                       Unlink
                                     </button>
@@ -5797,49 +5694,51 @@ function Dashboard() {
               )}
               {/* === DEPLOYMENTS === */}
               {activeTab === "deployments" && (
-                <div className="rounded-2xl border border-[#27272a] bg-[#0c0c0e] p-6 sm:p-8 space-y-6 shadow-2xl">
+                <div className="rounded-[22px] border border-black/[0.08] bg-white p-6 sm:p-8 space-y-6 shadow-[0_14px_38px_-12px_rgba(17,17,17,0.06)]">
                   {/* Top Header */}
-                  <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 border-b border-[#222226] pb-5">
+                  <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 border-b border-black/[0.07] pb-5">
                     <div>
-                      <div className="flex items-center gap-2.5">
-                        <h3 className="font-extrabold text-2xl text-white">Deployments</h3>
-                        <span className="text-xs bg-emerald-500/20 text-emerald-400 px-3 py-1 rounded-full font-bold border border-emerald-500/40 uppercase tracking-wider flex items-center gap-1.5">
-                          <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+                      <div className="flex items-center gap-2.5 flex-wrap">
+                        <h3 className="text-3xl font-normal text-[#111111]" style={{ fontFamily: 'var(--fonts--secondary-family, "Instrument Serif", Georgia, serif)' }}>Deployments</h3>
+                        <span className="text-xs bg-emerald-50 text-emerald-700 px-3 py-1 rounded-full font-semibold border border-emerald-200 uppercase tracking-wider flex items-center gap-1.5">
+                          <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
                           Studio Edge CDN
                         </span>
                       </div>
-                      <p className="text-xs sm:text-sm text-[#a8a29e] mt-1.5">
+                      <p className="text-xs sm:text-sm text-zinc-500 mt-1.5">
                         Deploy and manage production static sites on high-speed Studio Edge CDN with automatic SSL.
                       </p>
                     </div>
                     <div className="flex items-center gap-2.5">
                       <Link
                         to="/studio/deploy"
-                        className="px-4 py-2.5 rounded-xl bg-[#c89666] hover:bg-[#dfb180] text-[#09090b] font-black text-xs transition cursor-pointer shadow-md inline-flex items-center gap-1.5"
+                        className="px-4 py-2.5 rounded-full bg-gradient-to-r from-[#f94406] to-[#ff6b2b] hover:opacity-95 text-white font-semibold text-xs transition cursor-pointer shadow-[0_8px_20px_rgba(249,68,6,0.24)] inline-flex items-center gap-1.5"
+                        style={{ color: "#ffffff" }}
                         title="Open Cloud Deployer Studio"
                       >
-                        <Plus className="w-4 h-4 stroke-[3]" />
+                        <Plus className="w-4 h-4 stroke-[2.5]" />
                         <span>Deploy a Project</span>
                       </Link>
                     </div>
                   </div>
 
-                  {/* ── Quick Link to Purchased Templates ── */}
-                  <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-[#dfb180]/15 via-[#c89666]/10 to-transparent border border-[#dfb180]/30 shadow-lg flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+                  {/* ── Quick Link to Purchased & Studio Templates ── */}
+                  <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-[#fff3ed] via-[#faf5f0] to-white border border-[#f94406]/15 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
                     <div className="flex items-start gap-3">
-                      <div className="w-10 h-10 rounded-xl bg-[#dfb180]/20 text-[#dfb180] flex items-center justify-center shrink-0 mt-0.5 border border-[#dfb180]/30">
+                      <div className="w-10 h-10 rounded-xl bg-white text-[#f94406] flex items-center justify-center shrink-0 mt-0.5 border border-[#f94406]/20 shadow-xs">
                         <Rocket className="w-5 h-5" />
                       </div>
                       <div>
-                        <h4 className="font-bold text-sm text-white">Deploy Purchased &amp; Studio Templates</h4>
-                        <p className="text-xs text-[#a8a29e] mt-1 max-w-xl leading-relaxed">
-                          Open the Deployment Studio to customize your purchased websites, edit live code, and launch using Studio tokens.
+                        <h4 className="font-bold text-sm text-[#111111]">Deploy Purchased &amp; Studio Templates</h4>
+                        <p className="text-xs text-zinc-600 mt-1 max-w-xl leading-relaxed">
+                          Open the Deployment Studio to customize your purchased websites, edit live code, and launch smoothly.
                         </p>
                       </div>
                     </div>
                     <Link
                       to="/studio/deploy"
-                      className="px-4 py-2.5 rounded-xl bg-[#dfb180] hover:bg-[#ebd2b0] text-[#09090b] font-bold text-xs inline-flex items-center gap-2 transition shrink-0 shadow-md"
+                      className="px-4 py-2.5 rounded-full bg-[#111111] hover:bg-[#f94406] text-white font-semibold text-xs inline-flex items-center gap-2 transition shrink-0 shadow-xs"
+                      style={{ color: "#ffffff" }}
                     >
                       <Rocket className="w-3.5 h-3.5" />
                       <span>Open Deployment Studio</span>
@@ -5848,54 +5747,53 @@ function Dashboard() {
 
                   {deploymentsLoading && (!deploymentsData || deploymentsData.length === 0) ? (
                     <div className="text-center py-12">
-                      <Loader2 className="w-8 h-8 animate-spin mx-auto text-[#dfb180]" />
-                      <p className="text-xs text-[#a8a29e] mt-2 font-medium">Loading deployments...</p>
+                      <Loader2 className="w-8 h-8 animate-spin mx-auto text-[#f94406]" />
+                      <p className="text-xs text-zinc-500 mt-2 font-medium">Loading deployments...</p>
                     </div>
                   ) : deploymentsData.length === 0 ? (
-                    <div className="text-center py-12 text-[#a8a29e] border border-dashed border-[#27272a] rounded-2xl bg-[#121217]">
-                      <Zap className="w-10 h-10 text-[#c89666] mx-auto mb-3 opacity-70" />
-                      <p className="text-base font-bold text-white">No active deployments</p>
-                      <p className="text-xs text-[#a8a29e] mt-1 max-w-md mx-auto">
+                    <div className="text-center py-12 text-zinc-500 border border-dashed border-black/15 rounded-2xl bg-[#f7f7f5]">
+                      <Zap className="w-10 h-10 text-[#f94406] mx-auto mb-3 opacity-80" />
+                      <p className="text-base font-bold text-[#111111]">No active deployments</p>
+                      <p className="text-xs text-zinc-500 mt-1 max-w-md mx-auto">
                         Connect a project template to start building and hosting live websites.
                       </p>
                       <div className="flex items-center justify-center gap-3 mt-4">
                         <button
                           type="button"
                           onClick={() => {
-                            const available = [...sellerTemplatesList];
+                            const available = availableTemplatesForDeployment;
                             if (available.length > 0) {
                               setDeployTemplateId(available[0].id);
                               setDeployProjectName(available[0].title);
+                              setIsDeployModalOpen(true);
                             } else {
-                              setDeployTemplateId("mock-project-id");
-                              setDeployProjectName("Restaurant Demo Prototype");
+                              navigate("/studio");
                             }
-                            setIsDeployModalOpen(true);
                           }}
-                          className="px-4 py-2 rounded-xl bg-[#c89666] hover:bg-[#dfb180] text-[#09090b] font-bold text-xs transition shadow-md cursor-pointer"
+                          className="px-4 py-2.5 rounded-full bg-gradient-to-r from-[#f94406] to-[#ff6b2b] hover:opacity-95 text-white font-semibold text-xs transition shadow-sm cursor-pointer"
                         >
-                          Create Project Deployment
+                          {availableTemplatesForDeployment.length > 0 ? "Create Project Deployment" : "Create Your First Website"}
                         </button>
                       </div>
                     </div>
                   ) : (
                     <div className="space-y-5">
                       {/* Search Bar & Status Filters */}
-                      <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 p-3 rounded-xl bg-[#121217] border border-[#222228]">
+                      <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 p-3 rounded-2xl bg-[#f7f7f5] border border-black/[0.07]">
                         <div className="relative flex-1">
-                          <Search className="w-4 h-4 text-[#a8a29e] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                          <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                           <input
                             type="text"
                             placeholder="Search deployments by project name, site ID, domain..."
                             value={deploymentSearchQuery}
                             onChange={(e) => setDeploymentSearchQuery(e.target.value)}
-                            className="w-full pl-9 pr-8 py-2 rounded-lg bg-[#09090b] border border-[#27272f] text-white text-xs outline-none focus:border-[#c89666] transition placeholder-[#71717a]"
+                            className="w-full pl-9 pr-8 py-2 rounded-xl bg-white border border-black/10 text-[#111111] text-xs outline-none focus:border-[#f94406] transition placeholder-zinc-400"
                           />
                           {deploymentSearchQuery && (
                             <button
                               type="button"
                               onClick={() => setDeploymentSearchQuery("")}
-                              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#71717a] hover:text-white p-0.5 text-xs font-bold cursor-pointer"
+                              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-[#111111] p-0.5 text-xs font-bold cursor-pointer"
                               title="Clear search"
                             >
                               ✕
@@ -5915,9 +5813,9 @@ function Dashboard() {
                               key={tab.id}
                               type="button"
                               onClick={() => setDeploymentStatusFilter(tab.id)}
-                              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer border ${deploymentStatusFilter === tab.id
-                                  ? "bg-[#c89666] text-[#09090b] font-bold border-[#c89666] shadow-xs"
-                                  : "bg-[#181820] text-[#a8a29e] hover:text-white border-[#27272f]"
+                              className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition cursor-pointer border ${deploymentStatusFilter === tab.id
+                                ? "bg-[#f94406] text-white border-[#f94406] shadow-xs"
+                                : "bg-white text-zinc-600 hover:text-[#111111] border-black/10"
                                 }`}
                             >
                               {tab.label}
@@ -5927,17 +5825,17 @@ function Dashboard() {
                       </div>
 
                       {filteredDeployments.length === 0 ? (
-                        <div className="py-12 text-center text-xs text-[#a8a29e] border border-dashed border-[#27272a] rounded-xl bg-[#121217]">
-                          <Search className="w-8 h-8 text-[#c89666] mx-auto mb-2 opacity-50" />
-                          <p className="font-bold text-white text-sm">No matching deployments found</p>
-                          <p className="text-[11px] text-[#71717a] mt-1">Try adjusting your search query or clear the filter.</p>
+                        <div className="py-12 text-center text-xs text-zinc-500 border border-dashed border-black/15 rounded-2xl bg-[#f7f7f5]">
+                          <Search className="w-8 h-8 text-[#f94406] mx-auto mb-2 opacity-60" />
+                          <p className="font-bold text-[#111111] text-sm">No matching deployments found</p>
+                          <p className="text-[11px] text-zinc-500 mt-1">Try adjusting your search query or clear the filter.</p>
                           <button
                             type="button"
                             onClick={() => {
                               setDeploymentSearchQuery("");
                               setDeploymentStatusFilter("all");
                             }}
-                            className="mt-3 px-3 py-1.5 rounded-lg bg-[#222228] hover:bg-[#2c2c34] text-[#dfb180] text-xs font-bold border border-[#383842] inline-flex items-center gap-1 cursor-pointer"
+                            className="mt-3 px-4 py-1.5 rounded-full bg-white hover:bg-[#f7efe8] text-[#111111] text-xs font-semibold border border-black/10 inline-flex items-center gap-1 cursor-pointer"
                           >
                             Clear Filters
                           </button>
@@ -5958,115 +5856,115 @@ function Dashboard() {
                             return (
                               <div
                                 key={deploy.id}
-                                className="deployment-card rounded-xl border border-[#2a2a35] bg-[#121217] hover:border-[#c89666]/60 transition-all p-4 shadow-lg flex flex-col justify-between group space-y-3.5"
+                                className="deployment-card rounded-2xl border border-black/[0.08] bg-white hover:border-[#f94406]/40 transition-all p-4 shadow-[0_8px_24px_-12px_rgba(17,17,17,0.08)] flex flex-col justify-between group space-y-3.5"
                               >
                                 {/* Card Top: Icon, Project Name, Status */}
                                 <div className="space-y-3.5">
                                   <div className="flex items-start justify-between gap-3">
                                     <div className="flex items-center gap-3 min-w-0">
-                                      <div className="w-10 h-10 rounded-xl bg-[#c89666]/15 border border-[#c89666]/35 flex items-center justify-center shrink-0">
+                                      <div className="w-10 h-10 rounded-xl bg-[#fff3ed] border border-[#f94406]/20 flex items-center justify-center shrink-0">
                                         {isBuilding ? (
-                                          <Loader2 className="w-5 h-5 text-amber-400 animate-spin" />
+                                          <Loader2 className="w-5 h-5 text-amber-600 animate-spin" />
                                         ) : isLive ? (
-                                          <Rocket className="w-5 h-5 text-[#dfb180]" />
+                                          <Rocket className="w-5 h-5 text-[#f94406]" />
                                         ) : isSuspended ? (
-                                          <Pause className="w-5 h-5 text-amber-400" />
+                                          <Pause className="w-5 h-5 text-amber-600" />
                                         ) : (
-                                          <AlertTriangle className="w-5 h-5 text-rose-400" />
+                                          <AlertTriangle className="w-5 h-5 text-rose-600" />
                                         )}
                                       </div>
                                       <div className="min-w-0">
                                         <Link
                                           to={deployDetailsUrl}
-                                          className="text-base font-extrabold text-white hover:text-[#dfb180] transition-colors truncate block"
+                                          className="text-base font-bold text-[#111111] hover:text-[#f94406] transition-colors truncate block"
                                           title={deploy.project_name}
                                         >
                                           {deploy.project_name}
                                         </Link>
-                                        <span className="text-[11px] font-mono text-[#a8a29e] font-semibold">
+                                        <span className="text-[11px] font-mono text-zinc-500 font-semibold">
                                           {deploy.site_id || `SITE-${deploy.id.slice(0, 6).toUpperCase()}`}
                                         </span>
                                       </div>
                                     </div>
 
                                     {/* Status Badge */}
-                                    <span className={`px-2.5 py-1 rounded-full text-xs font-bold shrink-0 flex items-center gap-1.5 border ${isLive
-                                        ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
-                                        : isBuilding
-                                          ? "bg-amber-500/20 text-amber-300 border-amber-500/40"
-                                          : isSuspended
-                                            ? "bg-slate-700/40 text-slate-200 border-slate-600/40"
-                                            : "bg-rose-500/20 text-rose-300 border-rose-500/40"
+                                    <span className={`px-2.5 py-1 rounded-full text-[11px] font-bold shrink-0 flex items-center gap-1.5 border ${isLive
+                                      ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                      : isBuilding
+                                        ? "bg-amber-50 text-amber-700 border-amber-200"
+                                        : isSuspended
+                                          ? "bg-zinc-100 text-zinc-600 border-zinc-200"
+                                          : "bg-rose-50 text-rose-700 border-rose-200"
                                       }`}>
                                       {isBuilding && <Loader2 className="w-3 h-3 animate-spin" />}
-                                      {isLive && <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />}
-                                      <span>{isBuilding ? "Building" : isLive ? "● LIVE" : isSuspended ? "Suspended" : "Failed"}</span>
+                                      {isLive && <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />}
+                                      <span>{isBuilding ? "Building" : isLive ? "LIVE" : isSuspended ? "Suspended" : "Failed"}</span>
                                     </span>
                                   </div>
 
                                   {/* Domain & Live Preview Row */}
-                                  <div className="p-2.5 rounded-lg bg-[#09090b] border border-[#27272f] flex items-center justify-between gap-2 text-xs">
+                                  <div className="p-2.5 rounded-xl bg-[#f7f7f5] border border-black/[0.07] flex items-center justify-between gap-2 text-xs">
                                     <div className="flex items-center gap-2 min-w-0">
-                                      <Globe className="w-4 h-4 text-[#c89666] shrink-0" />
+                                      <Globe className="w-4 h-4 text-[#f94406] shrink-0" />
                                       <a
                                         href={siteLiveUrl}
                                         target="_blank"
                                         rel="noopener noreferrer"
-                                        style={{ color: "#dfb180" }}
                                         className="site-live-link font-mono text-xs font-bold hover:underline truncate"
                                         title={displayDomain}
                                       >
                                         {displayDomain}
                                       </a>
                                     </div>
-                                    <ExternalLink className="w-3.5 h-3.5 text-[#a8a29e] shrink-0" />
+                                    <ExternalLink className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
                                   </div>
 
                                   {/* Visible Metadata Chips (High Contrast) */}
                                   <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                                    <span className="inline-flex items-center gap-1 bg-[#1c1c24] text-[#dfb180] border border-[#c89666]/35 px-2 py-0.5 rounded font-mono font-bold text-[11px]">
-                                      <Tag className="w-3 h-3 text-[#dfb180]" />
+                                    <span className="inline-flex items-center gap-1 bg-[#fff3ed] text-[#f94406] border border-[#f94406]/20 px-2 py-0.5 rounded-full font-mono font-bold text-[11px]">
+                                      <Tag className="w-3 h-3 text-[#f94406]" />
                                       {deploy.site_id || `SITE-${deploy.id.slice(0, 6).toUpperCase()}`}
                                     </span>
-                                    <span className="inline-flex items-center gap-1 bg-[#1c1c24] text-white border border-[#33333f] px-2 py-0.5 rounded font-mono font-bold text-[11px]">
+                                    <span className="inline-flex items-center gap-1 bg-[#f7f7f5] text-[#111111] border border-black/10 px-2 py-0.5 rounded-full font-mono font-bold text-[11px]">
                                       {deploy.current_version || "v1.0"}
                                     </span>
-                                    <span className="inline-flex items-center gap-1 bg-[#1c1c24] text-[#e4e4e7] border border-[#33333f] px-2 py-0.5 rounded text-[11px] font-semibold">
-                                      <Server className="w-3 h-3 text-[#dfb180]" />
+                                    <span className="inline-flex items-center gap-1 bg-[#f7f7f5] text-zinc-700 border border-black/10 px-2 py-0.5 rounded-full text-[11px] font-semibold">
+                                      <Server className="w-3 h-3 text-[#f94406]" />
                                       {deploy.provider === "vercel" ? "Vercel Cloud" : "Studio Edge CDN"}
                                     </span>
-                                    <span className="inline-flex items-center gap-1 bg-[#1c1c24] text-[#d4d4d8] border border-[#33333f] px-2 py-0.5 rounded text-[11px] font-medium">
-                                      <Clock className="w-3 h-3 text-[#a8a29e]" />
+                                    <span className="inline-flex items-center gap-1 bg-[#f7f7f5] text-zinc-600 border border-black/10 px-2 py-0.5 rounded-full text-[11px] font-medium">
+                                      <Clock className="w-3 h-3 text-zinc-400" />
                                       {new Date(deploy.updated_at || deploy.created_at).toLocaleDateString()}
                                     </span>
                                   </div>
                                 </div>
 
                                 {/* Card Bottom: 2x2 Action Buttons Grid */}
-                                <div className="pt-3.5 border-t border-[#222228] grid grid-cols-2 gap-2 text-xs">
+                                <div className="pt-3.5 border-t border-black/[0.07] grid grid-cols-2 gap-2 text-xs">
                                   {isLive ? (
                                     <a
                                       href={siteLiveUrl}
                                       target="_blank"
                                       rel="noopener noreferrer"
-                                      className="px-2.5 py-2 rounded-lg bg-[#c89666] hover:bg-[#dfb180] text-[#09090b] font-black text-xs flex items-center justify-center gap-1.5 transition shadow-xs cursor-pointer"
+                                      className="px-2.5 py-2 rounded-xl bg-gradient-to-r from-[#f94406] to-[#ff6b2b] hover:opacity-95 text-white font-semibold text-xs flex items-center justify-center gap-1.5 transition shadow-xs cursor-pointer"
+                                      style={{ color: "#ffffff" }}
                                       title="Open live website in a new tab"
                                     >
-                                      <ExternalLink className="w-3.5 h-3.5 stroke-[2.5]" />
+                                      <ExternalLink className="w-3.5 h-3.5 stroke-[2.25]" />
                                       <span>Visit Site</span>
                                     </a>
                                   ) : (
-                                    <div className="px-2.5 py-2 rounded-lg bg-[#16161c] text-[#71717a] text-xs font-bold flex items-center justify-center">
+                                    <div className="px-2.5 py-2 rounded-xl bg-zinc-100 text-zinc-400 text-xs font-semibold flex items-center justify-center">
                                       Offline
                                     </div>
                                   )}
 
                                   <Link
                                     to={deployDetailsUrl}
-                                    className="px-2.5 py-2 rounded-lg bg-[#1e1e26] hover:bg-[#282834] text-white border border-[#383846] font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
+                                    className="px-2.5 py-2 rounded-xl bg-[#f7f7f5] hover:bg-[#f7efe8] text-[#111111] border border-black/10 font-semibold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
                                     title="View full health, metrics & details"
                                   >
-                                    <Activity className="w-3.5 h-3.5 text-[#dfb180]" />
+                                    <Activity className="w-3.5 h-3.5 text-[#f94406]" />
                                     <span>Details</span>
                                   </Link>
 
@@ -6078,19 +5976,19 @@ function Dashboard() {
                                       setActiveConsoleStatus(deploy.status);
                                       setIsConsoleOpen(true);
                                     }}
-                                    className="px-2.5 py-2 rounded-lg bg-[#1e1e26] hover:bg-[#282834] text-white border border-[#383846] font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
+                                    className="px-2.5 py-2 rounded-xl bg-[#f7f7f5] hover:bg-[#f7efe8] text-[#111111] border border-black/10 font-semibold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
                                     title="Open live console logs"
                                   >
-                                    <Terminal className="w-3.5 h-3.5 text-[#dfb180]" />
+                                    <Terminal className="w-3.5 h-3.5 text-[#f94406]" />
                                     <span>Logs</span>
                                   </button>
 
                                   <Link
                                     to={deployPageUrl}
-                                    className="px-2.5 py-2 rounded-lg bg-[#1e1e26] hover:bg-[#282834] text-white border border-[#383846] font-bold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
+                                    className="px-2.5 py-2 rounded-xl bg-[#f7f7f5] hover:bg-[#f7efe8] text-[#111111] border border-black/10 font-semibold text-xs flex items-center justify-center gap-1.5 transition cursor-pointer"
                                     title="Open in deploy studio"
                                   >
-                                    <Rocket className="w-3.5 h-3.5 text-[#dfb180]" />
+                                    <Rocket className="w-3.5 h-3.5 text-[#f94406]" />
                                     <span>Deploy Page</span>
                                   </Link>
                                 </div>
@@ -6136,7 +6034,7 @@ function Dashboard() {
                       <div className="flex items-center gap-2.5">
                         <h3 className="font-extrabold text-xl text-foreground">Following</h3>
                         {Array.isArray(following) && following.length > 0 && (
-                          <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-[#c89666]/15 text-[#dfb180] border border-[#c89666]/30">
+                          <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-[#fff3ed] text-[#f94406] border border-[#f94406]/25">
                             {following.length}
                           </span>
                         )}
@@ -6146,7 +6044,7 @@ function Dashboard() {
                   </div>
                   {followingLoading && (!following || following.length === 0) ? (
                     <div className="text-center py-12">
-                      <Loader2 className="w-8 h-8 animate-spin mx-auto text-[#dfb180]" />
+                      <Loader2 className="w-8 h-8 animate-spin mx-auto text-[#f94406]" />
                       <p className="text-xs text-muted-foreground mt-2 font-medium">Loading sellers you follow...</p>
                     </div>
                   ) : !following || following.length === 0 ? (
@@ -6210,7 +6108,7 @@ function Dashboard() {
                   {/* Top Header Card */}
                   <div className="glass border border-border/40 rounded-2xl p-6 sm:p-8 flex flex-col md:flex-row md:items-center justify-between gap-4">
                     <div>
-                      <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#c89666]/15 border border-[#c89666]/30 text-[#dfb180] text-xs font-bold mb-2">
+                      <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#fff3ed] border border-[#f94406]/25 text-[#f94406] text-xs font-bold mb-2">
                         <Receipt className="w-3.5 h-3.5" />
                         <span>Official Financial Ledger</span>
                       </div>
@@ -6226,13 +6124,13 @@ function Dashboard() {
                         onClick={() => window.print()}
                         className="px-4 py-2.5 rounded-xl border border-border/50 bg-muted/40 hover:bg-muted/70 text-xs font-bold text-foreground inline-flex items-center gap-2 cursor-pointer transition-colors"
                       >
-                        <FileText className="w-3.5 h-3.5 text-[#dfb180]" />
+                        <FileText className="w-3.5 h-3.5 text-[#f94406]" />
                         <span>Print Statement</span>
                       </button>
 
                       <a
                         href="/pricing"
-                        className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#c89666] to-[#b5804f] hover:from-[#dfb180] hover:to-[#c89666] text-xs font-black text-[#09090b] inline-flex items-center gap-2 shadow-md transition-all text-decoration-none"
+                        className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#f94406] to-[#ff6b2b] hover:from-[#dfb180] hover:to-[#c89666] text-xs font-black text-[#09090b] inline-flex items-center gap-2 shadow-md transition-all text-decoration-none"
                       >
                         <Coins className="w-3.5 h-3.5" />
                         <span>Top Up Tokens</span>
@@ -6245,7 +6143,7 @@ function Dashboard() {
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                       <div>
                         <div className="flex items-center gap-2">
-                          <Crown className="w-5 h-5 text-[#dfb180]" />
+                          <Crown className="w-5 h-5 text-[#f94406]" />
                           <h4 className="font-bold text-lg text-foreground capitalize">
                             {userSubData?.plan ? `${userSubData.plan} Tier` : `${user?.subscription_tier || "Free"} Tier`}
                           </h4>
@@ -6299,7 +6197,7 @@ function Dashboard() {
                         {(!userSubData?.plan || userSubData.plan === "free") ? (
                           <a
                             href="/subscribe?plan=pro"
-                            className="px-4 py-2 bg-gradient-to-r from-[#c89666] to-[#b5804f] text-[#09090b] text-xs font-bold rounded-xl shadow transition-all text-decoration-none"
+                            className="px-4 py-2 bg-gradient-to-r from-[#f94406] to-[#ff6b2b] text-white text-xs font-bold rounded-xl shadow transition-all text-decoration-none"
                           >
                             Upgrade to Pro ($19/mo)
                           </a>
@@ -6363,7 +6261,7 @@ function Dashboard() {
                     <div className="glass border border-border/40 rounded-xl p-5">
                       <div className="flex items-center justify-between text-muted-foreground mb-2">
                         <span className="text-xs font-semibold uppercase tracking-wider">Total Invested</span>
-                        <CreditCard className="w-4 h-4 text-[#dfb180]" />
+                        <CreditCard className="w-4 h-4 text-[#f94406]" />
                       </div>
                       <div className="text-2xl font-black text-foreground">
                         {formatPrice(billingReport?.summary?.total_spent_usd ?? 0)}
@@ -6386,25 +6284,62 @@ function Dashboard() {
 
                     <div className="glass border border-border/40 rounded-xl p-5">
                       <div className="flex items-center justify-between text-muted-foreground mb-2">
-                        <span className="text-xs font-semibold uppercase tracking-wider">Available Compute Tokens</span>
+                        <span className="text-xs font-semibold uppercase tracking-wider">Tokens Used This Period</span>
                         <Coins className="w-4 h-4 text-emerald-400" />
                       </div>
                       <div className="text-2xl font-black text-emerald-400">
-                        {billingReport?.summary?.current_ai_credits ?? user?.ai_credits ?? 0}
+                        {userSubData?.ai_credits_consumed_period ?? 0}
                       </div>
-                      <span className="text-[11px] text-emerald-400/80">Active compute quota</span>
+                      <span className="text-[11px] text-emerald-400/80">Tokens used this billing period</span>
                     </div>
 
                     <div className="glass border border-border/40 rounded-xl p-5">
                       <div className="flex items-center justify-between text-muted-foreground mb-2">
                         <span className="text-xs font-semibold uppercase tracking-wider">Completed Transactions</span>
-                        <ShieldCheck className="w-4 h-4 text-[#dfb180]" />
+                        <ShieldCheck className="w-4 h-4 text-[#f94406]" />
                       </div>
                       <div className="text-2xl font-black text-foreground">
                         {billingReport?.summary?.completed_orders_count ?? orders.length}
                       </div>
                       <span className="text-[11px] text-muted-foreground">256-bit encrypted ledger</span>
                     </div>
+                  </div>
+
+                  {/* AI Usage Ledger */}
+                  <div className="glass border border-border/40 rounded-2xl p-6 space-y-4">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-2">
+                        <Activity className="w-4 h-4 text-emerald-400" />
+                        <h4 className="font-bold text-base text-foreground">Recent AI Token Usage</h4>
+                      </div>
+                      <span className="text-xs text-muted-foreground">Latest 10 operations</span>
+                    </div>
+                    {usageLoading ? (
+                      <p className="text-sm text-muted-foreground" role="status">Loading token usage…</p>
+                    ) : (usageData?.usage || []).length === 0 ? (
+                      <p className="text-sm text-muted-foreground">No AI token usage recorded yet.</p>
+                    ) : (
+                      <div className="divide-y divide-border/30">
+                        {usageData.usage.slice(0, 10).map((entry) => (
+                          <div key={entry.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 py-3 first:pt-0 last:pb-0">
+                            <div>
+                              <div className="text-sm font-semibold text-foreground capitalize">
+                                {String(entry.operation || "AI operation").replaceAll("_", " ")}
+                              </div>
+                              <div className="text-xs text-muted-foreground">
+                                {entry.created_at ? new Date(entry.created_at).toLocaleString() : "Date unavailable"}
+                                {entry.model_name ? ` · ${entry.model_name}` : ""}
+                              </div>
+                            </div>
+                            <span className={`text-sm font-bold ${Number(entry.credits_consumed || 0) < 0 ? "text-sky-400" : "text-emerald-400"}`}>
+                              {Number(entry.credits_consumed || 0) < 0
+                                ? `+${Math.abs(Number(entry.credits_consumed))} tokens refunded`
+                                : `−${Number(entry.credits_consumed || 0)} tokens`}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   {/* Active Subscriptions Box (if any) */}
@@ -6430,7 +6365,7 @@ function Dashboard() {
                             {billingReport.subscriptions.map((sub) => (
                               <tr key={sub.id} className="border-b border-border/20 hover:bg-muted/10">
                                 <td className="py-3 font-semibold text-foreground">{sub.site_title}</td>
-                                <td className="py-3 font-mono text-[#dfb180]">
+                                <td className="py-3 font-mono text-[#f94406]">
                                   {sub.custom_domain || (sub.subdomain ? `${sub.subdomain}.aisitestudio.com` : "Edge Node")}
                                 </td>
                                 <td className="py-3 font-bold">${sub.monthly_price}.00 / mo</td>
@@ -6463,7 +6398,7 @@ function Dashboard() {
                   <div className="glass border border-border/40 rounded-2xl p-6 sm:p-8 space-y-4">
                     <div className="flex items-center justify-between">
                       <div className="flex items-center gap-2">
-                        <FileText className="w-4 h-4 text-[#dfb180]" />
+                        <FileText className="w-4 h-4 text-[#f94406]" />
                         <h4 className="font-bold text-base text-foreground">Transaction Invoices & Receipts</h4>
                       </div>
                       <span className="text-xs text-muted-foreground">
@@ -6506,7 +6441,7 @@ function Dashboard() {
                                   <td className="py-3">
                                     <div className="flex items-center gap-1.5">
                                       {isTokenPack ? (
-                                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#c89666]/15 text-[#dfb180] border border-[#c89666]/30 inline-flex items-center gap-1">
+                                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#fff3ed] text-[#f94406] border border-[#f94406]/25 inline-flex items-center gap-1">
                                           <Coins className="w-2.5 h-2.5" /> Compute Tokens
                                         </span>
                                       ) : (
@@ -6541,7 +6476,7 @@ function Dashboard() {
                                     <div className="flex items-center justify-end gap-1.5">
                                       <Link
                                         to={`/dashboard/receipt/${o.id}`}
-                                        className="px-3 py-1.5 rounded-xl text-[11px] font-bold bg-[#c89666]/15 hover:bg-[#c89666]/15 text-[#dfb180] border border-[#c89666]/30 inline-flex items-center gap-1.5 transition-all text-decoration-none shadow-sm cursor-pointer"
+                                        className="px-3 py-1.5 rounded-xl text-[11px] font-bold bg-[#fff3ed] hover:bg-[#fff3ed] text-[#f94406] border border-[#f94406]/25 inline-flex items-center gap-1.5 transition-all text-decoration-none shadow-sm cursor-pointer"
                                         title="View official HTML tax invoice details"
                                       >
                                         <FileText className="w-3 h-3" />
@@ -6551,10 +6486,10 @@ function Dashboard() {
                                         href={`/dashboard/receipt/${o.id}?download=pdf`}
                                         target="_blank"
                                         rel="noopener noreferrer"
-                                        className="px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-white/5 hover:bg-white/10 text-slate-300 border border-white/10 inline-flex items-center gap-1 transition-all text-decoration-none shadow-sm cursor-pointer"
+                                        className="px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-[#f7f7f5] hover:bg-[#f7efe8] text-[#111111] border border-black/10 inline-flex items-center gap-1 transition-all text-decoration-none shadow-xs cursor-pointer"
                                         title="Download tax invoice as PDF"
                                       >
-                                        <Download className="w-3 h-3 text-[#dfb180]" />
+                                        <Download className="w-3 h-3 text-[#f94406]" />
                                         <span>PDF</span>
                                       </a>
                                     </div>
@@ -6655,7 +6590,7 @@ function Dashboard() {
                           {review.admin_reply && (
                             <div className="p-3 bg-primary/5 border-l-2 border-primary rounded-r-lg space-y-1 mt-2">
                               <span className="text-[10px] font-bold text-primary uppercase">Seller Reply:</span>
-                              <p className="text-xs text-slate-300 italic">{review.admin_reply}</p>
+                              <p className="text-xs text-slate-600 italic">{review.admin_reply}</p>
                             </div>
                           )}
                         </div>
@@ -6678,27 +6613,27 @@ function Dashboard() {
                 activeTab === "seller-payouts" ||
                 activeTab === "seller-templates"
               ) && (
-                <CreatorStudio
-                  user={user}
-                  authToken={authToken}
-                  onOpenPreview={(tmpl) => setPreviewTemplate(tmpl)}
-                  initialTab={
-                    activeTab === "retail-website" || activeTab === "seller-upload"
-                      ? "add-template"
-                      : activeTab === "seller-payouts"
-                      ? "payouts"
-                      : activeTab === "seller-earnings"
-                      ? "earnings"
-                      : activeTab === "seller-analytics"
-                      ? "analytics"
-                      : activeTab === "seller-orders"
-                      ? "orders"
-                      : activeTab === "seller-templates"
-                      ? "templates"
-                      : "overview"
-                  }
-                />
-              )}
+                  <CreatorStudio
+                    user={user}
+                    authToken={authToken}
+                    onOpenPreview={(tmpl) => setPreviewTemplate(tmpl)}
+                    initialTab={
+                      activeTab === "retail-website" || activeTab === "seller-upload"
+                        ? "add-template"
+                        : activeTab === "seller-payouts"
+                          ? "payouts"
+                          : activeTab === "seller-earnings"
+                            ? "earnings"
+                            : activeTab === "seller-analytics"
+                              ? "analytics"
+                              : activeTab === "seller-orders"
+                                ? "orders"
+                                : activeTab === "seller-templates"
+                                  ? "templates"
+                                  : "overview"
+                    }
+                  />
+                )}
 
               {/* === ADMIN USERS LEDGER === */}
 
@@ -6914,7 +6849,7 @@ function Dashboard() {
                                       href={`/dashboard/receipt/${ord.id}`}
                                       target="_blank"
                                       rel="noopener noreferrer"
-                                      className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-[#c89666]/15 hover:bg-[#c89666]/15 text-[#dfb180] border border-[#c89666]/30 inline-flex items-center gap-1 transition-all text-decoration-none shadow-sm cursor-pointer"
+                                      className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-[#fff3ed] hover:bg-[#fff3ed] text-[#f94406] border border-[#f94406]/25 inline-flex items-center gap-1 transition-all text-decoration-none shadow-sm cursor-pointer"
                                       title="Inspect official tax invoice & proof of purchase"
                                     >
                                       <FileText className="w-3 h-3" />
@@ -7033,11 +6968,11 @@ function Dashboard() {
                     <form onSubmit={handleUpdateProfile} className="db-settings-form">
                       {/* Avatar Upload */}
                       <div className="flex flex-col sm:flex-row items-center gap-5 p-4 rounded-2xl bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 mb-2">
-                        <div className="relative w-16 h-16 rounded-full overflow-hidden bg-[#c89666]/15 dark:bg-[#c89666]/15 border-2 border-[#c89666]/30 dark:border-[#c89666]/30 flex items-center justify-center shrink-0 shadow-sm">
+                        <div className="relative w-16 h-16 rounded-full overflow-hidden bg-[#fff3ed] dark:bg-[#fff3ed] border-2 border-[#f94406]/25 dark:border-[#f94406]/25 flex items-center justify-center shrink-0 shadow-sm">
                           {avatarUrl ? (
                             <img src={resolveMediaUrl(avatarUrl)} alt="Avatar" className="w-full h-full object-cover" />
                           ) : (
-                            <span className="text-xl font-extrabold text-[#dfb180] dark:text-[#dfb180]">
+                            <span className="text-xl font-extrabold text-[#f94406] dark:text-[#f94406]">
                               {fullName?.[0] || username?.[0] || "?"}
                             </span>
                           )}
@@ -7060,7 +6995,7 @@ function Dashboard() {
                           <div className="flex gap-2 justify-center sm:justify-start">
                             <label
                               htmlFor="avatar-upload-input"
-                              className="cursor-pointer px-4 py-1.5 bg-[#c89666]/15 dark:bg-[#c89666]/15 hover:bg-[#c89666]/15 dark:hover:bg-[#c89666]/15 border border-[#c89666]/30 dark:border-[#c89666]/30 text-[#dfb180] text-xs font-extrabold rounded-xl transition-all shadow-sm"
+                              className="cursor-pointer px-4 py-1.5 bg-[#fff3ed] dark:bg-[#fff3ed] hover:bg-[#fff3ed] dark:hover:bg-[#fff3ed] border border-[#f94406]/25 dark:border-[#f94406]/25 text-[#f94406] text-xs font-extrabold rounded-xl transition-all shadow-sm"
                             >
                               Upload Image
                             </label>
@@ -7095,7 +7030,7 @@ function Dashboard() {
                           type="text"
                           value={fullName}
                           onChange={(e) => setFullName(e.target.value)}
-                          className="db-form-input bg-white dark:bg-slate-900 border-2 border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white font-bold rounded-xl focus:border-[#c89666]/30 shadow-sm"
+                          className="db-form-input bg-white dark:bg-slate-900 border-2 border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white font-bold rounded-xl focus:border-[#f94406]/25 shadow-sm"
                           placeholder="Navin Bharath"
                         />
                       </div>
@@ -7105,7 +7040,7 @@ function Dashboard() {
                           type="text"
                           value={username}
                           onChange={(e) => setUsername(e.target.value)}
-                          className="db-form-input bg-white dark:bg-slate-900 border-2 border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white font-bold rounded-xl focus:border-[#c89666]/30 shadow-sm"
+                          className="db-form-input bg-white dark:bg-slate-900 border-2 border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white font-bold rounded-xl focus:border-[#f94406]/25 shadow-sm"
                           placeholder="navin"
                         />
                       </div>
@@ -7114,7 +7049,7 @@ function Dashboard() {
                         <textarea
                           value={bio}
                           onChange={(e) => setBio(e.target.value)}
-                          className="db-form-input db-form-textarea bg-white dark:bg-slate-900 border-2 border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white font-semibold rounded-xl focus:border-[#c89666]/30 shadow-sm"
+                          className="db-form-input db-form-textarea bg-white dark:bg-slate-900 border-2 border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white font-semibold rounded-xl focus:border-[#f94406]/25 shadow-sm"
                           placeholder="Tell us about yourself..."
                         />
                       </div>
@@ -7136,10 +7071,10 @@ function Dashboard() {
                       </div>
 
                       {/* Location & Viewing Currency Preferences */}
-                      <div className="p-5 rounded-2xl border-2 border-[#c89666]/30 dark:border-[#c89666]/30 bg-[#c89666]/15 dark:bg-[#c89666]/15 space-y-4 mb-6 mt-4 shadow-sm">
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#c89666]/30 dark:border-[#c89666]/30 pb-4">
+                      <div className="p-5 rounded-2xl border-2 border-[#f94406]/25 dark:border-[#f94406]/25 bg-[#fff3ed] dark:bg-[#fff3ed] space-y-4 mb-6 mt-4 shadow-sm">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#f94406]/25 dark:border-[#f94406]/25 pb-4">
                           <div className="flex items-center gap-3">
-                            <div className="w-10 h-10 rounded-2xl bg-[#c89666]/15 dark:bg-[#c89666]/15 border border-[#c89666]/30 dark:border-[#c89666]/30 flex items-center justify-center shrink-0 shadow-sm text-[#dfb180] dark:text-[#dfb180]">
+                            <div className="w-10 h-10 rounded-2xl bg-[#fff3ed] dark:bg-[#fff3ed] border border-[#f94406]/25 dark:border-[#f94406]/25 flex items-center justify-center shrink-0 shadow-sm text-[#f94406] dark:text-[#f94406]">
                               <Globe className="w-5 h-5" />
                             </div>
                             <div>
@@ -7166,9 +7101,9 @@ function Dashboard() {
                               }
                             }}
                             disabled={detectingLocation}
-                            className="px-4 py-2.5 rounded-xl bg-[#c89666]/15 hover:bg-[#c89666]/25 text-white text-xs font-extrabold flex items-center justify-center gap-2 transition-all cursor-pointer shadow-xs border border-[#c89666]/40 shrink-0"
+                            className="px-4 py-2.5 rounded-xl bg-[#111111] hover:bg-[#f94406] text-white text-xs font-semibold flex items-center justify-center gap-2 transition-all cursor-pointer shadow-xs border-none shrink-0"
                           >
-                            {detectingLocation ? <Loader2 className="w-4 h-4 animate-spin" /> : <Globe className="w-4 h-4 text-[#dfb180]" />}
+                            {detectingLocation ? <Loader2 className="w-4 h-4 animate-spin" /> : <Globe className="w-4 h-4 text-[#f94406]" />}
                             Auto-Detect Location
                           </button>
                         </div>
@@ -7233,17 +7168,17 @@ function Dashboard() {
               {/* === DEPLOY PROJECT WIZARD MODAL (WEBSITE ADDER) === */}
               {isDeployModalOpen && (
                 <div className="modal-backdrop-solid">
-                  <div className="modal-content-opaque space-y-5 text-white">
-                    <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-[#c89666] via-[#dfb180] to-[#c89666]" />
-                    <div className="flex justify-between items-center border-b border-[#27272a] pb-4">
+                  <div className="modal-content-opaque space-y-5 text-[#111111]">
+                    <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-[#f94406] via-[#ff6b2b] to-[#f94406]" />
+                    <div className="flex justify-between items-center border-b border-black/[0.08] pb-4">
                       <div className="flex items-center gap-3">
-                        <div className="w-10 h-10 rounded-2xl bg-[#c89666]/15 border border-[#c89666]/35 flex items-center justify-center shadow-sm">
-                          <Zap className="w-5 h-5 text-[#dfb180]" />
+                        <div className="w-10 h-10 rounded-2xl bg-[#fff3ed] border border-[#f94406]/25 flex items-center justify-center shadow-xs">
+                          <Zap className="w-5 h-5 text-[#f94406]" />
                         </div>
                         <div>
-                          <h3 className="font-extrabold text-xl text-white">Deploy &amp; Publish Website</h3>
-                          <span className="text-[10px] bg-emerald-500/10 text-emerald-400 px-2.5 py-0.5 rounded-full font-extrabold border border-emerald-500/30 uppercase tracking-wider inline-flex items-center gap-1.5 mt-0.5">
-                            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+                          <h3 className="font-normal text-2xl text-[#111111]" style={{ fontFamily: 'var(--fonts--secondary-family, "Instrument Serif", Georgia, serif)' }}>Deploy &amp; Publish Website</h3>
+                          <span className="text-[10px] bg-emerald-50 text-emerald-700 px-2.5 py-0.5 rounded-full font-bold border border-emerald-200 uppercase tracking-wider inline-flex items-center gap-1.5 mt-0.5">
+                            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
                             Studio Cloud Edge
                           </span>
                         </div>
@@ -7251,7 +7186,7 @@ function Dashboard() {
                       <button
                         type="button"
                         onClick={() => setIsDeployModalOpen(false)}
-                        className="w-9 h-9 rounded-full bg-[#18181d] hover:bg-[#25252d] text-[#a8a29e] hover:text-white transition-all flex items-center justify-center border border-[#27272a] cursor-pointer shadow-sm"
+                        className="w-9 h-9 rounded-full bg-[#f7f7f5] hover:bg-[#f7efe8] text-zinc-600 hover:text-[#111111] transition-all flex items-center justify-center border border-black/10 cursor-pointer"
                         title="Close Modal"
                       >
                         <X className="w-4 h-4" />
@@ -7266,7 +7201,7 @@ function Dashboard() {
                           const payload = {
                             project_name: deployProjectName,
                             provider: deployProvider,
-                            template_id: deployTemplateId === "mock-project-id" ? null : deployTemplateId,
+                            template_id: deployTemplateId,
                             branch: deployBranch,
                             build_command: deployBuildCommand,
                             output_dir: deployOutputDir,
@@ -7314,12 +7249,8 @@ function Dashboard() {
                           onChange={(e) => {
                             const val = e.target.value;
                             setDeployTemplateId(val);
-                            if (val === "mock-project-id") {
-                              setDeployProjectName("Restaurant Demo Prototype");
-                            } else {
-                              const matched = availableTemplatesForDeployment.find(t => t.id === val);
-                              if (matched) setDeployProjectName(matched.title);
-                            }
+                            const matched = availableTemplatesForDeployment.find(t => t.id === val);
+                            if (matched) setDeployProjectName(matched.title);
                           }}
                           className="modal-select-solid"
                           required
@@ -7366,7 +7297,7 @@ function Dashboard() {
                         {availableTemplatesForDeployment.length === 0 && (
                           <div className="p-3 bg-muted/50 border border-border rounded-xl flex items-center justify-between text-xs text-foreground">
                             <span>You have not downloaded any templates yet.</span>
-                            <Link to="/marketplace" className="px-3 py-1.5 bg-[#c89666] hover:bg-[#dfb180] text-[#09090b] font-black rounded-lg text-[11px] text-decoration-none shadow-sm">
+                            <Link to="/marketplace" className="px-3 py-1.5 bg-[#f94406] hover:bg-[#e53b00] text-white font-black rounded-lg text-[11px] text-decoration-none shadow-sm">
                               Browse Marketplace
                             </Link>
                           </div>
@@ -7402,7 +7333,7 @@ function Dashboard() {
 
                       {/* Phase 4: Dynamic Environment Variables & Secrets Manager */}
                       <SecretsEnvManager
-                        templateId={deployTemplateId === "mock-project-id" ? null : deployTemplateId}
+                        templateId={deployTemplateId || null}
                         initialEnv={deployEnvVars}
                         onChange={(updatedEnv, isValid) => {
                           setDeployEnvVars(updatedEnv);
@@ -7410,16 +7341,16 @@ function Dashboard() {
                         }}
                       />
 
-                      <div className="p-3.5 bg-[#141418] border border-[#27272a] rounded-xl space-y-1.5">
-                        <div className="flex items-center gap-2 text-xs font-bold text-white uppercase tracking-wider">
-                          <Globe className="w-4 h-4 text-[#dfb180]" /> Hosting Architecture
+                      <div className="p-3.5 bg-[#f7f7f5] border border-black/[0.08] rounded-xl space-y-1.5">
+                        <div className="flex items-center gap-2 text-xs font-bold text-[#111111] uppercase tracking-wider">
+                          <Globe className="w-4 h-4 text-[#f94406]" /> Hosting Architecture
                         </div>
-                        <p className="text-xs text-[#a8a29e] leading-relaxed">
+                        <p className="text-xs text-zinc-600 leading-relaxed">
                           {deployProvider === "vercel" ? "Vercel installs dependencies, builds the project, and supplies the deployment URL." : "The website is deployed to the high-performance local Edge tier with sub-millisecond response rates and zero downtime."}
                         </p>
                       </div>
 
-                      <div className="flex justify-end gap-3 pt-3 border-t border-[#27272a]">
+                      <div className="flex justify-end gap-3 pt-3 border-t border-black/[0.08]">
                         <button
                           type="button"
                           onClick={() => {
@@ -7427,16 +7358,16 @@ function Dashboard() {
                             setDeployEnvVars({});
                             setIsDeployEnvValid(true);
                           }}
-                          className="px-5 py-2.5 bg-[#18181d] hover:bg-[#222228] text-white text-xs font-bold rounded-xl transition-all cursor-pointer border border-[#27272a] shadow-sm"
+                          className="px-5 py-2.5 bg-white hover:bg-[#f7f7f5] text-[#111111] text-xs font-semibold rounded-full transition-all cursor-pointer border border-black/15"
                         >
                           Cancel
                         </button>
                         <button
                           type="submit"
                           disabled={deploying || !isDeployEnvValid || !deploymentProviderData?.providers?.some((provider) => provider.id === deployProvider && provider.enabled)}
-                          className="px-6 py-2.5 bg-gradient-to-r from-[#c89666] to-[#b5804f] hover:from-[#dfb180] hover:to-[#c89666] text-[#09090b] text-xs font-black rounded-xl transition-all disabled:opacity-50 flex items-center gap-2 shadow-lg shadow-[#c89666]/20 border border-[#c89666]/40 cursor-pointer"
+                          className="px-6 py-2.5 bg-gradient-to-r from-[#f94406] to-[#ff6b2b] hover:opacity-95 text-white text-xs font-semibold rounded-full transition-all disabled:opacity-50 flex items-center gap-2 shadow-[0_8px_20px_rgba(249,68,6,0.25)] border-none cursor-pointer"
                         >
-                          {deploying && <Loader2 className="w-4 h-4 animate-spin text-[#09090b]" />}
+                          {deploying && <Loader2 className="w-4 h-4 animate-spin text-white" />}
                           <span>{deploying ? "Deploying Site..." : "Publish Website"}</span>
                         </button>
                       </div>
@@ -7517,22 +7448,22 @@ function Dashboard() {
                 };
 
                 return (
-                  <div className="modal-backdrop bg-black/80 backdrop-blur-md">
-                    <div className="modal-content large bg-[#121216] border border-[#c89666]/30 p-6 rounded-2xl space-y-4 shadow-2xl shadow-black text-white max-w-4xl w-full">
+                  <div className="modal-backdrop bg-black/45 backdrop-blur-md">
+                    <div className="modal-content large bg-white border border-black/10 p-6 rounded-[24px] space-y-4 shadow-2xl text-[#111111] max-w-4xl w-full">
                       {/* Modal Header */}
-                      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 border-b border-[#27272a] pb-3">
+                      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 border-b border-black/[0.08] pb-3.5">
                         <div>
-                          <div className="flex items-center gap-2">
-                            <h3 className="font-bold text-lg text-white">Live Website Telemetry &amp; Console</h3>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <h3 className="font-normal text-2xl text-[#111111]" style={{ fontFamily: 'var(--fonts--secondary-family, "Instrument Serif", Georgia, serif)' }}>Live Website Telemetry &amp; Console</h3>
                             {isSuccess && (
-                              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
-                                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+                              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
                                 LIVE RUNTIME STREAM
                               </span>
                             )}
                           </div>
-                          <p className="text-xs text-[#a8a29e] mt-0.5">
-                            Project: <strong className="text-white">{selectedDeployment.project_name}</strong> &bull; Site ID: <code className="text-[#dfb180] font-mono">{selectedDeployment.site_id || selectedDeployment.id.slice(0, 8)}</code>
+                          <p className="text-xs text-zinc-500 mt-0.5">
+                            Project: <strong className="text-[#111111]">{selectedDeployment.project_name}</strong> &bull; Site ID: <code className="text-[#f94406] font-mono">{selectedDeployment.site_id || selectedDeployment.id.slice(0, 8)}</code>
                           </p>
                         </div>
                         <div className="flex items-center gap-2">
@@ -7541,13 +7472,13 @@ function Dashboard() {
                             type="button"
                             disabled={isSelfHealingDeployment}
                             onClick={handleTriggerDeploymentSelfHeal}
-                            className="px-3.5 py-1.5 bg-gradient-to-r from-[#c89666] to-[#b5804f] hover:from-[#dfb180] hover:to-[#c89666] text-[#09090b] text-xs font-black rounded-lg transition-all flex items-center gap-1.5 shadow-md border-none cursor-pointer disabled:opacity-50"
+                            className="px-3.5 py-1.5 bg-gradient-to-r from-[#f94406] to-[#ff6b2b] hover:opacity-95 text-white text-xs font-semibold rounded-full transition-all flex items-center gap-1.5 shadow-sm border-none cursor-pointer disabled:opacity-50"
                             title="Audit codebase, fix build/runtime errors permanently, and redeploy"
                           >
                             {isSelfHealingDeployment ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin text-[#09090b]" />
+                              <Loader2 className="w-3.5 h-3.5 animate-spin text-white" />
                             ) : (
-                              <Sparkles className="w-3.5 h-3.5 text-[#09090b]" />
+                              <Sparkles className="w-3.5 h-3.5 text-white" />
                             )}
                             {isSelfHealingDeployment ? "Self-Healing..." : "Self-Heal Website"}
                           </button>
@@ -7557,7 +7488,8 @@ function Dashboard() {
                               href={liveTargetUrl}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="px-3 py-1.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-bold rounded-lg transition-all flex items-center gap-1.5 shadow-md shadow-emerald-600/20 text-decoration-none"
+                              className="px-3.5 py-1.5 bg-[#111111] hover:bg-zinc-800 text-white text-xs font-semibold rounded-full transition-all flex items-center gap-1.5 shadow-xs text-decoration-none"
+                              style={{ color: "#ffffff" }}
                             >
                               <Globe className="w-3.5 h-3.5" /> Open Live Site
                             </a>
@@ -7567,9 +7499,10 @@ function Dashboard() {
                               setIsConsoleOpen(false);
                               setSelectedDeployment(null);
                             }}
-                            className="text-slate-400 hover:text-white transition-colors bg-transparent border-none text-2xl leading-none cursor-pointer p-1"
+                            className="w-8 h-8 rounded-full bg-[#f7f7f5] hover:bg-[#f7efe8] text-zinc-500 hover:text-[#111111] transition-colors border border-black/10 flex items-center justify-center cursor-pointer"
+                            title="Close"
                           >
-                            x
+                            <X className="w-4 h-4" />
                           </button>
                         </div>
                       </div>
@@ -7580,7 +7513,7 @@ function Dashboard() {
                           <button
                             type="button"
                             onClick={() => setConsoleFilter("all")}
-                            className={`px-2.5 py-1 rounded-lg font-medium transition-all border-none cursor-pointer ${consoleFilter === "all" ? "bg-[#c89666]/15 text-white shadow-sm" : "bg-transparent text-slate-400 hover:text-white"}`}
+                            className={`px-2.5 py-1 rounded-lg font-medium transition-all border-none cursor-pointer ${consoleFilter === "all" ? "bg-[#fff3ed] text-white shadow-sm" : "bg-transparent text-slate-400 hover:text-white"}`}
                           >
                             All ({totalCount})
                           </button>
@@ -7594,7 +7527,7 @@ function Dashboard() {
                           <button
                             type="button"
                             onClick={() => setConsoleFilter("audit")}
-                            className={`px-2.5 py-1 rounded-lg font-medium transition-all border-none cursor-pointer ${consoleFilter === "audit" ? "bg-[#c89666]/15 text-white shadow-sm" : "bg-transparent text-slate-400 hover:text-white"}`}
+                            className={`px-2.5 py-1 rounded-lg font-medium transition-all border-none cursor-pointer ${consoleFilter === "audit" ? "bg-[#fff3ed] text-white shadow-sm" : "bg-transparent text-slate-400 hover:text-white"}`}
                           >
                             🩺 Audit & Self-Heal
                           </button>
@@ -7621,7 +7554,7 @@ function Dashboard() {
                               value={consoleSearch}
                               onChange={(e) => setConsoleSearch(e.target.value)}
                               placeholder="Filter logs..."
-                              className="px-2.5 py-1 bg-slate-900 border border-slate-800 rounded-lg text-xs text-white placeholder-slate-500 focus:outline-none focus:border-[#c89666]/30 w-36 sm:w-44"
+                              className="px-2.5 py-1 bg-slate-900 border border-slate-800 rounded-lg text-xs text-white placeholder-slate-500 focus:outline-none focus:border-[#f94406]/25 w-36 sm:w-44"
                             />
                             {consoleSearch && (
                               <button
@@ -7718,7 +7651,7 @@ function Dashboard() {
                           <span className="text-xs font-mono flex items-center gap-1.5">
                             {isBuilding ? (
                               <span className="text-amber-400 font-bold flex items-center gap-1.5">
-                                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#dfb180]" />
+                                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#f94406]" />
                                 COMPILING & DEPLOYING...
                               </span>
                             ) : isSuccess ? (
@@ -7782,7 +7715,7 @@ function Dashboard() {
                               );
                             })
                           )}
-                          {!isConsoleStreamPaused && <span className="inline-block w-2 h-3.5 bg-[#c89666]/15 animate-pulse ml-1 align-middle" />}
+                          {!isConsoleStreamPaused && <span className="inline-block w-2 h-3.5 bg-[#fff3ed] animate-pulse ml-1 align-middle" />}
                         </div>
                       </div>
 
@@ -7819,7 +7752,7 @@ function Dashboard() {
                                 setIsConsoleOpen(false);
                                 openCodeStudio(selectedDeployment);
                               }}
-                              className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-[#dfb180] font-semibold rounded-lg transition-all border border-[#c89666]/30 cursor-pointer"
+                              className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-[#f94406] font-semibold rounded-lg transition-all border border-[#f94406]/25 cursor-pointer"
                             >
                               🛠️ Open Code Studio
                             </button>
@@ -7962,15 +7895,15 @@ function Dashboard() {
               {/* === DOMAIN OWNERSHIP, EPP TRANSFER & GODADDY PUSH MODAL === */}
               {transferModalDomain && (
                 <div className="modal-backdrop">
-                  <div className="modal-content glass border border-[#2e2e38] p-6 rounded-2xl max-w-xl w-full space-y-5 bg-[#121216] text-[#fafafa] shadow-2xl">
-                    <div className="flex justify-between items-start border-b border-[#27272a] pb-3.5">
+                  <div className="modal-content glass border border-black/10 p-6 rounded-[24px] max-w-xl w-full space-y-5 bg-white text-[#111111] shadow-2xl">
+                    <div className="flex justify-between items-start border-b border-black/[0.08] pb-3.5">
                       <div>
                         <div className="flex items-center gap-2">
-                          <ShieldCheck className="w-5 h-5 text-[#c89666]" />
-                          <h3 className="font-extrabold text-base text-white">Domain Ownership &amp; Registrar Control</h3>
+                          <ShieldCheck className="w-5 h-5 text-[#f94406]" />
+                          <h3 className="font-normal text-xl text-[#111111]" style={{ fontFamily: 'var(--fonts--secondary-family, "Instrument Serif", Georgia, serif)' }}>Domain Ownership &amp; Registrar Control</h3>
                         </div>
-                        <p className="text-xs text-[#a8a29e] mt-1">
-                          Target Domain: <span className="text-[#dfb180] font-mono font-bold">{transferModalDomain}</span>
+                        <p className="text-xs text-zinc-500 mt-1">
+                          Target Domain: <span className="text-[#f94406] font-mono font-bold">{transferModalDomain}</span>
                         </p>
                       </div>
                       <button
@@ -7979,44 +7912,44 @@ function Dashboard() {
                           setTransferDetails(null);
                           setTransferPushAccount("");
                         }}
-                        className="text-[#a8a29e] hover:text-white transition-colors bg-transparent border-none text-2xl cursor-pointer leading-none"
+                        className="w-8 h-8 rounded-full bg-[#f7f7f5] hover:bg-[#f7efe8] text-zinc-500 hover:text-[#111111] transition-colors border border-black/10 flex items-center justify-center cursor-pointer"
                       >
-                        &times;
+                        <X className="w-4 h-4" />
                       </button>
                     </div>
 
-                    <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-xs text-emerald-300 leading-relaxed">
+                    <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 leading-relaxed">
                       <strong>100% Independent Customer Ownership:</strong> All custom domains are registered with your legal contact profile under ICANN regulations. You are the legal owner and have full authority to move or manage this domain at any time.
                     </div>
 
                     {transferLoading ? (
                       <div className="text-center py-8">
-                        <Loader2 className="w-6 h-6 animate-spin mx-auto text-[#c89666]" />
-                        <p className="text-xs text-[#a8a29e] mt-2">Loading registrar ownership details...</p>
+                        <Loader2 className="w-6 h-6 animate-spin mx-auto text-[#f94406]" />
+                        <p className="text-xs text-zinc-500 mt-2">Loading registrar ownership details...</p>
                       </div>
                     ) : (
                       <div className="space-y-4">
                         {/* Option 1: EPP Authorization Code */}
-                        <div className="p-4 rounded-xl bg-[#18181f] border border-[#27272a] space-y-2.5">
+                        <div className="p-4 rounded-2xl bg-[#f7f7f5] border border-black/[0.08] space-y-2.5">
                           <div className="flex items-center justify-between">
-                            <span className="text-xs font-bold text-white uppercase tracking-wider">Option 1: EPP Authorization Code (Transfer Out)</span>
-                            <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-[#09090b] text-[#dfb180] border border-[#33333e]">
-                              {transferDetails?.transfer_status === "auth_code_issued" ? "Lock Disabled &bull; Code Ready" : "Locked"}
+                            <span className="text-xs font-bold text-[#111111] uppercase tracking-wider">Option 1: EPP Authorization Code (Transfer Out)</span>
+                            <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-white text-[#f94406] border border-[#f94406]/25">
+                              {transferDetails?.transfer_status === "auth_code_issued" ? "Lock Disabled • Code Ready" : "Locked"}
                             </span>
                           </div>
-                          <p className="text-xs text-[#a8a29e] leading-relaxed">
+                          <p className="text-xs text-zinc-600 leading-relaxed">
                             Generate your ICANN EPP code to transfer this domain to another registrar (such as Cloudflare, Namecheap, Google Domains / Squarespace, or AWS Route53).
                           </p>
 
                           {transferDetails?.transfer_auth_code ? (
                             <div className="space-y-2 pt-1">
-                              <label className="text-[11px] font-bold text-[#c89666] uppercase">Your EPP Authorization Code:</label>
+                              <label className="text-[11px] font-bold text-[#f94406] uppercase">Your EPP Authorization Code:</label>
                               <div className="flex items-center gap-2">
                                 <input
                                   type="text"
                                   readOnly
                                   value={transferDetails.transfer_auth_code}
-                                  className="w-full px-3 py-2 rounded-lg bg-[#09090b] border border-[#383844] font-mono text-sm text-[#dfb180] font-bold outline-none selection:bg-[#c89666]/40"
+                                  className="w-full px-3 py-2 rounded-xl bg-white border border-black/15 font-mono text-sm text-[#111111] font-bold outline-none"
                                 />
                                 <button
                                   type="button"
@@ -8024,12 +7957,12 @@ function Dashboard() {
                                     navigator.clipboard.writeText(transferDetails.transfer_auth_code);
                                     toast.success("EPP Authorization Code copied to clipboard!");
                                   }}
-                                  className="px-3 py-2 rounded-lg bg-[#c89666] hover:bg-[#dfb180] text-[#09090b] text-xs font-black shrink-0 transition cursor-pointer"
+                                  className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-[#f94406] to-[#ff6b2b] hover:opacity-95 text-white text-xs font-semibold shrink-0 transition cursor-pointer"
                                 >
                                   Copy
                                 </button>
                               </div>
-                              <span className="text-[11px] text-emerald-400 block font-medium">
+                              <span className="text-[11px] text-emerald-700 block font-medium">
                                 &check; Transfer lock has been lifted. Paste this code into your new registrar's transfer form.
                               </span>
                             </div>
@@ -8038,12 +7971,12 @@ function Dashboard() {
                               type="button"
                               onClick={handleRequestEPP}
                               disabled={transferActionLoading}
-                              className="px-4 py-2 rounded-lg bg-[#272730] hover:bg-[#32323e] text-white text-xs font-bold border border-[#3a3a46] flex items-center gap-1.5 transition cursor-pointer"
+                              className="px-4 py-2 rounded-xl bg-white hover:bg-[#f7efe8] text-[#111111] text-xs font-semibold border border-black/15 flex items-center gap-1.5 transition cursor-pointer"
                             >
                               {transferActionLoading ? (
-                                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                                <RefreshCw className="w-3.5 h-3.5 animate-spin text-[#f94406]" />
                               ) : (
-                                <Send className="w-3.5 h-3.5 text-[#c89666]" />
+                                <Send className="w-3.5 h-3.5 text-[#f94406]" />
                               )}
                               <span>Request EPP Authorization Code</span>
                             </button>
@@ -8051,39 +7984,39 @@ function Dashboard() {
                         </div>
 
                         {/* Option 2: GoDaddy Account Push */}
-                        <div className="p-4 rounded-xl bg-[#18181f] border border-[#27272a] space-y-2.5">
+                        <div className="p-4 rounded-2xl bg-[#f7f7f5] border border-black/[0.08] space-y-2.5">
                           <div className="flex items-center justify-between">
-                            <span className="text-xs font-bold text-white uppercase tracking-wider">Option 2: Direct GoDaddy Account Push</span>
-                            <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-[#09090b] text-emerald-400 border border-emerald-500/30">
-                              Instant &bull; Free
+                            <span className="text-xs font-bold text-[#111111] uppercase tracking-wider">Option 2: Direct GoDaddy Account Push</span>
+                            <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                              Instant • Free
                             </span>
                           </div>
-                          <p className="text-xs text-[#a8a29e] leading-relaxed">
+                          <p className="text-xs text-zinc-600 leading-relaxed">
                             Already have your own GoDaddy account? We will push the domain straight into your personal GoDaddy portal so you have direct access to its DNS records and renewal settings.
                           </p>
 
                           {transferDetails?.pushed_to_account ? (
-                            <div className="p-3 rounded-lg bg-[#09090b] border border-[#27272a] text-xs space-y-1">
-                              <span className="text-emerald-400 font-bold block">&check; Push Submitted</span>
-                              <span className="text-[#a8a29e]">Domain has been initiated for transfer to GoDaddy account: <strong className="text-white">{transferDetails.pushed_to_account}</strong></span>
-                              <p className="text-[11px] text-[#71717a] pt-1">Log into your GoDaddy account and check "Pending Account Changes" under Domain Management to accept the transfer.</p>
+                            <div className="p-3 rounded-xl bg-white border border-black/[0.08] text-xs space-y-1">
+                              <span className="text-emerald-700 font-bold block">&check; Push Submitted</span>
+                              <span className="text-zinc-600">Domain has been initiated for transfer to GoDaddy account: <strong className="text-[#111111]">{transferDetails.pushed_to_account}</strong></span>
+                              <p className="text-[11px] text-zinc-500 pt-1">Log into your GoDaddy account and check "Pending Account Changes" under Domain Management to accept the transfer.</p>
                             </div>
                           ) : (
                             <div className="space-y-2.5 pt-1">
-                              <label className="text-[11px] font-bold text-[#c89666] uppercase">Your GoDaddy Customer # or Account Email:</label>
+                              <label className="text-[11px] font-bold text-[#f94406] uppercase">Your GoDaddy Customer # or Account Email:</label>
                               <div className="flex flex-col sm:flex-row items-center gap-2">
                                 <input
                                   type="text"
                                   placeholder="e.g. 12345678 or user@example.com"
                                   value={transferPushAccount}
                                   onChange={(e) => setTransferPushAccount(e.target.value)}
-                                  className="w-full px-3 py-2 rounded-lg bg-[#09090b] border border-[#383844] text-xs text-white outline-none focus:border-[#c89666]"
+                                  className="w-full px-3 py-2 rounded-xl bg-white border border-black/15 text-xs text-[#111111] outline-none focus:border-[#f94406]"
                                 />
                                 <button
                                   type="button"
                                   onClick={handlePushGoDaddy}
                                   disabled={transferActionLoading || !transferPushAccount.trim()}
-                                  className="w-full sm:w-auto px-4 py-2 rounded-lg bg-gradient-to-r from-[#c89666] to-[#b5804f] hover:from-[#dfb180] hover:to-[#c89666] text-[#09090b] text-xs font-black shrink-0 transition disabled:opacity-50 cursor-pointer"
+                                  className="w-full sm:w-auto px-4 py-2 rounded-xl bg-gradient-to-r from-[#f94406] to-[#ff6b2b] hover:opacity-95 text-white text-xs font-semibold shrink-0 transition disabled:opacity-50 cursor-pointer"
                                 >
                                   {transferActionLoading ? "Initiating..." : "Push to GoDaddy"}
                                 </button>
@@ -8094,14 +8027,14 @@ function Dashboard() {
                       </div>
                     )}
 
-                    <div className="flex justify-end pt-3 border-t border-[#27272a]">
+                    <div className="flex justify-end pt-3 border-t border-black/[0.08]">
                       <button
                         onClick={() => {
                           setTransferModalDomain(null);
                           setTransferDetails(null);
                           setTransferPushAccount("");
                         }}
-                        className="px-5 py-2 rounded-xl bg-[#1c1c22] hover:bg-[#26262e] text-white text-xs font-bold border border-[#2e2e38] transition cursor-pointer"
+                        className="px-5 py-2 rounded-full bg-[#111111] hover:bg-zinc-800 text-white text-xs font-semibold transition cursor-pointer"
                       >
                         Done
                       </button>
@@ -8283,10 +8216,10 @@ function Dashboard() {
                                 reuploadZipMutation.mutate({ templateId: editingTemplate.id, file });
                               }
                             }}
-                            className="text-xs text-slate-600 file:mr-2 file:py-1.5 file:px-3 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-[#c89666]/15 file:text-[#dfb180] hover:file:bg-[#c89666]/15 cursor-pointer"
+                            className="text-xs text-slate-600 file:mr-2 file:py-1.5 file:px-3 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-[#fff3ed] file:text-[#f94406] hover:file:bg-[#fff3ed] cursor-pointer"
                           />
                           {reuploadZipMutation.isPending && (
-                            <span className="text-xs text-[#dfb180] font-bold flex items-center gap-1">
+                            <span className="text-xs text-[#f94406] font-bold flex items-center gap-1">
                               <Loader2 className="w-3.5 h-3.5 animate-spin" /> Uploading & Auditing...
                             </span>
                           )}

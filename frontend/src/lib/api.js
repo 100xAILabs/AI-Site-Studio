@@ -126,6 +126,40 @@ export const api = {
       headers,
     });
   },
+
+  download: async (path, token, fallbackFilename = "download.zip") => {
+    const res = await api.raw(path, { method: "GET", token });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new ApiError(res.status, data.detail ?? res.statusText, data);
+    }
+
+    const blobUrl = URL.createObjectURL(await res.blob());
+    const disposition = res.headers.get("content-disposition") || "";
+    const encodedName = disposition.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
+    const plainName = disposition.match(/filename[^;=]*=((['"]).*?\2|[^;\n]*)/i)?.[1];
+    let filename = encodedName || plainName?.replace(/["']/g, "").trim() || fallbackFilename;
+    try {
+      filename = decodeURIComponent(filename);
+    } catch (_) {}
+
+    const link = document.createElement("a");
+    link.href = blobUrl;
+    link.download = filename;
+    link.style.display = "none";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+    return { filename };
+  },
+
+  previewAccess: async (templateId, token) =>
+    request(`/preview/live/${encodeURIComponent(templateId)}/access`, {
+      method: "POST",
+      body: "{}",
+      token,
+    }),
 };
 
 export { API_URL };

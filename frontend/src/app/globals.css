@@ -1,5 +1,46 @@
+/* Global Web Fonts matching Landing Page Editorial Typography */
+@font-face {
+  font-family: Instrumentserif;
+  src: url("https://cdn.prod.website-files.com/6ab10c6812c9a26ecd26fe6f/6ab10c6812c9a26ecd26fe55_InstrumentSerif-Italic.ttf") format("truetype");
+  font-weight: 400;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: Instrumentserif;
+  src: url("https://cdn.prod.website-files.com/6ab10c6812c9a26ecd26fe6f/6ab10c6812c9a26ecd26fe56_InstrumentSerif-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Inter Display";
+  src: url("https://cdn.prod.website-files.com/6ab10c6812c9a26ecd26fe6f/6ab10c6812c9a26ecd26fe57_Inter-Italic-VariableFont_opsz%2Cwght.ttf") format("truetype");
+  font-weight: 100 900;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Inter Display";
+  src: url("https://cdn.prod.website-files.com/6ab10c6812c9a26ecd26fe6f/6ab10c6812c9a26ecd26fe58_Inter-VariableFont_opsz%2Cwght.ttf") format("truetype");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: Geistmono;
+  src: url("https://cdn.prod.website-files.com/6ab10c6812c9a26ecd26fe6f/6ab10c6812c9a26ecd26fe5b_GeistMono-VariableFont_wght.ttf") format("truetype");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
 /* CSS Reset and Base Styles */
-* {
+:where(*, *::before, *::after) {
   box-sizing: border-box;
   margin: 0;
   padding: 0;
@@ -8,54 +49,58 @@
 :root,
 .light,
 [data-theme="light"],
-html.light {
+html.light,
+.dark,
+[data-theme="dark"],
+html.dark {
   /* ═══════════════════════════════════════════════════
-     SITE STUDIO DESIGN SYSTEM — LIGHT THEME (Warm Editorial)
+     SITE STUDIO DESIGN SYSTEM — WILDXEON LIGHT THEME
+     Crisp White (#FFFFFF), Warm Stone (#F7F7F5), Ash (#EDF1F5) & Brand Orange (#F94406)
      ═══════════════════════════════════════════════════ */
-  --bg-main: #F8F8F6;
+  --bg-main: #F7F7F5;
   --surface-main: #FFFFFF;
-  --surface-secondary: #F1F1EF;
-  --text-primary: #171717;
-  --text-secondary: #666666;
-  --text-muted: #858585;
-  --border-color: #E5E5E2;
+  --surface-secondary: #EDF1F5;
+  --text-primary: #111111;
+  --text-secondary: #52525B;
+  --text-muted: #71717A;
+  --border-color: rgba(17, 17, 17, 0.1);
   --input-bg: #FFFFFF;
-  --btn-primary-bg: #171717;
+  --btn-primary-bg: #F94406;
   --btn-primary-text: #FFFFFF;
 
   /* HSL Component Tokens (for hsl(var(--token)) compatibility) */
-  --background: 60 11% 97.3%;       /* #F8F8F6 */
-  --foreground: 0 0% 9%;            /* #171717 */
+  --background: 60 11% 97%;         /* #F7F7F5 */
+  --foreground: 0 0% 7%;            /* #111111 */
   --card: 0 0% 100%;                /* #FFFFFF */
-  --card-foreground: 0 0% 9%;       /* #171717 */
+  --card-foreground: 0 0% 7%;       /* #111111 */
   --popover: 0 0% 100%;             /* #FFFFFF */
-  --popover-foreground: 0 0% 9%;    /* #171717 */
+  --popover-foreground: 0 0% 7%;    /* #111111 */
   --surface: 0 0% 100%;             /* #FFFFFF */
-  --surface-foreground: 0 0% 9%;
-  --surface-secondary: 60 6% 94.3%; /* #F1F1EF */
-  --sidebar: 60 11% 97.3%;
-  --sidebar-foreground: 0 0% 9%;
-  --sidebar-border: 60 5% 89%;
+  --surface-foreground: 0 0% 7%;
+  --surface-secondary: 210 25% 95%; /* #EDF1F5 */
+  --sidebar: 60 11% 97%;
+  --sidebar-foreground: 0 0% 7%;
+  --sidebar-border: 240 6% 90%;
 
-  --primary: 30 50% 45%;            /* Sophisticated warm wheat on light */
+  --primary: 15 95% 50%;            /* #F94406 Brand Orange */
   --primary-foreground: 0 0% 100%;
-  --secondary: 60 6% 94.3%;         /* #F1F1EF */
-  --secondary-foreground: 0 0% 9%;
-  --muted: 60 6% 94.3%;             /* #F1F1EF */
-  --muted-foreground: 0 0% 40%;     /* #666666 */
-  --accent: 60 6% 91%;              /* #EAEAE7 */
-  --accent-foreground: 0 0% 9%;
+  --secondary: 210 25% 95%;         /* #EDF1F5 */
+  --secondary-foreground: 0 0% 7%;
+  --muted: 210 25% 95%;             /* #EDF1F5 */
+  --muted-foreground: 240 4% 46%;   /* #71717A */
+  --accent: 24 100% 96%;            /* #FFF3ED Soft Coral Tint */
+  --accent-foreground: 15 95% 42%;
   --destructive: 0 72% 51%;         /* #dc2626 */
   --destructive-foreground: 0 0% 100%;
   --error: 0 72% 51%;
   --success: 142 71% 40%;           /* Accessible green */
   --warning: 38 92% 44%;            /* Accessible amber */
   --info: 217 91% 54%;              /* Accessible blue */
-  --border: 60 5% 89%;              /* #E5E5E2 */
-  --input: 60 5% 89%;
-  --ring: 0 0% 9%;
-  --brand: 30 50% 45%;
-  --link: 217 91% 48%;
+  --border: 240 6% 90%;             /* #E4E4E7 */
+  --input: 240 6% 90%;
+  --ring: 15 95% 50%;
+  --brand: 15 95% 50%;
+  --link: 15 95% 46%;
 
   /* Chart tokens */
   --chart-1: 30 70% 50%;
@@ -91,8 +136,10 @@ html.light {
   --neutral-950: #0a0a0c;
 
   /* Typography System */
-  --font-sans: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-  --font-mono: 'Geist Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
+  --fonts--primary-family: "Inter Display", "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --fonts--secondary-family: Instrumentserif, "Instrument Serif", Georgia, serif;
+  --font-sans: "Inter Display", "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: Geistmono, "Geist Mono", "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
   --text-display: clamp(2.5rem, 4vw + 1rem, 3.5rem);
   --text-h1: clamp(1.875rem, 2.5vw + 1rem, 2.25rem);
   --text-h2: clamp(1.375rem, 1.5vw + 1rem, 1.75rem);
@@ -126,73 +173,7 @@ html.light {
   --shadow-md: 0 4px 12px -2px rgba(0, 0, 0, 0.06), 0 2px 6px -1px rgba(0, 0, 0, 0.04);
   --shadow-lg: 0 12px 28px -4px rgba(0, 0, 0, 0.08), 0 4px 12px -2px rgba(0, 0, 0, 0.04);
   --hero-glow: radial-gradient(ellipse 80% 50% at 50% -20%, rgba(200, 150, 102, 0.10), transparent);
-  --card-glow: radial-gradient(ellipse 80% 80% at 50% -40%, rgba(200, 150, 102, 0.04), transparent);
-}
-
-.dark,
-[data-theme="dark"],
-html.dark {
-  /* ═══════════════════════════════════════════════════
-     SITE STUDIO DESIGN SYSTEM — DARK THEME (Sophisticated Obsidian)
-     ═══════════════════════════════════════════════════ */
-  --bg-main: #101114;
-  --surface-main: #18191D;
-  --surface-secondary: #1F2025;
-  --text-primary: #FAFAFA;
-  --text-secondary: #A1A1AA;
-  --text-muted: #85858F;
-  --border-color: #303137;
-  --input-bg: #1C1D21;
-  --btn-primary-bg: #F4F4F5;
-  --btn-primary-text: #171717;
-
-  /* HSL Component Tokens */
-  --background: 225 11% 7%;         /* #101114 */
-  --foreground: 0 0% 98%;           /* #FAFAFA */
-  --card: 228 9% 10.4%;             /* #18191D */
-  --card-foreground: 0 0% 98%;      /* #FAFAFA */
-  --popover: 228 9% 10.4%;          /* #18191D */
-  --popover-foreground: 0 0% 98%;   /* #FAFAFA */
-  --surface: 228 9% 10.4%;          /* #18191D */
-  --surface-foreground: 0 0% 98%;
-  --surface-secondary: 230 9% 13%;  /* #1F2025 */
-  --sidebar: 225 11% 7%;
-  --sidebar-foreground: 0 0% 98%;
-  --sidebar-border: 231 6% 20%;
-
-  --primary: 30 50% 59%;            /* #c89666 wheat gold */
-  --primary-foreground: 0 0% 4%;
-  --secondary: 230 9% 13%;          /* #1F2025 */
-  --secondary-foreground: 0 0% 98%;
-  --muted: 230 9% 13%;              /* #1F2025 */
-  --muted-foreground: 240 5% 65%;   /* #A1A1AA */
-  --accent: 230 9% 16%;
-  --accent-foreground: 0 0% 98%;
-  --destructive: 0 63% 50%;
-  --destructive-foreground: 0 0% 100%;
-  --error: 0 63% 50%;
-  --success: 142 70% 45%;
-  --warning: 38 92% 50%;
-  --info: 217 91% 60%;
-  --border: 231 6% 20%;             /* #303137 */
-  --input: 228 8% 14%;              /* #1C1D21 */
-  --ring: 30 50% 59%;
-  --brand: 30 50% 59%;
-  --link: 217 91% 68%;
-
-  /* Chart tokens */
-  --chart-1: 30 65% 60%;
-  --chart-2: 217 91% 65%;
-  --chart-3: 142 70% 50%;
-  --chart-4: 280 65% 65%;
-  --chart-5: 340 75% 65%;
-
-  /* Shadows & Glows */
-  --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.3);
-  --shadow-md: 0 4px 14px -2px rgba(0, 0, 0, 0.45);
-  --shadow-lg: 0 16px 36px -4px rgba(0, 0, 0, 0.65);
-  --hero-glow: radial-gradient(ellipse 80% 50% at 50% -20%, rgba(200, 150, 102, 0.12), transparent);
-  --card-glow: radial-gradient(ellipse 80% 80% at 50% -40%, rgba(200, 150, 102, 0.05), transparent);
+  --card-glow: radial-gradient(ellipse 80% 80% at 50% -40%, rgba(249, 68, 6, 0.04), transparent);
 }
 
 * {
@@ -205,7 +186,7 @@ textarea {
   color: inherit;
 }
 
-button {
+:where(button) {
   background-color: transparent;
   background-image: none;
   border: none;
@@ -240,8 +221,8 @@ body {
   transition: background-color 0.25s ease, color 0.25s ease;
 }
 
-/* Suppress all browser default purple/violet visited link styling */
-a, a:visited, a:active {
+/* Suppress browser default purple visited styling while keeping utility colors higher specificity */
+:where(a, a:visited, a:active) {
   color: inherit;
   text-decoration: none;
 }
@@ -287,16 +268,16 @@ a, a:visited, a:active {
   border: 1px solid hsl(var(--border) / 0.85);
 }
 
-/* Gradient text — crisp white to medium dark wheat */
+/* Gradient text — crisp WildXeon brand orange on light background */
 .gradient-text {
-  background: linear-gradient(135deg, #ffffff 0%, #d4a373 60%, #c89666 100%);
+  background: linear-gradient(135deg, #f94406 0%, #ff6b2b 55%, #ff8a4c 100%);
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
   background-clip: text;
 }
 
 .gradient-text-gold {
-  background: linear-gradient(135deg, #ffffff 0%, #dfb180 40%, #c89666 100%);
+  background: linear-gradient(135deg, #111111 0%, #f94406 60%, #ff6b2b 100%);
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
   background-clip: text;
@@ -1338,4 +1319,24 @@ a, a:visited, a:active {
 
 .animate-glow {
   animation: glow 2s ease-in-out infinite alternate;
+}
+
+/* Crisp compact Sonner toast styling */
+[data-sonner-toast] {
+  max-width: 430px !important;
+  border-radius: 14px !important;
+  box-shadow: 0 14px 36px rgba(17, 17, 17, 0.12) !important;
+}
+
+[data-sonner-toast] [data-title] {
+  font-size: 0.84rem !important;
+  font-weight: 650 !important;
+  line-height: 1.35 !important;
+}
+
+[data-sonner-toast] [data-description] {
+  font-size: 0.78rem !important;
+  line-height: 1.45 !important;
+  opacity: 0.9 !important;
+  overflow-wrap: anywhere;
 }
