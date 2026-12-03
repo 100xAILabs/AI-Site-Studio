@@ -636,6 +636,19 @@ export const dispatchLiveContentUpdate = (sectionId, key, value, prevValue = nul
   }
 };
 
+function resolvePreviewAccessUrl(value) {
+  if (typeof value !== "string" || !value.trim()) return "";
+  try {
+    // The backend can return a root-relative capability URL. Resolve it against
+    // the API host so the preview iframe does not accidentally request it from
+    // the frontend dev server (which produces an empty SPA shell).
+    const apiOrigin = new URL(API_BASE, window.location.origin).origin;
+    return new URL(value, `${apiOrigin}/`).toString();
+  } catch (_) {
+    return value;
+  }
+}
+
 export default function PreviewPage() {
   const navigate = useNavigate();
   const location = useLocation();
@@ -655,22 +668,36 @@ export default function PreviewPage() {
   const authToken = useAuthStore((s) => s.token);
   const user = useAuthStore((s) => s.user);
   const [previewAccessUrl, setPreviewAccessUrl] = useState("");
+  const [previewAccessError, setPreviewAccessError] = useState("");
+  const [previewAccessRetry, setPreviewAccessRetry] = useState(0);
   const [userTokens, setUserTokens] = useState(user?.ai_credits ?? 0);
   const [showTokensDepletedModal, setShowTokensDepletedModal] = useState(false);
 
   useEffect(() => {
     let active = true;
     setPreviewAccessUrl("");
+    setPreviewAccessError("");
     if (!effectiveTemplateId || effectiveTemplateId === "default" || !authToken) {
+      if (effectiveTemplateId && effectiveTemplateId !== "default" && !authToken) {
+        setPreviewAccessError("Your sign-in session is missing. Sign in again to load this live preview.");
+      }
       return () => { active = false; };
     }
     api.previewAccess(effectiveTemplateId, authToken)
       .then((result) => {
-        if (active) setPreviewAccessUrl(result?.url || "");
+        if (!active) return;
+        const url = resolvePreviewAccessUrl(result?.url);
+        if (!url) {
+          setPreviewAccessError("The preview service did not return a preview address.");
+          return;
+        }
+        setPreviewAccessUrl(url);
       })
-      .catch(() => {});
+      .catch((error) => {
+        if (active) setPreviewAccessError(error?.message || "Could not authorize the live preview. Please retry.");
+      });
     return () => { active = false; };
-  }, [effectiveTemplateId, authToken]);
+  }, [effectiveTemplateId, authToken, previewAccessRetry]);
 
   useEffect(() => {
     if (typeof user?.ai_credits === "number") {
@@ -2303,11 +2330,14 @@ export default function PreviewPage() {
 
   const detectedFrameworkParam = (templateData?.framework || "").toLowerCase();
   // Keep liveServerUrl completely stable during keystrokes and color changes to eliminate automatic canvas refreshing
+  const previewAccessBase = previewAccessUrl
+    ? `${previewAccessUrl.replace(/\/+$/, "")}/`
+    : "";
   const previewBase = previewAccessUrl
-    ? `${previewAccessUrl}${pageRouteParam ? `${String(pageRouteParam).replace(/^\/+/, "")}` : ""}`
-    : `${API_BASE}/preview/live/${effectiveTemplateId}${pageRouteParam ? `/${pageRouteParam}` : "/"}`;
+    ? `${previewAccessBase}${String(pageRouteParam || "").replace(/^\/+/, "")}`
+    : "";
   const liveServerUrl = effectiveTemplateId && effectiveTemplateId !== "default"
-    ? `${previewBase}?v=${iframeKey}${stableColorForIframeRef.current ? `&primaryColor=${encodeURIComponent(stableColorForIframeRef.current)}` : ""}${detectedFrameworkParam ? `&framework=${encodeURIComponent(detectedFrameworkParam)}` : ""}`
+    ? (previewBase ? `${previewBase}?v=${iframeKey}${stableColorForIframeRef.current ? `&primaryColor=${encodeURIComponent(stableColorForIframeRef.current)}` : ""}${detectedFrameworkParam ? `&framework=${encodeURIComponent(detectedFrameworkParam)}` : ""}` : null)
     : null;
 
   return (
@@ -3140,21 +3170,48 @@ export default function PreviewPage() {
                   {/* ── Screen Content Viewport (PERSISTENT IFRAME - NEVER RELOADS ON RESIZE) ── */}
                   <div
                     className={cn(
-                      "w-full h-full overflow-hidden bg-white transition-all duration-300 flex-1",
+                      "w-full h-full min-h-0 overflow-hidden bg-white transition-all duration-300 flex-1",
                       canvasViewport === "mobile" && "pt-8 pb-3",
                       canvasViewport === "tablet" && "pb-2",
                       canvasViewport === "desktop" && "p-0 m-0"
                     )}
                   >
-                    {viewMode === "live" && liveServerUrl ? (
-                      <iframe
-                        key={`${iframeKey}-${activePage}`}
-                        src={liveServerUrl}
-                        title="Live Demo Preview"
-                        sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox"
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full border-none bg-white"
-                      />
+                    {viewMode === "live" ? (
+                      liveServerUrl ? (
+                        <iframe
+                          key={`${iframeKey}-${activePage}`}
+                          src={liveServerUrl}
+                          title="Live Demo Preview"
+                          sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox"
+                          referrerPolicy="no-referrer"
+                          className="block h-full min-h-0 w-full flex-1 border-none bg-white"
+                          style={{ display: "block", width: "100%", height: "100%", minHeight: "100%" }}
+                        />
+                      ) : (
+                        <div className="w-full h-full flex items-center justify-center bg-slate-50 p-6">
+                          <div className="max-w-md text-center rounded-2xl border border-slate-200 bg-white p-6 shadow-lg">
+                            {previewAccessError ? (
+                              <>
+                                <AlertCircle className="mx-auto mb-3 h-8 w-8 text-rose-500" />
+                                <h3 className="text-base font-bold text-slate-900">Live preview could not be opened</h3>
+                                <p className="mt-2 text-sm text-slate-600">{previewAccessError}</p>
+                                <button
+                                  type="button"
+                                  onClick={() => setPreviewAccessRetry((attempt) => attempt + 1)}
+                                  className="mt-4 inline-flex items-center gap-2 rounded-lg bg-orange-600 px-4 py-2 text-sm font-semibold text-white hover:bg-orange-700"
+                                >
+                                  <RefreshCw className="h-4 w-4" /> Retry preview
+                                </button>
+                              </>
+                            ) : (
+                              <>
+                                <RefreshCw className="mx-auto mb-3 h-7 w-7 animate-spin text-orange-600" />
+                                <p className="text-sm font-medium text-slate-700">Preparing your live preview…</p>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      )
                     ) : (
                       <div className="w-full h-full overflow-y-auto">
                         {renderDesignedOutputView(currentSection.id, currentProps)}

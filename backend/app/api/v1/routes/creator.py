@@ -1426,7 +1426,9 @@ async def get_creator_customers(
             "created_at": u.created_at.isoformat() if u.created_at else None,
             "is_buyer": False,
             "orders_count": 0,
-            "total_spent": 0.0,
+            # Keep the accumulator type consistent with OrderItem.price, which
+            # is Decimal-backed. A registered client may also be a buyer.
+            "total_spent": Decimal("0.00"),
             "templates_owned": [],
             "source": "Registered Client"
         }
