@@ -187,7 +187,11 @@ async def verify_payment_signature(
     summary="Process Payment Gateway Webhook",
     description="Receives raw webhook events, validates cryptographic signatures, and guarantees idempotency.",
 )
-async def process_payment_webhook(provider: str, request: Request):
+async def process_payment_webhook(
+    provider: str,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
     raw_body = await request.body()
     headers_dict = dict(request.headers)
 
@@ -196,6 +200,7 @@ async def process_payment_webhook(provider: str, request: Request):
             provider=provider.lower().strip(),
             raw_body=raw_body,
             headers=headers_dict,
+            db=db,
         )
         return ScaffoldWebhookResponse(
             status=res.get("status", "processed"),
@@ -205,9 +210,20 @@ async def process_payment_webhook(provider: str, request: Request):
             amount=res.get("amount"),
             provider=provider,
         )
-    except Exception as exc:
-        logger.error(f"Webhook processing error for provider '{provider}': {exc}")
+    except PaymentConfigurationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc),
+        ) from exc
+    except (ValueError, KeyError, TypeError) as exc:
+        logger.warning(f"Webhook validation error for provider '{provider}': {exc}")
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Webhook verification failed: {str(exc)}",
-        )
+        ) from exc
+    except Exception as exc:
+        logger.exception(f"Internal webhook processing error for provider '{provider}': {exc}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Webhook processing failed internally.",
+        ) from exc

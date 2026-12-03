@@ -137,7 +137,7 @@ export default function RetailTemplateModal({
     } catch (err) {
       console.error("Retail listing error:", err);
       setErrorMsg(
-        err?.response?.data?.detail ||
+        err?.data?.detail || err?.detail ||
         err?.message ||
         "Could not list template for retail. Please check your connection and try again."
       );

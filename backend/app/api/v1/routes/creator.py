@@ -6,13 +6,14 @@ and dedicated branded storefront on our domain (/creator/{slug}).
 import re
 import uuid
 import logging
+from decimal import Decimal
 from urllib.parse import urlsplit
 from typing import Optional
 from datetime import datetime, timezone
 
 logger = logging.getLogger(__name__)
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel
 from sqlalchemy import select, func, and_, or_, cast, String
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -34,6 +35,13 @@ from app.schemas.creator import (
     RazorpayProvisionRequest,
     StripeConnectProvisionRequest,
     GatewayConnectResponse,
+    CreatorContactRequest,
+)
+from app.schemas.email import ContactSubmissionResponse
+from app.services.email_engine import (
+    email_engine,
+    AntiSpamGuard,
+    global_contact_rate_limiter,
 )
 from app.schemas.template import TemplateResponse
 from app.core.redis import cache_delete_pattern
@@ -692,8 +700,8 @@ async def check_slug_availability(
             "reason": f"'{clean_slug}' is a reserved platform keyword.",
         }
 
-    # Check database
-    query = select(User.id).where(User.creator_store_slug == clean_slug)
+    # Check database (case-insensitive)
+    query = select(User.id).where(func.lower(User.creator_store_slug) == clean_slug)
     if current_user:
         query = query.where(User.id != current_user.id)
 
@@ -738,7 +746,7 @@ async def update_creator_profile(
 
     existing = await db.scalar(
         select(User.id).where(
-            User.creator_store_slug == clean_slug,
+            func.lower(User.creator_store_slug) == clean_slug,
             User.id != current_user.id
         )
     )
@@ -1050,6 +1058,7 @@ async def update_creator_profile(
         await db.commit()
         await db.refresh(current_user)
         await cache_delete_pattern("templates:*")
+        await cache_delete_pattern("template:*")
         return _build_creator_profile_response(current_user, stripe_onboarding_url=stripe_onboarding_url)
 
     current_user.storefront_distribution = dist
@@ -1064,27 +1073,16 @@ async def update_creator_profile(
     await db.commit()
     await db.refresh(current_user)
 
-    # Invalidate cached template queries if any
+    # Invalidate cached template list and individual template responses carrying seller slug
     await cache_delete_pattern("templates:*")
+    await cache_delete_pattern("template:*")
 
     return _build_creator_profile_response(current_user, stripe_onboarding_url=stripe_onboarding_url)
 
 
-@router.get("/storefront/{slug}", response_model=CreatorPublicStorefrontResponse)
-async def get_public_creator_storefront(
-    slug: str,
-    current_user: Optional[User] = Depends(get_current_user_optional),
-    db: AsyncSession = Depends(get_db),
-):
-    """
-    Public Endpoint: Get dedicated creator storefront data on our domain (/creator/{slug}).
-    Returns creator branding, bio, stats, and all their published templates.
-    """
+async def _resolve_creator_by_slug(db: AsyncSession, slug: str) -> tuple[str, User]:
+    """Resolve a creator User record from a storefront slug, username, or UUID."""
     clean_slug = slug.strip().lower()
-
-    # A claimed storefront URL resolves only through its current active slug.
-    # Username lookup remains available only for sellers who have not claimed a
-    # storefront, so a renamed slug cannot stay live through the old username.
     query = select(User).where(
         (
             (func.lower(User.creator_store_slug) == clean_slug)
@@ -1098,7 +1096,6 @@ async def get_public_creator_storefront(
     creator = await db.scalar(query)
 
     if not creator:
-        # Fallback check if clean_slug is uuid
         try:
             u_id = uuid.UUID(clean_slug)
             creator = await db.scalar(select(User).where(User.id == u_id))
@@ -1110,6 +1107,20 @@ async def get_public_creator_storefront(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Creator storefront '{clean_slug}' not found on this domain.",
         )
+    return clean_slug, creator
+
+
+@router.get("/storefront/{slug}", response_model=CreatorPublicStorefrontResponse)
+async def get_public_creator_storefront(
+    slug: str,
+    current_user: Optional[User] = Depends(get_current_user_optional),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Public Endpoint: Get dedicated creator storefront data on our domain (/creator/{slug}).
+    Returns creator branding, bio, stats, and all their published templates.
+    """
+    clean_slug, creator = await _resolve_creator_by_slug(db, slug)
 
     # Fetch this creator's published templates
     stmt = (
@@ -1293,6 +1304,81 @@ async def get_public_creator_storefront(
     )
 
 
+@router.post("/storefront/{slug}/contact", response_model=ContactSubmissionResponse)
+async def submit_creator_storefront_contact(
+    slug: str,
+    payload: CreatorContactRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Public Endpoint: Send a direct inquiry email to a creator's storefront support inbox
+    and email a confirmation receipt to the sender.
+    """
+    forwarded = request.headers.get("x-forwarded-for", "")
+    client_ip = (
+        forwarded.split(",")[0].strip()
+        if forwarded
+        else (request.headers.get("x-real-ip") or (request.client.host if request.client else "127.0.0.1"))
+    )
+
+    is_valid, spam_error = AntiSpamGuard.validate_submission(
+        honeypot_value=payload.website,
+        form_loaded_at=payload.form_loaded_at,
+        min_seconds=1.0,
+    )
+    if not is_valid:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=spam_error)
+
+    clean_slug, creator = await _resolve_creator_by_slug(db, slug)
+
+    if not global_contact_rate_limiter.is_allowed(f"storefront:{clean_slug}:{client_ip}"):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many inquiries sent. Please wait a minute before trying again.",
+        )
+
+    recipient_email = (creator.creator_support_email or creator.email or "").strip()
+    if not recipient_email or "@" not in recipient_email:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="This creator does not have a support email configured yet.",
+        )
+
+    brand_name = creator.creator_brand_name or creator.full_name or creator.username or "Creator Storefront"
+    purpose = (payload.purpose or "Template Customization").strip()
+    subject = (payload.subject or "").strip() or purpose
+
+    admin_res, cust_res = await email_engine.send_contact_inquiry(
+        sender_name=payload.name.strip(),
+        sender_email=str(payload.email).strip(),
+        subject=subject,
+        message=payload.message.strip(),
+        recipient_email=recipient_email,
+        site_name=f"{brand_name} Storefront",
+        metadata={
+            "purpose": purpose,
+            "storefront": f"@{creator.creator_store_slug or clean_slug}",
+        },
+    )
+
+    if not admin_res.success:
+        logger.error(f"Storefront contact email failed for @{clean_slug}: {admin_res.error}")
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Failed to send inquiry email ({admin_res.error}).",
+        )
+
+    return ContactSubmissionResponse(
+        success=True,
+        status="sent",
+        message=f"Inquiry sent to {brand_name}! A confirmation has been emailed to {payload.email}.",
+        provider=admin_res.provider,
+        message_id=admin_res.message_id,
+        customer_confirmation_sent=bool(cust_res and cust_res.success),
+    )
+
+
 @router.get("/customers")
 async def get_creator_customers(
     current_user: User = Depends(get_current_user),
@@ -1359,20 +1445,22 @@ async def get_creator_customers(
                 "created_at": u.created_at.isoformat() if u.created_at else None,
                 "is_buyer": True,
                 "orders_count": 0,
-                "total_spent": 0.0,
+                "total_spent": Decimal("0.00"),
                 "templates_owned": [],
                 "source": "Template Buyer"
             }
         c = customers_map[u_id]
         c["is_buyer"] = True
         c["orders_count"] += 1
-        c["total_spent"] += float(item.price or 0)
+        c["total_spent"] += Decimal(str(item.price or 0))
         tmpl_title = tmpl.title if tmpl else "Template"
         if tmpl_title not in c["templates_owned"]:
             c["templates_owned"].append(tmpl_title)
 
     customers_list = list(customers_map.values())
     customers_list.sort(key=lambda x: (x["total_spent"], x["orders_count"]), reverse=True)
+    for customer in customers_list:
+        customer["total_spent"] = float(customer["total_spent"].quantize(Decimal("0.01")))
 
     return {
         "creator_brand_name": current_user.creator_brand_name or current_user.username,

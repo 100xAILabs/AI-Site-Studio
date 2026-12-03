@@ -203,3 +203,14 @@ class CreatorPublicStorefrontResponse(BaseModel):
     payment_options: Optional[Dict[str, Any]] = None
     stats: CreatorStats
     templates: List[TemplateResponse] = []
+
+
+class CreatorContactRequest(BaseModel):
+    """Public contact inquiry submitted to a creator's storefront."""
+    name: str = Field(..., min_length=1, max_length=120, description="Sender full name")
+    email: EmailStr = Field(..., description="Sender email address")
+    purpose: Optional[str] = Field("Template Customization", max_length=120, description="Inquiry purpose")
+    subject: Optional[str] = Field(None, max_length=200, description="Optional custom subject")
+    message: str = Field(..., min_length=3, max_length=5000, description="Inquiry message")
+    website: Optional[str] = Field(None, description="Honeypot field — MUST BE EMPTY")
+    form_loaded_at: Optional[float] = Field(None, description="Timestamp when form was loaded")

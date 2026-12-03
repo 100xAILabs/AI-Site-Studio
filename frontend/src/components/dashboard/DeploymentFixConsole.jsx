@@ -32,10 +32,9 @@ import { api } from "../../lib/api";
 import "./DeploymentFixConsole.css";
 
 const AI_MODEL_OPTIONS = [
-  { id: "gemini-1.5-flash", name: "⚡ High-Speed Automated Engine", desc: "Ultra-fast, high-precision copywriting (Recommended)" },
-  { id: "gemini-1.5-pro", name: "🧠 Advanced Logic & Restructure Engine", desc: "Deep reasoning, complex page restructure & rich copy" },
-  { id: "gpt-4o", name: "✨ Creative Conversion Engine", desc: "Creative marketing and persuasive conversion copy" },
-  { id: "ollama", name: "💻 Local Engine / Private Compute", desc: "Private local GPU model execution" },
+  { id: "studio-fast", name: "⚡ Site Studio Fast Engine", desc: "Ultra-fast, high-precision copywriting (Recommended)" },
+  { id: "studio-pro", name: "🧠 Site Studio Pro Engine", desc: "Deep reasoning, complex page restructure & rich copy" },
+  { id: "studio-conversion", name: "✨ Creative Conversion Engine", desc: "Creative marketing and persuasive conversion copy" },
 ];
 
 const QUICK_AI_PROMPTS = [
@@ -72,7 +71,7 @@ export default function DeploymentFixConsole({
   const [iframeKey, setIframeKey] = useState(1);
 
   // AI Prompt & Model State
-  const [selectedModel, setSelectedModel] = useState("gemini-1.5-flash");
+  const [selectedModel, setSelectedModel] = useState("studio-fast");
   const [aiPromptInput, setAiPromptInput] = useState("");
   const [isAiGenerating, setIsAiGenerating] = useState(false);
 

@@ -20,6 +20,7 @@ from typing import Dict, Any, Tuple, Optional, List
 import httpx
 
 from app.core.config import settings
+from app.core.safe_copy import copytree_without_symlinks
 from app.services.deployment_providers.base import DeploymentProvider, DeploymentTarget
 
 logger = logging.getLogger("app.services.deployment_providers.docker")
@@ -215,7 +216,7 @@ volumes:
 
         # Copy backend service
         if (p_source / "backend").is_dir():
-            shutil.copytree(
+            copytree_without_symlinks(
                 p_source / "backend",
                 bundle_stage / "backend",
                 ignore=shutil.ignore_patterns(".venv", "venv", "__pycache__", "*.pyc"),
@@ -232,7 +233,7 @@ volumes:
         ]
         chosen_dist = next((d for d in dist_candidates if d.is_dir() and (d / "index.html").exists()), None)
         if chosen_dist:
-            shutil.copytree(chosen_dist, bundle_stage / "dist", dirs_exist_ok=True)
+            copytree_without_symlinks(chosen_dist, bundle_stage / "dist", dirs_exist_ok=True)
             logs.append(f"✓ Embedded frontend static distribution from {chosen_dist.name}.")
         else:
             # Fallback index.html
@@ -269,12 +270,12 @@ volumes:
 
             # Copy frontend dist
             stage_dir = version_dist.parent / f".dist-stage-{uuid.uuid4().hex}"
-            shutil.copytree(artifact_path, stage_dir)
+            copytree_without_symlinks(artifact_path, stage_dir)
             os.replace(stage_dir, version_dist)
 
             # Copy to current active directory atomically
             current_stage = site_dir / f".current-stage-{uuid.uuid4().hex}"
-            shutil.copytree(version_dist, current_stage)
+            copytree_without_symlinks(version_dist, current_stage)
             self._activate_directory(current_stage, current_dir)
 
             live_url = f"{self.base_url}/sites/{site_id}/"
@@ -340,7 +341,7 @@ volumes:
 
         current_dir = _DEPLOYMENTS_ROOT / site_id / "current"
         stage_dir = _DEPLOYMENTS_ROOT / site_id / f".rollback-stage-{uuid.uuid4().hex}"
-        shutil.copytree(version_dir, stage_dir)
+        copytree_without_symlinks(version_dir, stage_dir)
         self._activate_directory(stage_dir, current_dir)
 
         live_url = f"{self.base_url}/sites/{site_id}/"

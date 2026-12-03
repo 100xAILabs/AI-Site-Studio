@@ -11,27 +11,26 @@ import {
   Server,
   Layers,
   ShieldCheck,
-  ShoppingCart,
+  Download,
+  Loader2,
 } from "lucide-react";
 import Navbar from "@/components/layout/Navbar";
 import { useAppAuth } from "@/lib/auth";
-import { api, API_URL } from "@/lib/api";
+import { api } from "@/lib/api";
 import { useStudioBuildStore } from "@/store/studioBuildStore";
-import { useCartStore } from "@/store";
 import { toast } from "sonner";
 import "./Launch.css";
 
 function StudioLaunchPage() {
   const [searchParams] = useSearchParams();
-  const navigate = useNavigate();
   const { getToken } = useAppAuth();
   const buildStore = useStudioBuildStore();
-  const addItem = useCartStore((s) => s.addItem);
 
   const templateId = searchParams.get("template") || localStorage.getItem("last_studio_template_id") || "";
   const buildId = searchParams.get("build") || "";
 
   const [loading, setLoading] = useState(true);
+  const [downloading, setDownloading] = useState(false);
   const [template, setTemplate] = useState(null);
 
   // Persist template ID to localStorage for seamless returns
@@ -116,56 +115,27 @@ function StudioLaunchPage() {
   const editorUrl = `/preview?template=${encodeURIComponent(targetIdentifier)}&mode=live${buildId ? `&build=${encodeURIComponent(buildId)}` : ""}`;
   const deployUrl = `/studio/deploy?template=${encodeURIComponent(targetIdentifier)}${buildId ? `&build=${encodeURIComponent(buildId)}` : ""}`;
 
-  // Classified Token-based Price Calculation (Tokens used + 20% interest + taxes)
-  const calculateClassifiedPrice = () => {
-    // 1. Determine tokens used to create template
-    const tokenCount = Number(effectiveTemplate?.changelog?.token_usage)
-      || Number(effectiveTemplate?.token_usage)
-      || ((effectiveTemplate?.pages_count || 1) * 6500) + 4000;
-
-    // 2. Base token cost ($1.25 per 1,000 tokens)
-    const baseCost = Number(((tokenCount / 1000) * 1.25).toFixed(2));
-
-    // 3. 20% Interest (platform markup)
-    const interest20 = Number((baseCost * 0.20).toFixed(2));
-
-    // 4. Taxes (10% standard tax)
-    const taxAmount = Number(((baseCost + interest20) * 0.10).toFixed(2));
-
-    // 5. Total classified price
-    const computedTotal = Number(Math.max(19.00, baseCost + interest20 + taxAmount).toFixed(2));
-
-    // If template has a stored non-zero price, honor it, otherwise use computed
-    const finalPrice = Number(effectiveTemplate?.price) > 0 ? Number(effectiveTemplate.price) : computedTotal;
-
-    return {
-      price: finalPrice,
-      tokenCount,
-      baseCost,
-      interest20,
-      taxAmount,
-    };
-  };
-
-  // Handle Buy Template: Add to Cart and navigate to Cart/Checkout (Price is revealed in Cart)
-  const handleBuyTemplate = () => {
-    const pricing = calculateClassifiedPrice();
-
-    addItem({
-      templateId: effectiveTemplate.id,
-      title: effectiveTemplate.title,
-      price: pricing.price,
-      price_currency: effectiveTemplate.price_currency || "USD",
-      thumbnail: effectiveTemplate.thumbnail_url || "https://images.unsplash.com/photo-1460925895917-afdab827c52f?auto=format&fit=crop&w=1200&q=85",
-      token_usage: pricing.tokenCount,
-      base_cost: pricing.baseCost,
-      interest_rate: "20%",
-      interest_fee: pricing.interest20,
-      taxes_amount: pricing.taxAmount,
-    });
-
-    toast.success("Template added to cart! Redirecting to checkout…");
-    navigate("/checkout");
+  // Direct source code download for all users (no purchase gate)
+  const handleDownloadWebsite = async () => {
+    if (!targetIdentifier || downloading) return;
+    setDownloading(true);
+    try {
+      const token = await getToken();
+      const safeSlug = String(effectiveTemplate?.slug || siteTitle || "studio-website")
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, "-")
+        .replace(/^-+|-+$/g, "") || "studio-website";
+      await api.download(
+        `/templates/${encodeURIComponent(targetIdentifier)}/download-package?format=zip&license=regular`,
+        token || undefined,
+        `${safeSlug}.zip`
+      );
+      toast.success("Website source ZIP downloaded!");
+    } catch (err) {
+      toast.error(err?.message || "Could not download website source ZIP. Please try again.");
+    } finally {
+      setDownloading(false);
+    }
   };
 
   return (
@@ -224,30 +194,25 @@ function StudioLaunchPage() {
               <span>100% Mobile Responsive</span>
             </span>
             <span className="launch-meta-pill">
-              {effectiveTemplate?.changelog?.is_white_label ? (
-                <span className="text-emerald-400 font-bold flex items-center gap-1">
-                  ✦ Zero Watermark (Pro White-Label)
-                </span>
-              ) : (
-                <span className="text-amber-300 font-medium flex items-center gap-1" title="Includes embedded attribution and watermark-license.html">
-                  Standard Edition (Watermarked)
-                </span>
-              )}
+              <span className="text-emerald-600 font-bold flex items-center gap-1">
+                ✦ Full Source Code Included
+              </span>
             </span>
           </div>
 
           {/* Primary Action Buttons Stack */}
           <div className="launch-actions-stack">
-            {/* 1. Buy Template Button (Amount hidden on button; price calculated & revealed in Cart) */}
+            {/* 1. Download Source Code ZIP (Available directly to all users) */}
             <button
               type="button"
-              onClick={handleBuyTemplate}
+              onClick={handleDownloadWebsite}
+              disabled={downloading || !targetIdentifier}
               className="launch-btn-buy"
-              title="Add template to cart and proceed to checkout"
+              title="Download full website source code ZIP"
             >
-              <ShoppingCart size={17} />
-              <span>Buy Template &amp; Commercial License</span>
-              <ArrowRight size={16} />
+              {downloading ? <Loader2 size={17} className="animate-spin" /> : <Download size={17} />}
+              <span>{downloading ? "Preparing Website ZIP…" : "Download Source Code"}</span>
+              {!downloading && <ArrowRight size={16} />}
             </button>
 
             {/* 2. Deploy Website (Directly opens Cloud Deploy view) */}

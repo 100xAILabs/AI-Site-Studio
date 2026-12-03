@@ -136,6 +136,8 @@ async def test_direct_return_and_webhook_grant_once(auth_client: AsyncClient, db
         "mode": "subscription",
         "status": "complete",
         "payment_status": "paid",
+        "amount_total": 1900,
+        "currency": "usd",
         "customer": "cus_grant_once_123",
         "subscription": "sub_grant_once_123",
         "metadata": {"user_id": my_user_id, "purchase_type": "user_subscription", "plan_id": "pro"},

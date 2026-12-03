@@ -400,7 +400,7 @@ async def get_order(
         item_title = order.notes or "Official AI Site Studio License Package"
         if order.extra_metadata and order.extra_metadata.get("type") == "ai_credits":
             credits = order.extra_metadata.get("credits_to_add", "")
-            item_title = f"AI Gemini Compute Pack (+{credits} Credits)"
+            item_title = f"Site Studio AI Compute Pack (+{credits} Credits)"
         elif order.extra_metadata and order.extra_metadata.get("type") == "subscription_plan":
             plan_id = order.extra_metadata.get("plan_id", "Pro")
             item_title = f"Site Studio Subscription: {str(plan_id).title()}"

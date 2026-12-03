@@ -5,17 +5,18 @@ AI routes — content generation, SEO, color palettes, template recommendations.
 from typing import List, Optional
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
-from app.core.dependencies import get_current_user
-from app.core.request_limits import enforce_user_limit
+from app.core.dependencies import get_current_user, get_current_user_optional
+from app.core.request_limits import enforce_key_limit, enforce_user_limit
 from app.models.user import User
 from app.services.ai_service import ai_service
 from app.services.entitlement_service import EntitlementService
+from app.services.support_assistant import generate_support_response
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -195,64 +196,69 @@ async def recommend_templates(
         raise HTTPException(status_code=500, detail=f"AI Service error: {str(e)}")
 
 
+class ChatTurn(BaseModel):
+    role: str = Field(default="user", max_length=20)
+    content: str = Field(min_length=1, max_length=2000)
+
+
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
+    history: List[ChatTurn] = Field(default_factory=list, max_length=12)
+    current_path: Optional[str] = Field(default=None, max_length=300)
+    page_title: Optional[str] = Field(default=None, max_length=200)
+    include_audio: bool = Field(default=False)
 
 
 @router.post("/chat")
 async def chat_assistant(
+    http_request: Request,
     request: ChatRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: Optional[User] = Depends(get_current_user_optional),
     db: AsyncSession = Depends(get_db),
 ):
-    """Chat with the AI Site Studio assistant."""
-    await enforce_user_limit(str(current_user.id), "ai-chat")
-    ent_svc, cost, allocation = await _reserve_ai_credits(
-        db, current_user, "conversational_edit", {"message_len": len(request.message)}
-    )
+    """Context-aware support concierge for Site Studio visitors, buyers, and creators."""
+    from app.core.request_utils import get_client_ip
+    client_ip = get_client_ip(http_request)
+    subject = f"support-user:{current_user.id}" if current_user else f"support-ip:{client_ip}"
+    await enforce_key_limit(subject, "ai-chat", limit=40, window_seconds=900)
+    if not current_user:
+        await enforce_key_limit("anonymous-ai-chat-global", "ai-chat", limit=1000, window_seconds=3600)
 
-    try:
-        res = await ai_service.chat_with_assistant(
-            message=request.message,
-        )
-        
-        # Generate audio for the reply in the same request to optimize latency
+    res = await generate_support_response(
+        db=db,
+        ai_service=ai_service,
+        message=request.message,
+        history=[{"role": t.role, "content": t.content} for t in request.history],
+        current_path=request.current_path,
+        page_title=request.page_title,
+        current_user=current_user,
+    )
+    res["audio"] = None
+
+    # Only synthesize spoken server audio when voice playback is explicitly active.
+    if request.include_audio and current_user:
         tts_reservation = None
         try:
             tts_reservation = await _reserve_ai_credits(
                 db, current_user, "text_to_speech", {"source": "chat_reply"}
             )
-            audio_data = await ai_service.generate_speech(text=res["reply"])
+            spoken = res.get("spoken_summary") or res["reply"]
+            audio_data = await ai_service.generate_speech(text=spoken)
             import base64
             res["audio"] = base64.b64encode(audio_data).decode("utf-8")
         except HTTPException:
-            # The text reply is already available; audio is optional and separately metered.
             if tts_reservation:
-                await _refund_failed_ai_call(db, tts_reservation[0], current_user, "text_to_speech", tts_reservation[1], tts_reservation[2])
-            res["audio"] = None
-        except ValueError as ve:
+                await _refund_failed_ai_call(
+                    db, tts_reservation[0], current_user, "text_to_speech", tts_reservation[1], tts_reservation[2]
+                )
+        except Exception as exc:
             if tts_reservation:
-                await _refund_failed_ai_call(db, tts_reservation[0], current_user, "text_to_speech", tts_reservation[1], tts_reservation[2])
-            print(f"TTS Warning during chat: {ve}")
-            res["audio"] = None
-        except Exception as e:
-            if tts_reservation:
-                await _refund_failed_ai_call(db, tts_reservation[0], current_user, "text_to_speech", tts_reservation[1], tts_reservation[2])
-            import traceback
-            print("Failed to generate TTS audio during chat response:")
-            traceback.print_exc()
-            res["audio"] = None
-            
-        return res
-    except HTTPException:
-        await _refund_failed_ai_call(db, ent_svc, current_user, "conversational_edit", cost, allocation)
-        raise
-    except Exception as e:
-        await _refund_failed_ai_call(db, ent_svc, current_user, "conversational_edit", cost, allocation)
-        import traceback
-        print("Error in /chat endpoint:")
-        traceback.print_exc()
-        raise HTTPException(status_code=500, detail=str(e))
+                await _refund_failed_ai_call(
+                    db, tts_reservation[0], current_user, "text_to_speech", tts_reservation[1], tts_reservation[2]
+                )
+            logger.warning("Optional TTS playback unavailable during support chat: %s", exc)
+
+    return res
 
 
 class TTSRequest(BaseModel):

@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useMemo } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   Sparkles,
   ShoppingBag,
@@ -268,6 +269,7 @@ function GatewayNoticeCard({ notice, onDismiss, className = "" }) {
 
 export default function CreatorSetupPage() {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const [searchParams] = useSearchParams();
   const { user, isSignedIn, isLoaded } = useAppUser();
 
@@ -629,7 +631,7 @@ export default function CreatorSetupPage() {
       }
     } catch (err) {
       const msg =
-        err?.response?.data?.detail ||
+        err?.data?.detail ||
         err?.message ||
         "There is some issue connecting or creating your Razorpay account right now. Please try again later.";
       if (isRazorpayRouteAccessDenied(msg)) setRazorpayRouteUnavailable(true);
@@ -673,7 +675,7 @@ export default function CreatorSetupPage() {
       }
     } catch (err) {
       const msg =
-        err?.response?.data?.detail ||
+        err?.data?.detail ||
         err?.message ||
         "There is some issue connecting your Stripe account right now. Please try again later.";
       const notice = formatGatewayNotice(msg, "stripe");
@@ -787,6 +789,16 @@ export default function CreatorSetupPage() {
       if (res?.payout_razorpay_account_id) setRazorpayAccountId(res.payout_razorpay_account_id);
       if (res?.payout_stripe_account_id) setStripeAccountId(res.payout_stripe_account_id);
 
+      // Invalidate any cached public storefront / sub-route views so a renamed old slug
+      // immediately resolves as deactivated (404) without serving stale client cache.
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["creator-storefront"] }),
+        queryClient.invalidateQueries({ queryKey: ["creatorStorefrontTplPage"] }),
+        queryClient.invalidateQueries({ queryKey: ["creatorStorefrontDemo"] }),
+        queryClient.invalidateQueries({ queryKey: ["creatorStorefrontCheckout"] }),
+        queryClient.invalidateQueries({ queryKey: ["creatorStorefrontAuth"] }),
+      ]);
+
       // Sync user profile across all tabs and stores immediately
       try {
         await useAuthStore.getState().fetchProfile();
@@ -814,7 +826,7 @@ export default function CreatorSetupPage() {
       }
     } catch (err) {
       const msg =
-        err?.response?.data?.detail ||
+        err?.data?.detail ||
         err?.message ||
         "There is some issue connecting your storefront or payment method right now. Please try again later.";
       if (isRazorpayRouteAccessDenied(msg)) setRazorpayRouteUnavailable(true);
@@ -1283,6 +1295,13 @@ export default function CreatorSetupPage() {
                 <span className="creator-field-hint">
                   Your storefront will be hosted directly on our domain at this custom slug.
                 </span>
+                {profileData?.creator_store_slug &&
+                  storeSlug.trim() &&
+                  storeSlug.trim().toLowerCase() !== profileData.creator_store_slug.toLowerCase() && (
+                    <span className="creator-field-hint text-amber-700 font-medium">
+                      Saving will activate <code>/creator/{storeSlug.trim().toLowerCase()}</code> and automatically deactivate <code>/creator/{profileData.creator_store_slug}</code>.
+                    </span>
+                  )}
               </div>
 
               <div className="creator-field">

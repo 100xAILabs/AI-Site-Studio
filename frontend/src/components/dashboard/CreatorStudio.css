@@ -1289,6 +1289,32 @@ html.light .cs-empty-icon {
   color: #52525b !important;
 }
 
+.db-studio-theme .cs-gate-text strong {
+  color: #18181b !important;
+}
+
+.db-studio-theme .cs-gate-feat-item {
+  color: #3f3f46 !important;
+  background: #fff7f2 !important;
+  border-color: rgba(17, 17, 17, 0.1) !important;
+}
+
+.db-studio-theme .cs-gate-feat-item strong {
+  color: #18181b !important;
+}
+
+.db-studio-theme .cs-gate-feat-item > svg {
+  color: #059669 !important;
+}
+
+.db-studio-theme .cs-gate-price-big {
+  color: #b76522 !important;
+}
+
+.db-studio-theme .cs-gate-price-sub {
+  color: #52525b !important;
+}
+
 .db-studio-theme .cs-storefront-banner,
 .db-studio-theme .cs-retail-banner,
 .db-studio-theme .cs-gate-container {

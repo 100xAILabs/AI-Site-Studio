@@ -907,6 +907,17 @@ def _split_inline_assets(pages: dict[str, str]) -> tuple[dict[str, str], dict[st
     for filename, source in pages.items():
         stem = re.sub(r"\.html$", "", filename, flags=re.IGNORECASE)
         html = source
+
+        # Preserve <noscript> blocks intact so fallback CSS inside <noscript> is never pulled into always-active .css files.
+        noscript_blocks: list[str] = []
+
+        def _hold_noscript(m: re.Match[str]) -> str:
+            token = f"__STUDIO_NOSCRIPT_{len(noscript_blocks)}__"
+            noscript_blocks.append(m.group(0))
+            return token
+
+        html = re.sub(r"<noscript\b[^>]*>.*?</noscript\s*>", _hold_noscript, html, flags=re.IGNORECASE | re.DOTALL)
+
         style_blocks = re.findall(r"<style\b[^>]*>(.*?)</style\s*>", html, flags=re.IGNORECASE | re.DOTALL)
         if style_blocks:
             css_path = f"assets/css/{stem}.css"
@@ -920,7 +931,11 @@ def _split_inline_assets(pages: dict[str, str]) -> tuple[dict[str, str], dict[st
             else:
                 html = f"{stylesheet}\n{html}"
 
+        for idx_ns, ns_block in enumerate(noscript_blocks):
+            html = html.replace(f"__STUDIO_NOSCRIPT_{idx_ns}__", ns_block)
+
         script_blocks: list[str] = []
+        emitted_script_tags: set[str] = set()
 
         def externalize_script(match: re.Match[str]) -> str:
             attrs, body = match.group(1), match.group(2)
@@ -936,7 +951,11 @@ def _split_inline_assets(pages: dict[str, str]) -> tuple[dict[str, str], dict[st
                 return ""
             script_blocks.append(body.strip())
             module_attr = ' type="module"' if type_value == "module" else ""
-            return f'<script{module_attr} src="assets/js/{stem}.js" defer></script>'
+            tag = f'<script{module_attr} src="assets/js/{stem}.js" defer></script>'
+            if tag in emitted_script_tags:
+                return ""
+            emitted_script_tags.add(tag)
+            return tag
 
         html = re.sub(r"<script\b([^>]*)>(.*?)</script\s*>", externalize_script, html, flags=re.IGNORECASE | re.DOTALL)
         if script_blocks:
@@ -944,6 +963,259 @@ def _split_inline_assets(pages: dict[str, str]) -> tuple[dict[str, str], dict[st
         packaged_pages[filename] = html
 
     return packaged_pages, assets
+
+
+def _build_owner_answers_mandate(answers: dict[str, Any] | None, plan: dict[str, Any] | None) -> str:
+    """Pair clarification questions with the owner's exact answers so every detail is preserved verbatim."""
+    answers = answers or {}
+    plan = plan or {}
+    questions = {
+        str(q.get("id")): str(q.get("question") or "")
+        for q in (plan.get("questions") or [])
+        if isinstance(q, dict) and q.get("id")
+    }
+    lines: list[str] = []
+    for key, val in answers.items():
+        text_val = str(val or "").strip()
+        if not text_val:
+            continue
+        q_label = questions.get(str(key)) or str(key)
+        lines.append(f"- {q_label}: \"{text_val}\"")
+    if not lines:
+        return ""
+    return (
+        "### 📌 MANDATORY OWNER-SUPPLIED DETAILS (MUST APPEAR VERBATIM IN THE GENERATED PAGE):\n"
+        + "\n".join(lines)
+        + "\n- CRITICAL FIDELITY RULE: Include the exact slogan/tagline in the Hero, render EVERY single listed service/product (never drop items), use the exact contact email/phone, and honor the requested fonts/colors."
+    )
+
+
+def _extract_owner_email(answers: dict[str, Any] | None) -> str:
+    for val in (answers or {}).values():
+        m = re.search(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", str(val or ""))
+        if m:
+            return m.group(0).strip()
+    return ""
+
+
+def _extract_owner_slogan(answers: dict[str, Any] | None, plan: dict[str, Any] | None) -> str:
+    answers = answers or {}
+    plan = plan or {}
+    for q in (plan.get("questions") or []):
+        if not isinstance(q, dict):
+            continue
+        q_text = str(q.get("question") or "").lower()
+        q_id = str(q.get("id") or "")
+        if any(k in q_text for k in ("tagline", "slogan", "motto", "headline")) and q_id in answers:
+            val = str(answers[q_id] or "").strip()
+            if val:
+                return val
+    for k in ("slogan", "tagline", "motto", "q1"):
+        val = str(answers.get(k) or "").strip()
+        if val and "@" not in val and len(val) <= 220:
+            return val
+    return ""
+
+
+def _ensure_uploaded_assets_and_owner_copy(
+    pages: dict[str, str],
+    packaged_uploads: list[tuple[str, bytes]],
+    safe_assets: list[dict[str, Any]],
+    local_asset_paths: dict[str, str],
+    answers: dict[str, Any] | None,
+    plan: dict[str, Any] | None,
+    brand_name: str,
+) -> dict[str, str]:
+    """Deterministically ensure every uploaded image, owner email, and slogan is visibly rendered."""
+    if not pages:
+        return pages
+
+    import html as _html
+
+    # 1. Replace fake placeholder emails if the user provided a real email
+    owner_email = _extract_owner_email(answers)
+    if owner_email:
+        safe_email = _html.escape(owner_email)
+        for fname, doc in list(pages.items()):
+            doc = re.sub(
+                r"(?:hello|info|contact|support|sales|team)@[A-Za-z0-9.-]*\.example\b",
+                safe_email,
+                doc,
+                flags=re.IGNORECASE,
+            )
+            doc = re.sub(
+                r"(?:contact@studio\.local|info@example\.com|hello@example\.com)",
+                safe_email,
+                doc,
+                flags=re.IGNORECASE,
+            )
+            pages[fname] = doc
+
+    # 1b. Normalize any hardcoded formsubmit.co form actions so deployed sites route through Studio's zero-config mailer
+    for fname, doc in list(pages.items()):
+        doc = re.sub(
+            r'(<form\b[^>]*?)\baction\s*=\s*["\']https?://(?:www\.)?formsubmit\.co/[^"\']*["\']([^>]*>)',
+            r'\1action="#" data-studio-contact-form="true"\2',
+            doc,
+            flags=re.IGNORECASE,
+        )
+        pages[fname] = doc
+
+    index_html = pages.get("index.html")
+    if not index_html:
+        return pages
+
+    # 2. Ensure exact owner slogan/tagline appears prominently on index.html
+    owner_slogan = _extract_owner_slogan(answers, plan)
+    if owner_slogan and owner_slogan.lower() not in re.sub(r"<[^>]+>", " ", index_html).lower():
+        escaped_slogan = _html.escape(owner_slogan)
+        slogan_block = (
+            f'<p class="hero-slogan studio-reveal is-revealed" '
+            f'style="font-size:clamp(1.05rem,1.6vw,1.25rem);font-weight:600;'
+            f'font-style:italic;letter-spacing:-0.01em;margin:0.75rem 0 1rem;'
+            f'padding-left:0.9rem;border-left:3px solid var(--color-accent, currentColor);">'
+            f'&ldquo;{escaped_slogan}&rdquo;</p>'
+        )
+        # Insert inside hero content right after the primary h1 or hero badge
+        if re.search(r"(<h1\b[^>]*>.*?</h1>)", index_html, flags=re.IGNORECASE | re.DOTALL):
+            index_html = re.sub(
+                r"(<h1\b[^>]*>.*?</h1>)",
+                lambda m: f"{m.group(1)}\n          {slogan_block}",
+                index_html,
+                count=1,
+                flags=re.IGNORECASE | re.DOTALL,
+            )
+        elif re.search(r"(<section\b[^>]*>)", index_html, flags=re.IGNORECASE):
+            index_html = re.sub(
+                r"(<section\b[^>]*>)",
+                lambda m: f"{m.group(1)}\n        {slogan_block}",
+                index_html,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+        pages["index.html"] = index_html
+
+    # 3. Guarantee every uploaded image in packaged_uploads is actually referenced across pages
+    all_html_combined = "\n".join(pages.values())
+    asset_meta_by_path: dict[str, dict[str, str]] = {}
+    for asset in safe_assets:
+        url = asset.get("url")
+        if not url:
+            continue
+        rel_path = local_asset_paths.get(url, url)
+        asset_meta_by_path[rel_path] = {
+            "role": str(asset.get("role") or "general").lower(),
+            "title": str(asset.get("title") or asset.get("alt") or "Project Visual").strip(),
+            "alt": str(asset.get("alt") or asset.get("title") or f"{brand_name} visual").strip(),
+            "caption": str(asset.get("caption") or "").strip(),
+        }
+
+    missing_logos: list[tuple[str, dict[str, str]]] = []
+    missing_heroes: list[tuple[str, dict[str, str]]] = []
+    missing_gallery: list[tuple[str, dict[str, str]]] = []
+
+    for asset_path, _ in packaged_uploads:
+        if asset_path in all_html_combined:
+            continue
+        meta = asset_meta_by_path.get(asset_path, {"role": "general", "title": "Showcase Visual", "alt": f"{brand_name} visual", "caption": ""})
+        role = meta["role"]
+        base_name = posixpath.basename(asset_path)
+        if "logo" in role or base_name.startswith("logo"):
+            missing_logos.append((asset_path, meta))
+        elif any(k in role for k in ("hero", "banner", "cover")) or base_name.startswith("hero-"):
+            missing_heroes.append((asset_path, meta))
+        else:
+            missing_gallery.append((asset_path, meta))
+
+    # Inject missing logo image into .brand-logo / header
+    if missing_logos:
+        logo_path, logo_meta = missing_logos[0]
+        logo_img = (
+            f'<img src="{_html.escape(logo_path)}" alt="{_html.escape(logo_meta["alt"])}" '
+            f'style="height:36px;width:auto;max-width:140px;object-fit:contain;border-radius:6px;">'
+        )
+        for fname, doc in list(pages.items()):
+            if logo_path in doc:
+                continue
+            brand_m = re.search(r'(<a\b[^>]*class=["\'][^"\']*brand-logo[^"\']*["\'][^>]*>)(.*?)(</a>)', doc, flags=re.IGNORECASE | re.DOTALL)
+            if brand_m:
+                inner = brand_m.group(2)
+                inner_cleaned = re.sub(r"<svg\b[^>]*>.*?</svg\s*>", "", inner, count=1, flags=re.IGNORECASE | re.DOTALL)
+                doc = doc[:brand_m.start(2)] + logo_img + inner_cleaned + doc[brand_m.end(2):]
+                pages[fname] = doc
+        index_html = pages["index.html"]
+
+    # Inject missing hero banner image into the first section / hero
+    if missing_heroes:
+        hero_path, hero_meta = missing_heroes[0]
+        hero_img_block = (
+            f'<div class="studio-hero-media studio-reveal is-revealed" '
+            f'style="margin-top:1.5rem;border-radius:16px;overflow:hidden;box-shadow:0 20px 45px rgba(0,0,0,0.14);">'
+            f'<img src="{_html.escape(hero_path)}" alt="{_html.escape(hero_meta["alt"])}" '
+            f'style="width:100%;max-height:420px;object-fit:cover;display:block;">'
+            f'</div>'
+        )
+        if re.search(r'<div\b[^>]*class=["\'][^"\']*hero-visual[^"\']*["\'][^>]*>', index_html, flags=re.IGNORECASE):
+            index_html = re.sub(
+                r'(<div\b[^>]*class=["\'][^"\']*hero-visual[^"\']*["\'][^>]*>)',
+                rf'\1\n          {hero_img_block}',
+                index_html,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+        elif re.search(r'</section\s*>', index_html, flags=re.IGNORECASE):
+            index_html = re.sub(
+                r'(</section\s*>)',
+                rf'  <div class="container">{hero_img_block}</div>\n\1',
+                index_html,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+
+    # Inject a dedicated responsive showcase section for any unreferenced uploaded gallery/screenshot images
+    if missing_gallery:
+        cards_html = []
+        for idx, (g_path, g_meta) in enumerate(missing_gallery, 1):
+            caption = g_meta["caption"] or g_meta["title"] or f"Showcase {idx}"
+            cards_html.append(
+                f'''          <article class="showcase-card studio-reveal" style="border-radius:14px;overflow:hidden;border:1px solid var(--color-border, rgba(128,128,128,0.2));background:var(--color-bg-secondary, rgba(128,128,128,0.06));transition:transform 0.35s ease,box-shadow 0.35s ease;">
+            <div style="aspect-ratio:16/10;overflow:hidden;">
+              <img src="{_html.escape(g_path)}" alt="{_html.escape(g_meta['alt'])}" loading="lazy" style="width:100%;height:100%;object-fit:cover;display:block;">
+            </div>
+            <div style="padding:1rem 1.25rem;">
+              <h3 style="font-size:1rem;font-weight:700;margin:0 0 0.25rem;">{_html.escape(caption)}</h3>
+            </div>
+          </article>'''
+            )
+        showcase_section = (
+            f'\n    <!-- Visual Showcase (Owner Uploaded Assets) -->\n'
+            f'    <section id="showcase" class="studio-reveal" style="padding:80px 0;">\n'
+            f'      <div class="container">\n'
+            f'        <div class="section-header" style="text-align:center;max-width:680px;margin:0 auto 2.5rem;">\n'
+            f'          <span class="section-subtitle">Product &amp; Visual Showcase</span>\n'
+            f'          <h2 class="section-title">Featured Work &amp; Interface Highlights</h2>\n'
+            f'        </div>\n'
+            f'        <div class="showcase-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:1.5rem;">\n'
+            + "\n".join(cards_html) +
+            f'\n        </div>\n'
+            f'      </div>\n'
+            f'    </section>\n'
+        )
+        if re.search(r'<section\b[^>]*id=["\'](?:testimonials|contact)["\']', index_html, flags=re.IGNORECASE):
+            index_html = re.sub(
+                r'(<section\b[^>]*id=["\'](?:testimonials|contact)["\'])',
+                rf'{showcase_section}\n    \1',
+                index_html,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+        elif re.search(r'</main\s*>', index_html, flags=re.IGNORECASE):
+            index_html = re.sub(r'</main\s*>', rf'{showcase_section}\n  </main>', index_html, count=1, flags=re.IGNORECASE)
+        elif re.search(r'<footer\b', index_html, flags=re.IGNORECASE):
+            index_html = re.sub(r'(<footer\b)', rf'{showcase_section}\n  \1', index_html, count=1, flags=re.IGNORECASE)
+
+    pages["index.html"] = index_html
+    return pages
 
 
 class _PageReferenceParser(HTMLParser):
@@ -2368,11 +2640,13 @@ Render this authentic domain-specific copy directly into your sections. NEVER us
                     page_role_guidance = "Root-page rule: index.html is the real homepage for the site. Build a welcoming hero and key offering sections for the exact brief."
 
                 learned_constraints = agent_memory.get_learned_constraints_prompt()
+                owner_answers_mandate = _build_owner_answers_mandate(answers, plan)
 
                 page_prompt = f"""You are the Frontend Dev Agent. Implement exactly one complete, production-quality, responsive HTML page. This is a separate page-by-page build; do not emit other pages or explanations.
 Category: {category_name} | Genre: {genre} | Page: {page_name} ({filename})
 Original user brief: <brief>{prompt[:2000]}</brief>
 {identity_fidelity_note}
+{owner_answers_mandate}
 User-approved build prompt: <approved_prompt>{build_brief[:12000]}</approved_prompt>
 {profile_guidance}
 {learned_constraints}
@@ -2401,9 +2675,11 @@ CRITICAL CONTENT ACCURACY & ANTI-LAZINESS DIRECTIVE:
 - If an owner-uploaded image is provided in 'User and automatically sourced image assets', you MUST embed it directly using an <img> tag referencing its relative file path (e.g. <img src="assets/profile-photo.png" alt="...">). Never replace it with a text avatar or omit it.
 - CRITICAL CONTACT & MESSAGING DIRECTIVE:
   * If an email is provided in 'Owner answers' or brief, the contact form and email links MUST use that exact email. NEVER use fake placeholder emails like 'info@example.com'.
-  * For contact forms: Wire the form submission handler with intelligent deployment mode detection:
+  * For contact forms: Include a real, semantic `<form data-studio-contact-form="true">` (with name, email, and message inputs plus a submit button) when a contact section/page exists, and wire the form submission handler cleanly:
     1. If running in Studio Canvas demo preview (window.self !== window.top || window.location.pathname.includes('/preview/live/')), simulate the submission with feedback text indicating demo preview mode so testing does not spam the owner's inbox.
-    2. If running in Live Deployed mode (standalone site or deployed domain), dispatch the message via FormSubmit (https://formsubmit.co/ajax/OWNER_EMAIL) to deliver real emails directly to the owner's inbox with confirmed delivery status and a 1-click mailto fallback.
+    2. When deployed on AI Site Studio (where window.__STUDIO_CONTACT_ENDPOINT__ is automatically injected at runtime), submit the JSON payload via fetch(window.__STUDIO_CONTACT_ENDPOINT__, {{ method: 'POST', headers: {{ 'Content-Type': 'application/json' }}, body: ... }}) so messages are delivered directly to the owner's email with zero external setup.
+    3. If opened offline without a server (e.g. file://), open a pre-filled mailto:OWNER_EMAIL link as a clean fallback.
+    NEVER depend on formsubmit.co.
   * Include a direct clickable button/link: <a href="mailto:OWNER_EMAIL">Email Me</a>.
   * If a mobile/phone number is provided in 'Owner answers' or brief:
     1. Render a 1-click WhatsApp chat button: <a href="https://wa.me/CLEAN_PHONE?text=Hi%2C%20I%20saw%20your%20portfolio%20and%20would%20like%20to%20connect!" target="_blank" rel="noopener">Chat on WhatsApp</a>.
@@ -2425,6 +2701,7 @@ CRITICAL CONTENT ACCURACY & ANTI-LAZINESS DIRECTIVE:
 Output a full standalone HTML document for {filename}, with semantic markup, page-specific content, responsive inline CSS, and working browser-side interactions. Include complete head, body, style, and script blocks as needed; never return browser-default unstyled HTML. Use the UI Designer system as a concrete specification, and keep the same header, navigation, footer, typography, and design tokens used by the other generated pages. Build a clear visual hierarchy with deliberate whitespace, strong editorial composition, and restrained detail; use varied layouts instead of repeated card grids. Keep the page polished but concise enough to finish as valid HTML. Include SEO title/description, social metadata, clear relative navigation links using the supplied page filenames, descriptive image alt text, visible focus, keyboard access, and prefers-reduced-motion. Implement a cohesive visible motion system: staggered hero text/media entrance, scroll-triggered section reveals, image reveals, and refined hover/focus/active navigation transitions. Prefer CSS keyframes/transitions and a small IntersectionObserver; avoid heavy animation libraries, excessive parallax, or effects that delay reading. All motion must honor prefers-reduced-motion. Make visible controls work in the browser or label them as demo-only; never invent testimonials, stats, credentials, prices, or success states. Forms must say when they are demo-only. Use supplied direct image URLs in relevant visual sections; preserve stock photo credits. Never use a Google search/results URL as an image source. Do not load frameworks, CDNs, tracking, or server APIs. Return HTML only, including the closing </body> and </html> tags."""
                 recovery_prompt = f"""The previous page response was incomplete. Regenerate a complete, concise standalone HTML document for {filename}; do not explain or continue with fragments.
 Category: {category_name} | Genre: {genre} | Page: {page_name} ({filename})
+{owner_answers_mandate}
 {learned_constraints}
 {architect_page_mandate}
 {copy_guidance}
@@ -2517,10 +2794,11 @@ Return JSON: {{\"summary\":\"...\",\"repair_pages\":[\"filename\"],\"findings\":
             seo_repair_names = ([n for n in seo.get("repair_pages", []) if n in pages][:3]
                                 if not seo.get("repair_pages")
                                 else list(dict.fromkeys(f.get("page") for f in seo.get("findings", []) if isinstance(f, dict) and f.get("page") in pages))[:3])
+            owner_answers_global = _build_owner_answers_mandate(answers, plan)
             for filename in seo_repair_names:
                 issues = [f for f in seo.get("findings", []) if isinstance(f, dict) and f.get("page") == filename]
                 yield {"type": "page", "status": "repairing", "filename": filename, "name": filename[:-5].replace("-", " ").title()}
-                repair_prompt = f"You are the Frontend Dev Agent applying the SEO & A11y Agent's review. Repair only these issues and return the complete corrected HTML document only: {json.dumps(issues, ensure_ascii=False)[:3000]}\nHTML:\n{pages[filename][:18000]}"
+                repair_prompt = f"You are the Frontend Dev Agent applying the SEO & A11y Agent's review. Repair only these issues while preserving ALL user-uploaded <img> assets, exact owner slogan/services/email, and CSS/JS animations. Return the complete corrected HTML document only.\n{owner_answers_global}\n{image_context[:4000]}\nIssues: {json.dumps(issues, ensure_ascii=False)[:3000]}\nHTML:\n{pages[filename][:28000]}"
                 repaired = _clean_html(await ai_service._generate_content(
                     repair_prompt + "\n" + STUDIO_CLINERULES, response_mime_type="text/plain",
                     feature_name="website_frontend_generation", preferred_provider="gemini",
@@ -2584,7 +2862,7 @@ Files: {json.dumps({k: (v if len(v) <= 6000 else f"{v[:3800]}\n<!-- ... [interio
                     page_issues.append({"severity": "critical", "finding": "Missing mobile viewport meta tag. Add <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\"> inside <head> so the page supports mobile devices."})
                 if not re.search(r"<style\b|rel=[\"']stylesheet[\"']", pages[filename], re.IGNORECASE):
                     page_issues.append({"severity": "critical", "finding": "The page has no stylesheet. Add a complete, responsive visual design with intentional layout, typography, spacing and component styles."})
-                repair_prompt = f"You are the Frontend Dev Agent. Repair only the listed audit issues in this complete HTML file and return the full corrected HTML document only. Original brief: {prompt[:100000]}. Approved page plan: {json.dumps(next((p for p in page_list if p.get('filename') == filename), {}), ensure_ascii=False)[:1500]}. Sitemap: {json.dumps(page_list, ensure_ascii=False)[:2500]}. Issues: {json.dumps(page_issues, ensure_ascii=False)[:3000]}\nHTML:\n{pages[filename][:18000]}"
+                repair_prompt = f"You are the Frontend Dev Agent. Repair only the listed audit issues in this complete HTML file while preserving ALL user-uploaded <img> assets, exact owner slogan/services/email, and animations. Return the full corrected HTML document only. Original brief: {prompt[:100000]}.\n{owner_answers_global}\n{image_context[:4000]}\nApproved page plan: {json.dumps(next((p for p in page_list if p.get('filename') == filename), {}), ensure_ascii=False)[:1500]}. Sitemap: {json.dumps(page_list, ensure_ascii=False)[:2500]}. Issues: {json.dumps(page_issues, ensure_ascii=False)[:3000]}\nHTML:\n{pages[filename][:28000]}"
                 repaired = _clean_html(await ai_service._generate_content(
                     repair_prompt + "\n" + STUDIO_CLINERULES, response_mime_type="text/plain",
                     feature_name="website_frontend_generation", preferred_provider="gemini",
@@ -2658,6 +2936,15 @@ HTML:
                 seo_desc = copy_for_page.get("seo_description") or f"Official website of {brand_name}. High quality creative work and responsive digital experiences."
                 pages[filename] = inject_seo_and_social_tags(html, filename, seo_title, seo_desc, brand_name, og_img)
             pages = _enforce_multipage_navigation(pages, page_list, answers)
+            pages = _ensure_uploaded_assets_and_owner_copy(
+                pages=pages,
+                packaged_uploads=packaged_uploads,
+                safe_assets=safe_assets,
+                local_asset_paths=local_asset_paths,
+                answers=answers,
+                plan=plan,
+                brand_name=brand_name,
+            )
             pages, generated_assets = _split_inline_assets(pages)
             reference_issues = _site_reference_issues(pages, local_package_assets | set(generated_assets))
             if reference_issues:

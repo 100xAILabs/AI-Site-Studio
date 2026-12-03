@@ -189,7 +189,7 @@ export default function SignInPage({ isRegister = false }) {
         setError("Too many failed attempts. Account temporarily locked for 60 seconds.");
       } else {
         const remaining = MAX_ATTEMPTS - newAttempts;
-        const baseMsg = err?.response?.data?.detail || err?.message || "Authentication failed.";
+        const baseMsg = err?.data?.detail || err?.detail || err?.message || "Authentication failed.";
         setError(
           `${baseMsg} ${!baseMsg.includes("registered as") && remaining > 0 ? `${remaining} attempt${remaining === 1 ? "" : "s"} remaining before lockout.` : ""}`
         );

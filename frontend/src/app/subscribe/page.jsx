@@ -266,7 +266,7 @@ export default function SubscribePage() {
               }
             } catch (verErr) {
               console.error("Verification error:", verErr);
-              alert(verErr?.response?.data?.detail || "Could not verify payment signature.");
+              alert(verErr?.data?.detail || verErr?.message || "Could not verify payment signature.");
             } finally {
               setIsProcessing(false);
             }
@@ -301,7 +301,7 @@ export default function SubscribePage() {
       return;
     } catch (err) {
       console.error("Subscription initiation error:", err);
-      alert(err?.response?.data?.detail || err.message || "Failed to process subscription.");
+      alert(err?.data?.detail || err?.message || "Failed to process subscription.");
       setIsProcessing(false);
     }
   };

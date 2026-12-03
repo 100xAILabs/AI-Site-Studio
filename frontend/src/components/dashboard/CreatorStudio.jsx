@@ -256,7 +256,7 @@ export default function CreatorStudio({
         setPayoutSuccess("");
       }, 2500);
     } catch (err) {
-      setPayoutError(err?.response?.data?.detail || err?.message || "Failed to submit withdrawal request.");
+      setPayoutError(err?.data?.detail || err?.detail || err?.message || "Failed to submit withdrawal request.");
     }
   };
 
@@ -1647,7 +1647,7 @@ export default function CreatorStudio({
                 setBankSaveMessage("Payout preferences and details saved successfully!");
                 setTimeout(() => setBankSaveMessage(""), 3500);
               } catch (err) {
-                setBankSaveMessage("Failed to save payout settings: " + (err?.response?.data?.detail || err?.message || "Unknown error"));
+                setBankSaveMessage("Failed to save payout settings: " + (err?.data?.detail || err?.detail || err?.message || "Unknown error"));
               } finally {
                 setIsSavingBank(false);
               }

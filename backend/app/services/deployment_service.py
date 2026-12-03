@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import AsyncSessionLocal
 from app.core.config import settings
+from app.core.safe_copy import copytree_without_symlinks
 from app.core.storage import storage
 from app.models.deployment import Deployment, DeploymentVersion, Domain, DeploymentLog
 from app.models.template import Template
@@ -262,7 +263,7 @@ class DeploymentService:
                         # 2-pre. If redeploying an existing deployment, prioritize the current customized deployment files
                         existing_site_dir = Path(__file__).resolve().parents[2] / "static" / "deployments" / site_id / "current"
                         if existing_site_dir.exists() and any(existing_site_dir.iterdir()):
-                            shutil.copytree(existing_site_dir, source_dir, dirs_exist_ok=True)
+                            copytree_without_symlinks(existing_site_dir, source_dir, dirs_exist_ok=True)
                             logger.info(f"Loaded existing customized site files from static/deployments/{site_id}/current")
 
                         # 2a. Check database StoredFile zip blob if linked
@@ -294,7 +295,7 @@ class DeploymentService:
                             if p_dir.exists() and (p_dir / "latest").exists():
                                 latest_files = list((p_dir / "latest").iterdir())
                                 if latest_files:
-                                    shutil.copytree(p_dir / "latest", source_dir, dirs_exist_ok=True)
+                                    copytree_without_symlinks(p_dir / "latest", source_dir, dirs_exist_ok=True)
                                     logger.info(f"Loaded customized project code from generated_projects/{p_dir.name}/latest")
                                     break
 
@@ -308,7 +309,7 @@ class DeploymentService:
                             ]
                             for p in possible_paths:
                                 if p.exists() and p.is_dir() and any(p.iterdir()):
-                                    shutil.copytree(p, source_dir, dirs_exist_ok=True)
+                                    copytree_without_symlinks(p, source_dir, dirs_exist_ok=True)
                                     break
 
                         # 2c. Flatten single subfolder if ZIP extracted into a root subfolder (e.g., GrowMark/index.html)

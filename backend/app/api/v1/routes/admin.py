@@ -4,6 +4,7 @@ Admin routes — platform-level management.
 
 from typing import Optional, List
 from math import ceil
+from decimal import Decimal
 
 from fastapi import APIRouter, Depends, Query, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -426,6 +427,13 @@ async def delete_user(
     from fastapi import HTTPException
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
+
+    actor_role = getattr(_admin.role, "value", _admin.role)
+    target_role = getattr(user.role, "value", user.role)
+    if str(_admin.id) == str(user.id):
+        raise HTTPException(status_code=403, detail="Administrators cannot delete their own account through this endpoint.")
+    if str(target_role).lower() == UserRole.SUPER_ADMIN.value and str(actor_role).lower() != UserRole.SUPER_ADMIN.value:
+        raise HTTPException(status_code=403, detail="Only a super admin can delete a super-admin account.")
     
     await repo.delete(user)
     await db.commit()
@@ -489,8 +497,8 @@ async def list_all_payments(
     )
     payments = result.scalars().all()
 
-    total_revenue_usd = 0.0
-    total_revenue_inr = 0.0
+    total_revenue_usd = Decimal("0.00")
+    total_revenue_inr = Decimal("0.00")
     captured_count = 0
     pending_count = 0
     failed_count = 0
@@ -520,8 +528,8 @@ async def list_all_payments(
         if is_captured:
             captured_count += 1
             if order:
-                total_revenue_usd += float(order.total or 0)
-            total_revenue_inr += float(p.amount or 0)
+                total_revenue_usd += Decimal(str(order.total or 0))
+            total_revenue_inr += Decimal(str(p.amount or 0))
         elif p.status == PaymentStatus.PENDING:
             pending_count += 1
         elif p.status == PaymentStatus.FAILED:
@@ -557,8 +565,8 @@ async def list_all_payments(
 
     return {
         "summary": {
-            "total_revenue_usd": round(total_revenue_usd, 2),
-            "total_revenue_inr": round(total_revenue_inr, 2),
+            "total_revenue_usd": float(total_revenue_usd.quantize(Decimal("0.01"))),
+            "total_revenue_inr": float(total_revenue_inr.quantize(Decimal("0.01"))),
             "total_transactions": len(payments),
             "captured_count": captured_count,
             "pending_count": pending_count,
@@ -1441,7 +1449,7 @@ async def get_subscription_profitability(
         "target_margin_percent": 70.0,
         "target_margin_achieved": blended_margin >= 70.0,
         "loss_making_subscribers_count": loss_making_count,
-        "ai_cost_driver": "Gemini 1.5 Flash API",
+        "ai_cost_driver": "Site Studio AI Inference Engine",
         "recommendations": [
             "Monitor Pro subscribers with high Auto-Heal frequency to ensure automated repairs stay within the 10 repairs/mo limit.",
             "Promote annual billing ($190/yr Pro, $500/yr Extreme) to lock in healthy upfront operating cash flow.",

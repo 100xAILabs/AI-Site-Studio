@@ -6,6 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { useAuthStore } from "@/store/authStore";
 import { useAppUser } from "@/lib/auth";
+import StorefrontUnavailableState from "@/components/creator/StorefrontUnavailableState";
 import {
   Store,
   Mail,
@@ -45,7 +46,11 @@ export default function CreatorClientAuthPage({ isRegister: defaultRegister = fa
   const registerWithEmail = useAuthStore((s) => s.registerWithEmail);
 
   // Fetch creator storefront profile for whitelabel branding
-  const { data: storefront, isLoading: sfLoading } = useQuery({
+  const {
+    data: storefront,
+    isLoading: sfLoading,
+    isError: sfError,
+  } = useQuery({
     queryKey: ["creatorStorefrontAuth", creatorSlug],
     queryFn: async () => {
       if (!creatorSlug) return null;
@@ -53,18 +58,19 @@ export default function CreatorClientAuthPage({ isRegister: defaultRegister = fa
       return res;
     },
     enabled: Boolean(creatorSlug),
-    staleTime: 60 * 1000,
+    staleTime: 10 * 1000,
+    retry: false,
   });
 
   const brandName = storefront?.brand_name || "Creator Storefront";
 
-  // If already signed in, redirect straight back to redirect target or creator storefront
+  // If already signed in and storefront link is active, redirect back to redirect target or creator storefront
   useEffect(() => {
-    if (isSignedIn && user) {
+    if (isSignedIn && user && !sfLoading && !sfError && storefront?.has_creator_store) {
       const redirectTarget = searchParams.get("redirect") || `/creator/${creatorSlug}`;
       navigate(redirectTarget, { replace: true });
     }
-  }, [isSignedIn, user, creatorSlug, navigate, searchParams]);
+  }, [isSignedIn, user, sfLoading, sfError, storefront, creatorSlug, navigate, searchParams]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -135,6 +141,18 @@ export default function CreatorClientAuthPage({ isRegister: defaultRegister = fa
       setLoading(false);
     }
   };
+
+  if (sfLoading) {
+    return (
+      <div className="creator-auth-page flex items-center justify-center min-h-screen">
+        <Loader2 className="w-8 h-8 animate-spin text-[#f94406]" />
+      </div>
+    );
+  }
+
+  if (creatorSlug && (sfError || !storefront || !storefront.has_creator_store)) {
+    return <StorefrontUnavailableState slug={creatorSlug} />;
+  }
 
   return (
     <div className="creator-auth-page">

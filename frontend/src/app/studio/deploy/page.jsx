@@ -116,7 +116,7 @@ export default function StudioDeployPage() {
         setPurchasedTemplates(licItems.length > 0 ? licItems : orderItems);
       }
     } catch (err) {
-      toast.error(err?.response?.data?.detail || err?.message || "Could not load purchased template.");
+      toast.error(err?.data?.detail || err?.detail || err?.message || "Could not load purchased template.");
     }
   };
 

@@ -89,7 +89,7 @@ export default function PurchasesPage() {
       queryClient.invalidateQueries({ queryKey: ["myPurchasedTemplates"] });
     },
     onError: (err) => {
-      toast.error(err?.response?.data?.detail || err?.message || "Could not generate key.");
+      toast.error(err?.data?.detail || err?.detail || err?.message || "Could not generate key.");
     },
   });
 

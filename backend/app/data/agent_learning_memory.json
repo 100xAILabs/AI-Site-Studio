@@ -1,7 +1,7 @@
 {
   "version": "1.0",
-  "updated_at": "2026-11-30T10:50:14.596781+00:00",
-  "total_mistakes_logged": 158,
+  "updated_at": "2026-12-02T10:51:27.945298+00:00",
+  "total_mistakes_logged": 167,
   "lessons": [
     {
       "id": "lesson_multi_page_nav_hashes",
@@ -10,8 +10,8 @@
       "rule": "In multi-page websites, NEVER use bare anchor hashes (e.g. href=\"#featured\", href=\"#services\", href=\"#about\") in the navigation of secondary pages. All cross-page links must be relative (e.g. href=\"about.html\", href=\"projects.html\", href=\"skills.html\", or href=\"index.html#featured\").",
       "mistake_trigger": "navigation_hash_anchor",
       "severity": "high",
-      "occurrence_count": 6,
-      "last_seen": "2026-11-23T12:28:26.333803+00:00",
+      "occurrence_count": 7,
+      "last_seen": "2026-12-02T10:06:47.487626+00:00",
       "last_file": "index.html"
     },
     {
@@ -31,8 +31,8 @@
       "rule": "Never include markdown backtick fences (```html or ```) or conversational commentary (e.g. 'This completes the HTML structure...') in generated code files. Output pure, clean HTML/CSS/JS only.",
       "mistake_trigger": "markdown_code_fence_leakage",
       "severity": "critical",
-      "occurrence_count": 65,
-      "last_seen": "2026-11-30T10:50:14.568508+00:00",
+      "occurrence_count": 69,
+      "last_seen": "2026-12-02T10:51:27.929514+00:00",
       "last_file": "index.html"
     },
     {
@@ -62,8 +62,8 @@
       "rule": "Ensure every DOM ID like #drawerOverlay is unique; never emit duplicate overlay elements.",
       "mistake_trigger": "duplicate_overlay_id",
       "severity": "high",
-      "occurrence_count": 65,
-      "last_seen": "2026-11-30T10:50:14.592935+00:00",
+      "occurrence_count": 69,
+      "last_seen": "2026-12-02T10:51:27.945298+00:00",
       "last_file": "index.html"
     },
     {

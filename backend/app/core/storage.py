@@ -114,6 +114,9 @@ class StorageService:
         Store a file. In cloud mode (R2/S3), uploads blob to bucket and stores
         lightweight metadata in PostgreSQL. In local mode, stores in DB BYTEA.
         """
+        selected_backend = (settings.STORAGE_BACKEND or "postgres").strip().lower()
+        if selected_backend in {"r2", "cloudflare_r2", "s3", "aws_s3"} and not self.is_cloud_storage:
+            raise RuntimeError(f"Storage backend '{selected_backend}' is selected but its credentials or bucket are not configured.")
         ext = Path(original_filename).suffix
         storage_key = f"{folder}/{uuid.uuid4().hex}{ext}"
 
@@ -136,9 +139,9 @@ class StorageService:
                 logger.info(f"[Storage] Uploaded {storage_key} to cloud bucket {self.bucket_name}")
                 # Store empty byte string in DB to avoid double-storage and save DB space
                 data_payload = b""
-            except Exception as e:
-                logger.warning(f"[Storage] Cloud upload failed, falling back to database: {e}")
-                data_payload = file_content
+            except Exception:
+                logger.exception("[Storage] Cloud upload failed; refusing to persist the blob in the database instead.")
+                raise
 
         stored_file = StoredFile(
             storage_key=storage_key,
@@ -168,6 +171,9 @@ class StorageService:
         content_type: Optional[str] = None,
     ) -> str:
         """Stream an upload to object storage or local disk without holding it in RAM."""
+        selected_backend = (settings.STORAGE_BACKEND or "postgres").strip().lower()
+        if selected_backend in {"r2", "cloudflare_r2", "s3", "aws_s3"} and not self.is_cloud_storage:
+            raise RuntimeError(f"Storage backend '{selected_backend}' is selected but its credentials or bucket are not configured.")
         ext = Path(original_filename).suffix
         storage_key = f"{folder}/{uuid.uuid4().hex}{ext}"
         content_type = content_type or mimetypes.guess_type(original_filename)[0] or "application/octet-stream"

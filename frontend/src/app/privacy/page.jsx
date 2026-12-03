@@ -36,13 +36,23 @@ export default function PrivacyPolicyPage() {
 
             <h3>1.2 Usage Data</h3>
             <p>
-              We record which templates you view, preview, or download, along
-              with timestamps and your IP address. This data is used to improve
-              the platform's search relevance and to debug technical issues. We
-              do not sell usage data to third parties.
+              We record template views, previews, downloads, and limited site
+              diagnostics. Hosted-site diagnostics use the page path without its
+              query string. Security and rate-limit infrastructure may process
+              your network address. We do not sell usage data to advertisers.
             </p>
 
-            <h3>1.3 Uploaded Content</h3>
+            <h3>1.3 Contact Forms and Integrity Signals</h3>
+            <p>
+              When you submit a contact form on a hosted site, the message and
+              the details you provide are sent to that site's configured owner.
+              Template integrity checks may send the template identifier, the
+              hostname where a check failed, and the violation type to Site
+              Studio. These signals do not include your full page URL, email
+              address, or license key.
+            </p>
+
+            <h3>1.4 Uploaded Content</h3>
             <p>
               If you upload template files as a creator, those files are stored
               on our servers. We may inspect uploaded files automatically as
@@ -50,7 +60,7 @@ export default function PrivacyPolicyPage() {
               & Conditions.
             </p>
 
-            <h3>1.4 Payment Information</h3>
+            <h3>1.5 Payment Information</h3>
             <p>
               Payments are processed by a third-party payment provider. We do
               not store your full card number, CVV, or bank account details on
@@ -66,10 +76,7 @@ export default function PrivacyPolicyPage() {
               <li>To detect and prevent fraud or abuse.</li>
               <li>To comply with legal obligations.</li>
             </ul>
-            <p>
-              We do not use your data to train external AI models, nor do we
-              share it with advertisers.
-            </p>
+            <p>We do not share personal data with advertisers. AI requests are processed by the provider configured for the relevant feature; provider identity and terms can vary by deployment. Avoid including sensitive personal or payment information in prompts.</p>
 
             <h2>3. Cookies and Local Storage</h2>
             <p>
@@ -86,7 +93,7 @@ export default function PrivacyPolicyPage() {
             </p>
             <ul>
               <li><strong>Payment Gateways:</strong> Stripe, Inc. (global card processing and payouts) and Razorpay Software Pvt. Ltd. (UPI, NetBanking, INR payment gateway).</li>
-              <li><strong>AI Model Providers:</strong> Google LLC (Gemini API for semantic search embeddings and live design filling) and OpenAI LLC. Prompts sent to AI APIs are never used to train external models.</li>
+              <li><strong>AI Infrastructure Providers:</strong> The AI provider configured for a feature may process prompts and generated content to return a result. The enabled provider and its retention terms depend on the deployment configuration.</li>
               <li><strong>Email Delivery & Notifications:</strong> Resend, Inc. and Brevo SAS (transactional emails, security OTP codes, order receipts).</li>
               <li><strong>Cloud Hosting & CDN:</strong> Cloudflare, Inc. and Render Services, Inc. (edge routing, DDoS mitigation, and container hosting).</li>
               <li><strong>Domain Registration:</strong> Namecheap, Inc. and registry partners (fulfilling custom domain registrations).</li>
@@ -97,15 +104,20 @@ export default function PrivacyPolicyPage() {
 
             <h2>5. Data Retention</h2>
             <p>
-              Account data is retained for as long as your account is active.
-              If you delete your account, we will erase or anonymise your personal data
-              within 30 days, except where statutory law requires retention
-              (e.g., tax and financial transaction records, which are retained for 7 years for auditing).
+              Account data is retained while your account is active. Account
+              closure removes or pseudonymizes profile and commerce-customer
+              details; transaction records may remain where needed for financial
+              records or legal obligations. Preview sessions expire after 24
+              hours. Tamper alerts, analytics, AI request records, and deployment
+              logs are scheduled for deletion after 180 days. Resolved site
+              incidents and free-form Studio build prompts/events are cleared or
+              pseudonymized after one year. Some operational or financial records
+              may be retained longer when required by law.
             </p>
 
             <h2>6. Your Rights (DPDP Act 2023 & GDPR)</h2>
             <p>
-              In accordance with the Digital Personal Data Protection (DPDP) Act 2023 and the General Data Protection Regulation (GDPR), you have the right to:
+              Depending on your location, applicable privacy laws may provide rights to:
             </p>
             <ul>
               <li><strong>Right to Access & Review:</strong> View the personal data and transaction history held about you.</li>
@@ -128,10 +140,10 @@ export default function PrivacyPolicyPage() {
 
             <h2>8. Children's Privacy</h2>
             <p>
-              Site Studio is not directed at children under the age of 13. We do
-              not knowingly collect personal data from children. If you believe
-              a child has provided us with personal data, contact us and we will
-              delete it.
+              Site Studio is not directed at children. We do not knowingly
+              collect personal data from children. If you believe a child has
+              provided personal data, contact us so we can review and address
+              the request under applicable law.
             </p>
 
             <h2>9. Changes to This Policy</h2>

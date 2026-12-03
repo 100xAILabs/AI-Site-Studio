@@ -59,38 +59,6 @@ def _find_site_directory(deployment: Any) -> Optional[Path]:
                 if sub.exists() and sub.is_dir() and ((sub / "index.html").exists() or any(sub.glob("*.html"))):
                     return sub.resolve()
 
-        # Check existing folders in base to match case-insensitively or match studio-plan.json
-        try:
-            for item in base.iterdir():
-                if item.is_dir():
-                    for sub in [item / "current", item / "v1.0" / "dist", item]:
-                        if sub.exists() and (sub / "index.html").exists():
-                            if any(c.lower() in item.name.lower() for c in id_candidates):
-                                return sub.resolve()
-                            plan_file = sub / "studio-plan.json"
-                            if plan_file.exists() and getattr(deployment, "project_name", None):
-                                try:
-                                    content = plan_file.read_text(encoding="utf-8", errors="ignore")
-                                    if deployment.project_name.lower() in content.lower():
-                                        return sub.resolve()
-                                except Exception:
-                                    pass
-        except Exception:
-            continue
-
-    # Single deployment fallback: if only 1 folder exists in deployments directory, use it
-    for base in base_dirs:
-        if base.exists() and base.is_dir():
-            try:
-                subdirs = [d for d in base.iterdir() if d.is_dir()]
-                if len(subdirs) == 1:
-                    single_sub = subdirs[0]
-                    for sub in [single_sub / "current", single_sub / "v1.0" / "dist", single_sub]:
-                        if sub.exists() and (sub / "index.html").exists():
-                            return sub.resolve()
-            except Exception:
-                continue
-
     return None
 
 

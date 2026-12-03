@@ -107,7 +107,7 @@ import SecretsEnvManager from "@/components/deploy/SecretsEnvManager";
 import "./Page.css";
 
 // Env-aware API base — reads VITE_API_URL from .env, falls back to localhost for development
-const API_BASE = import.meta.env.VITE_API_URL ?? "http://localhost:8000/api/v1";
+import { API_BASE } from "@/lib/apiBase";
 const BACKEND_BASE = API_BASE.replace(/\/api\/v1\/?$/, "");
 
 const resolveMediaUrl = (url) => {
@@ -1683,7 +1683,7 @@ function Dashboard() {
       );
     },
     onError: (err) => {
-      const errorMsg = err?.response?.data?.detail || err?.detail || err?.message || "Failed to download template source code.";
+      const errorMsg = err?.data?.detail || err?.detail || err?.message || "Failed to download template source code.";
       alert(errorMsg);
     },
   });

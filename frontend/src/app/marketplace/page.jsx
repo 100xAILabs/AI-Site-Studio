@@ -617,11 +617,7 @@ function Marketplace() {
             >
               <Sparkles className="w-3.5 h-3.5 text-[#f94406] marketplace-spin-sparkle" />
               <span>Curated Template Marketplace</span>
-              <span className="marketplace-badge-dot" />
-              <span className="marketplace-live-ready text-emerald-700 font-semibold">
-                <span className="marketplace-ready-pulse" aria-hidden="true" />
-                100% Production Ready
-              </span>
+
             </motion.div>
             <div className="marketplace-hero-row">
               <div className="marketplace-hero-text">

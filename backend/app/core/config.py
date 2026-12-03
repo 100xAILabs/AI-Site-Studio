@@ -59,6 +59,7 @@ class Settings(BaseSettings):
 
     # -- Redis -----------------------------------------------------------------
     REDIS_URL: str = "redis://localhost:6379/0"
+    TRUSTED_PROXY_IPS: str = ""
 
     # -- Security --------------------------------------------------------------
     SECRET_KEY: str = "change-me-in-production-must-be-at-least-32-characters"
@@ -112,12 +113,14 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def validate_storage_backend(self) -> "Settings":
         """Fail fast on storage misconfiguration in production (F-38)."""
+        backend = (self.STORAGE_BACKEND or "postgres").strip().lower()
+        if backend not in {"postgres", "r2", "cloudflare_r2", "s3", "aws_s3"}:
+            raise ValueError(f"Unsupported STORAGE_BACKEND: {backend}")
         if self.ENVIRONMENT not in ("development", "local", "test"):
-            backend = (self.STORAGE_BACKEND or "postgres").lower()
             if backend in ("r2", "cloudflare_r2"):
                 if not (self.R2_ACCESS_KEY_ID and self.R2_SECRET_ACCESS_KEY and self.R2_ACCOUNT_ID):
                     raise ValueError("Cloudflare R2 is configured as STORAGE_BACKEND but R2 credentials are incomplete.")
-            elif backend == "s3":
+            elif backend in ("s3", "aws_s3"):
                 if not (self.AWS_ACCESS_KEY_ID and self.AWS_SECRET_ACCESS_KEY and self.S3_BUCKET_NAME):
                     raise ValueError("AWS S3 is configured as STORAGE_BACKEND but S3 credentials are incomplete.")
         return self

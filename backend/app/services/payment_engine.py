@@ -14,6 +14,7 @@ Features:
 from __future__ import annotations
 
 import os
+import asyncio
 import time
 import uuid
 import hmac
@@ -426,7 +427,7 @@ class StripePaymentAdapter(BasePaymentAdapter):
                     payment_intent_data["application_fee_amount"] = app_fee
                 session_params["payment_intent_data"] = payment_intent_data
 
-            session = stripe.checkout.Session.create(**session_params)
+            session = await asyncio.to_thread(stripe.checkout.Session.create, **session_params)
 
             return CheckoutSessionResult(
                 success=True,
@@ -467,7 +468,7 @@ class StripePaymentAdapter(BasePaymentAdapter):
             import stripe
             stripe.api_key = self.secret_key
 
-            session = stripe.checkout.Session.retrieve(payload.payment_id)
+            session = await asyncio.to_thread(stripe.checkout.Session.retrieve, payload.payment_id)
             is_paid = session.payment_status == "paid"
             return SignatureVerifyResult(
                 valid=is_paid,
@@ -691,11 +692,17 @@ class PaymentEngine:
                 webhook_secret=env.get("RAZORPAY_WEBHOOK_SECRET"),
             )
 
-        # Mock payments are a local development aid only. Never report a fake
-        # payment as successful in staging or production when a provider is absent.
+        # Mock payments are a local development aid only and require explicit opt-in.
         from app.core.config import settings
         environment = str(env.get("ENVIRONMENT", settings.ENVIRONMENT)).strip().lower()
-        if environment in ("development", "local", "test", "testing"):
+        allow_mock = (
+            str(env.get("ALLOW_MOCK_PAYMENTS", "")).strip().lower() in ("1", "true", "yes")
+            if "ALLOW_MOCK_PAYMENTS" in env
+            else bool(getattr(settings, "ALLOW_MOCK_PAYMENTS", False))
+        )
+        if pref == "mock" and not (allow_mock and environment in ("development", "local", "test", "testing")):
+            raise PaymentConfigurationError("Mock payment adapter is disabled.")
+        if allow_mock and environment in ("development", "local", "test", "testing"):
             return self._mock_adapter
         raise PaymentConfigurationError("No real payment provider is configured; mock payments are disabled outside local development.")
 
@@ -722,20 +729,43 @@ class PaymentEngine:
         raw_body: bytes,
         headers: Dict[str, str],
         custom_env: Optional[Dict[str, str]] = None,
+        db: Optional[Any] = None,
     ) -> Dict[str, Any]:
         adapter = self.get_adapter(provider=provider, custom_env=custom_env)
         event_data = await adapter.parse_and_verify_webhook(raw_body, headers)
 
         event_id = event_data.get("event_id")
         if event_id:
-            if self.idempotent_guard.has_seen(event_id):
+            from sqlalchemy.exc import IntegrityError
+            from app.models.webhook_event import WebhookEvent
+            from app.core.database import AsyncSessionLocal
+
+            async def _claim_in_session(session) -> bool:
+                session.add(WebhookEvent(provider=provider.lower().strip(), event_id=str(event_id)))
+                try:
+                    await session.flush()
+                    return True
+                except IntegrityError:
+                    await session.rollback()
+                    return False
+
+            if db is not None:
+                claimed = await _claim_in_session(db)
+                if claimed:
+                    await db.commit()
+            else:
+                async with AsyncSessionLocal() as session:
+                    claimed = await _claim_in_session(session)
+                    if claimed:
+                        await session.commit()
+
+            if not claimed:
                 logger.info(f"Webhook event {event_id} already processed. Skipping duplicate.")
                 return {
                     "status": "already_processed",
                     "event_id": event_id,
                     "event_type": event_data.get("event_type"),
                 }
-            self.idempotent_guard.mark_seen(event_id)
 
         return {
             "status": "processed",

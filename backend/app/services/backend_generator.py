@@ -706,16 +706,34 @@ OUTPUT INSTRUCTIONS (CRITICAL — follow exactly):
         """
         files_summary = "\n".join(
             f"  {path} ({len(content)} chars)"
-            for path, content in list(current_files.items())[:30]
+            for path, content in list(current_files.items())[:40]
         )
         key_files_content = ""
-        priority_extensions = (".py", ".ts", ".tsx", ".js", ".jsx")
+        boilerplate_skip = ("site-studio-core.css", "site-studio-runtime.js", "watermark-license.html")
+        priority_extensions = (".html", ".htm", ".css", ".scss", ".jsx", ".tsx", ".js", ".ts", ".py")
+
+        def _file_priority(path: str) -> tuple[int, int]:
+            lower = path.lower()
+            if any(b in lower for b in boilerplate_skip):
+                return (9, len(path))
+            if lower.endswith(("index.html", "index.css", "style.css", "styles.css", "app.jsx", "app.tsx", "page.jsx", "page.tsx")):
+                return (0, len(path))
+            if lower.endswith((".html", ".htm", ".css", ".scss")):
+                return (1, len(path))
+            if lower.endswith((".jsx", ".tsx", ".js", ".ts", ".py")):
+                return (2, len(path))
+            return (5, len(path))
+
+        ordered_files = sorted(current_files.items(), key=lambda item: _file_priority(item[0]))
         shown = 0
-        for path, content in current_files.items():
-            if shown >= 6:
+        budget = 45000
+        for path, content in ordered_files:
+            if shown >= 10 or budget <= 0:
                 break
-            if any(path.endswith(ext) for ext in priority_extensions):
-                key_files_content += f"\n===FILE: {path}===\n{content[:3000]}\n===END===\n"
+            if any(path.lower().endswith(ext) for ext in priority_extensions) and not any(b in path.lower() for b in boilerplate_skip):
+                snippet = content[:20000]
+                key_files_content += f"\n===FILE: {path}===\n{snippet}\n===END===\n"
+                budget -= len(snippet)
                 shown += 1
 
         history_text = "\n".join(

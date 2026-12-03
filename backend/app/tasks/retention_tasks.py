@@ -115,20 +115,58 @@ def purge_expired_preview_sessions_task() -> int:
 
 
 async def purge_stale_telemetry_logs_async() -> int:
-    """Purge tamper alerts older than 180 days (F-30)."""
+    """Apply documented operational retention windows while preserving active work."""
     now = datetime.now(timezone.utc)
     tamper_cutoff = now - timedelta(days=180)
     from app.models.tamper_alert import TamperAlert
-    from sqlalchemy import delete
+    from app.models.analytics import AnalyticsEvent
+    from app.models.ai_history import AIHistory
+    from app.models.deployment import DeploymentLog
+    from app.models.incident import SiteIncident
+    from app.models.studio_build import StudioBuild, StudioBuildEvent, StudioBuildMessage
+    from sqlalchemy import delete, update
     purged = 0
     async with AsyncSessionLocal() as db:
         try:
-            res = await db.execute(
-                delete(TamperAlert).where(TamperAlert.created_at < tamper_cutoff)
+            purge_targets = (
+                (TamperAlert, TamperAlert.created_at < tamper_cutoff),
+                (AnalyticsEvent, AnalyticsEvent.created_at < tamper_cutoff),
+                (AIHistory, AIHistory.created_at < tamper_cutoff),
+                (DeploymentLog, DeploymentLog.timestamp < tamper_cutoff),
+                (SiteIncident, (SiteIncident.created_at < now - timedelta(days=365)) & SiteIncident.status.in_(("resolved", "dismissed"))),
             )
-            purged = res.rowcount or 0
+            for model, predicate in purge_targets:
+                result = await db.execute(delete(model).where(predicate))
+                purged += result.rowcount or 0
+
+            # Keep build records and generated projects available, but remove old
+            # prompts, free-form answers, and chat/event content after one year.
+            build_cutoff = now - timedelta(days=365)
+            old_build_ids = list((await db.execute(
+                select(StudioBuild.id).where(
+                    StudioBuild.finished_at.isnot(None),
+                    StudioBuild.finished_at < build_cutoff,
+                )
+            )).scalars().all())
+            if old_build_ids:
+                for model in (StudioBuildMessage, StudioBuildEvent):
+                    result = await db.execute(delete(model).where(model.build_id.in_(old_build_ids)))
+                    purged += result.rowcount or 0
+                await db.execute(
+                    update(StudioBuild)
+                    .where(StudioBuild.id.in_(old_build_ids))
+                    .values(
+                        title="Archived build",
+                        initial_prompt="",
+                        answers={},
+                        approved_prompt="",
+                        result_summary="",
+                        error_message="",
+                        plan={},
+                    )
+                )
             await db.commit()
-            logger.info(f"Purged {purged} stale tamper alert records.")
+            logger.info("Applied stale telemetry and Studio build content retention; removed %d records.", purged)
         except Exception as e:
             await db.rollback()
             logger.error(f"Error purging stale tamper alerts: {e}")

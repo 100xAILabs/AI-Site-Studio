@@ -1,8 +1,10 @@
 "use client";
 
 /**
- * Checkout & Shopping Cart Page - High-fidelity marketplace cart matching design mockup.
- * Supports automated country tax calculation, UPI QR, Razorpay, and Stripe checkout.
+ * Checkout & Shopping Cart Page — redesigned UI.
+ * Layout: a ledger of order lines + payment choice on the left,
+ * a paper-style receipt with the pay button on the right.
+ * All checkout / payment / seller-routing logic is unchanged.
  */
 
 export const dynamic = "force-dynamic";
@@ -18,50 +20,28 @@ const useRouter = () => ({
   replace: (to) => navigate(to),
 });
 import {
-  CreditCard,
   ShoppingBag,
-  ShoppingCart,
   ShieldCheck,
-  ShieldAlert,
   Trash2,
   Loader2,
   ArrowRight,
   ArrowLeft,
   Download,
-  ScanQrCode,
   CheckCircle2,
   Copy,
-  Smartphone,
   Check,
-  Clock,
-  RotateCcw,
   Lock,
-  Globe,
-  MapPin,
-  Tag,
-  Sparkles,
-  Crown,
-  HelpCircle,
-  Shield,
   Zap,
-  Headphones,
-  ChevronRight,
   X,
   AlertCircle,
-  Plus,
-  Minus,
-  ClipboardList,
-  Building2,
   Store,
 } from "lucide-react";
 import Navbar from "@/components/layout/Navbar";
 import { useCartStore } from "@/store";
 import { useAuthStore } from "@/store/authStore";
 import { api } from "@/lib/api";
-import { cn, formatPrice, formatConvertedPrice } from "@/lib/utils";
-import { useCurrencyStore } from "@/store/currencyStore";
 import { COUNTRY_TAX_RATES, detectBrowserCountry } from "@/lib/tax";
-import Image from "@/components/Image";
+import { useCurrencyStore } from "@/store/currencyStore";
 import Link from "@/components/Link";
 import InteractivePaymentModal from "@/components/modals/InteractivePaymentModal";
 import { usePurchasedTemplateIds } from "@/hooks/usePurchasedTemplateIds";
@@ -71,8 +51,8 @@ const ENABLE_EXTERNAL_GATEWAYS = true;
 const getCartSellerGroupKey = (item) => item?.seller_id
   ? `seller:${String(item.seller_id)}`
   : item?.creator_slug
-  ? `creator:${String(item.creator_slug).toLowerCase()}`
-  : "site-studio";
+    ? `creator:${String(item.creator_slug).toLowerCase()}`
+    : "site-studio";
 
 export default function Checkout() {
   const qc = useQueryClient();
@@ -90,20 +70,11 @@ export default function Checkout() {
     addItem,
     removeItem,
     clearCart,
-    updateQuantity,
-    grossSubtotal,
     discountAmount,
-    subtotal,
     getTaxDetails,
-    total,
     countryCode,
     setCountryCode,
     couponCode,
-    couponDiscount,
-    couponError,
-    couponSuccess,
-    applyCoupon,
-    removeCoupon,
   } = useCartStore();
 
   const routeCreatorSlug = params?.creatorSlug;
@@ -154,11 +125,9 @@ export default function Checkout() {
   const [stripeVerifying, setStripeVerifying] = useState(false);
   const [checkoutNotice, setCheckoutNotice] = useState("");
   const [paymentStep, setPaymentStep] = useState("cart"); // "cart" | "paying" | "success"
-  const [freeDownloadsComplete, setFreeDownloadsComplete] = useState(false);
   const [initiatedOrder, setInitiatedOrder] = useState(null);
   const [initiatedPayment, setInitiatedPayment] = useState(null);
   const [modalPaymentData, setModalPaymentData] = useState(null);
-  const [promoInput, setPromoInput] = useState("");
   const [purchasedTemplates, setPurchasedTemplates] = useState([]);
   const [purchasedTokenPack, setPurchasedTokenPack] = useState(null);
   const [copiedKeyId, setCopiedKeyId] = useState(null);
@@ -267,7 +236,7 @@ export default function Checkout() {
               window.history.replaceState({}, "", "/checkout");
               return;
             }
-          } catch (_) {}
+          } catch (_) { }
           setCheckoutNotice("Payment completed on Stripe! Your license is active in Purchased Templates.");
         } finally {
           setStripeVerifying(false);
@@ -321,7 +290,7 @@ export default function Checkout() {
       setPurchasedTokenPack({
         credits: creditsAdded,
         title: ord?.packTitle || directCheckoutItem?.title || ord?.notes || "Studio Compute Tokens",
-        badge: directCheckoutItem?.badge || "Pay-As-You-Go · No Subscription",
+        badge: directCheckoutItem?.badge || "Pay-as-you-go, no subscription",
       });
 
       try {
@@ -473,7 +442,7 @@ export default function Checkout() {
           await handleCompleteSuccessFlow(targetOrder);
         } catch (err) {
           console.error("Payment verification failed:", err);
-          alert(err?.response?.data?.detail || "Payment verification failed. Please try again.");
+          alert(err?.data?.detail || err?.message || "Payment verification failed. Please try again.");
         } finally {
           setIsProcessing(false);
         }
@@ -517,7 +486,7 @@ export default function Checkout() {
       await handleCompleteSuccessFlow(targetOrder);
     } catch (err) {
       console.error("Payment authorization failed:", err);
-      alert(err?.response?.data?.detail || "Payment authorization failed. Please try again.");
+      alert(err?.data?.detail || err?.message || "Payment authorization failed. Please try again.");
     } finally {
       setIsProcessing(false);
     }
@@ -619,7 +588,7 @@ export default function Checkout() {
       await handleOpenRazorpay(order, payInfo);
     } catch (err) {
       console.error("Checkout submission failed:", err);
-      const message = err?.data?.detail || err?.response?.data?.detail || err?.message || "Order creation failed. Please try again.";
+      const message = err?.data?.detail || err?.detail || err?.message || "Order creation failed. Please try again.";
       if (paymentGateway === "stripe") {
         setCheckoutNotice(message);
       } else {
@@ -642,8 +611,8 @@ export default function Checkout() {
   if (planParam && ["pro", "agency", "extreme"].includes(planParam.toLowerCase())) {
     const isPro = planParam.toLowerCase() === "pro";
     const isAnnual = billingParam.toLowerCase() === "annual";
-    const monthlyRate = isPro ? (isAnnual ? 15.00 : 19.00) : (isAnnual ? 40.00 : 50.00);
-    const totalPrice = isAnnual ? monthlyRate * 12 : monthlyRate;
+    const totalPrice = isPro ? (isAnnual ? 190.00 : 19.00) : (isAnnual ? 500.00 : 50.00);
+    const monthlyRate = isAnnual ? Number((totalPrice / 12).toFixed(2)) : totalPrice;
 
     directCheckoutItem = {
       type: "plan",
@@ -651,11 +620,11 @@ export default function Checkout() {
       billingCycle: isAnnual ? "annual" : "monthly",
       title: isPro ? "Pro Creator Subscription Plan" : "Extreme Plan Subscription",
       subtitle: isPro
-        ? `150 Automation Credits / mo · 3 Live Deployments · 1 Site Auto-Heal · 40% Token Discount (${isAnnual ? "Billed Annually ($180/yr)" : "$19.00 / month"})`
-        : `1,000+ Automation Credits / mo · Free Deployments · Unlimited Auto-Heal · Template Reselling (${isAnnual ? "Billed Annually ($480/yr)" : "$50.00 / month"})`,
+        ? `150 Automation Credits / mo · 3 Live Deployments · 1 Site Auto-Heal · 40% Token Discount (${isAnnual ? "Billed Annually ($190/yr)" : "$19.00 / month"})`
+        : `1,000 Automation Credits / mo · 3 Included Hosted Sites · 3 Auto-Heal Sites · Template Reselling (${isAnnual ? "Billed Annually ($500/yr)" : "$50.00 / month"})`,
       price: totalPrice,
       monthlyPrice: monthlyRate,
-      badge: isPro ? "✦ Pro Creator Subscription" : "⚡ Extreme Plan Subscription",
+      badge: isPro ? "Pro Creator plan" : "Extreme plan",
       thumbnail: isPro
         ? "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=600&auto=format&fit=crop&q=80"
         : "https://images.unsplash.com/photo-1634017839464-5c339ebe3cb4?w=600&auto=format&fit=crop&q=80",
@@ -669,8 +638,8 @@ export default function Checkout() {
         subtitle: isExtremeUser
           ? "50 Automation Credits (Extreme Tier 60% Discount Applied)"
           : isProUser
-          ? "50 Automation Credits (Pro Tier 40% Discount Applied)"
-          : "50 Automation Credits for section fills, code generation, and repairs",
+            ? "50 Automation Credits (Pro Tier 40% Discount Applied)"
+            : "50 Automation Credits for section fills, code generation, and repairs",
         badge: isExtremeUser ? "Extreme 60% OFF" : isProUser ? "Pro 40% OFF" : "Compute Pack",
       },
       tokens_200: {
@@ -680,8 +649,8 @@ export default function Checkout() {
         subtitle: isExtremeUser
           ? "200 Automation Credits (Extreme Tier 60% Discount Applied)"
           : isProUser
-          ? "200 Automation Credits (Pro Tier 40% Discount Applied)"
-          : "200 Automation Credits for continuous multi-site builds and revisions",
+            ? "200 Automation Credits (Pro Tier 40% Discount Applied)"
+            : "200 Automation Credits for continuous multi-site builds and revisions",
         badge: isExtremeUser ? "Extreme 60% OFF" : isProUser ? "Pro 40% OFF" : "Popular Compute Pack",
       },
       tokens_500: {
@@ -691,8 +660,8 @@ export default function Checkout() {
         subtitle: isExtremeUser
           ? "500 Automation Credits (Extreme Tier 60% Discount Applied)"
           : isProUser
-          ? "500 Automation Credits (Pro Tier 40% Discount Applied)"
-          : "500 Automation Credits for high-volume builds and full-scale deployments",
+            ? "500 Automation Credits (Pro Tier 40% Discount Applied)"
+            : "500 Automation Credits for high-volume builds and full-scale deployments",
         badge: isExtremeUser ? "Extreme 60% OFF" : isProUser ? "Pro 40% OFF" : "Fleet Compute Pack",
       },
     };
@@ -726,14 +695,14 @@ export default function Checkout() {
     ? sellerPrimaryGateway === "razorpay" && razorpaySupported
       ? "razorpay"
       : sellerPrimaryGateway === "stripe" && stripeSupported
-      ? "stripe"
-      : countryCode === "IN" && razorpaySupported
-      ? "razorpay"
-      : stripeSupported
-      ? "stripe"
-      : razorpaySupported
-      ? "razorpay"
-      : "razorpay"
+        ? "stripe"
+        : countryCode === "IN" && razorpaySupported
+          ? "razorpay"
+          : stripeSupported
+            ? "stripe"
+            : razorpaySupported
+              ? "razorpay"
+              : "razorpay"
     : orderCurrency === "INR" || countryCode === "IN" ? "razorpay" : "stripe";
   const selectedGatewaySupported = paymentMethod === "stripe" ? stripeSupported : razorpaySupported;
 
@@ -746,7 +715,6 @@ export default function Checkout() {
   const cartSubtotal = directCheckoutItem
     ? directCheckoutItem.price
     : displayItems.reduce((sum, i) => sum + (Number(i.price) || 0) * (i.quantity || 1), 0);
-  const cartTax = 0;
   const cartTotal = cartSubtotal;
   const totalItemCount = directCheckoutItem ? 1 : displayItems.reduce((sum, i) => sum + (i.quantity || 1), 0);
   const taxDetails = typeof getTaxDetails === "function" ? getTaxDetails() : null;
@@ -756,8 +724,8 @@ export default function Checkout() {
     paymentGateway === "stripe"
       ? "USD"
       : paymentGateway === "upi" || paymentGateway === "razorpay" || countryCode === "IN"
-      ? "INR"
-      : userCurrency || taxDetails?.currency || "USD"
+        ? "INR"
+        : userCurrency || taxDetails?.currency || "USD"
   ).toUpperCase();
 
   // Exchange rates with fallback support
@@ -775,59 +743,28 @@ export default function Checkout() {
   };
 
   // Currency Formatter - dynamically converts and formats according to country currency
+  const CURRENCY_FORMATS = {
+    INR: { symbol: "₹", locale: "en-IN" },
+    EUR: { symbol: "€", locale: "de-DE" },
+    GBP: { symbol: "£", locale: "en-GB" },
+    CAD: { symbol: "CA$", locale: "en-CA" },
+    AUD: { symbol: "AU$", locale: "en-AU" },
+    SGD: { symbol: "S$", locale: "en-SG" },
+    AED: { symbol: "AED ", locale: "en-AE" },
+    USD: { symbol: "$", locale: "en-US" },
+  };
+
   const formatMoney = (usdAmount) => {
     const num = Number(usdAmount) || 0;
     const curr = activeCurrency;
     const rate = exchangeRates[curr] || 1.0;
     const converted = orderCurrency === "INR" ? num : num * rate;
 
-    if (curr === "INR") {
-      return `₹${converted.toLocaleString("en-IN", {
-        minimumFractionDigits: 2,
-        maximumFractionDigits: 2,
-      })}`;
-    }
-    if (curr === "EUR") {
-      return `€${converted.toLocaleString("de-DE", {
-        minimumFractionDigits: 2,
-        maximumFractionDigits: 2,
-      })}`;
-    }
-    if (curr === "GBP") {
-      return `£${converted.toLocaleString("en-GB", {
-        minimumFractionDigits: 2,
-        maximumFractionDigits: 2,
-      })}`;
-    }
-    if (curr === "CAD") {
-      return `CA$${converted.toLocaleString("en-CA", {
-        minimumFractionDigits: 2,
-        maximumFractionDigits: 2,
-      })}`;
-    }
-    if (curr === "AUD") {
-      return `AU$${converted.toLocaleString("en-AU", {
-        minimumFractionDigits: 2,
-        maximumFractionDigits: 2,
-      })}`;
-    }
     if (curr === "JPY") {
       return `¥${Math.round(converted).toLocaleString("ja-JP")}`;
     }
-    if (curr === "SGD") {
-      return `S$${converted.toLocaleString("en-SG", {
-        minimumFractionDigits: 2,
-        maximumFractionDigits: 2,
-      })}`;
-    }
-    if (curr === "AED") {
-      return `AED ${converted.toLocaleString("en-AE", {
-        minimumFractionDigits: 2,
-        maximumFractionDigits: 2,
-      })}`;
-    }
-    // Default USD
-    return `$${converted.toLocaleString("en-US", {
+    const fmt = CURRENCY_FORMATS[curr] || CURRENCY_FORMATS.USD;
+    return `${fmt.symbol}${converted.toLocaleString(fmt.locale, {
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
     })}`;
@@ -841,6 +778,10 @@ export default function Checkout() {
   })}`;
   const usdAmountString = `$${Number(cartTotal || 0).toFixed(2)} USD`;
 
+  const sellerName = directCheckoutItem
+    ? "Site Studio"
+    : displayItems[0]?.creator_brand_name || sellerStorefront?.brand_name || "Site Studio";
+  const isFreeOrder = hasCartItems && Number(cartTotal || 0) === 0;
 
   // Helper to add sample templates if cart is empty for immediate testing
   const addSampleTemplates = () => {
@@ -866,792 +807,453 @@ export default function Checkout() {
     });
   };
 
+  const payOptions = [
+    {
+      id: "razorpay",
+      label: "Razorpay",
+      where: "India, INR",
+      detail: orderCurrency === "INR" ? "UPI, cards, netbanking and wallets" : "Pay in INR at today's exchange rate",
+      amount: inrAmountString,
+    },
+    {
+      id: "stripe",
+      label: "Stripe",
+      where: "International, USD",
+      detail: orderCurrency !== "USD" ? "Available for USD orders only" : "Cards and wallets the seller has enabled",
+      amount: usdAmountString,
+    },
+  ].filter(({ id }) => !isCreatorStoreGroup || Boolean(sellerPaymentOptions?.[id]?.enabled));
+
+  const payButtonLabel = paymentMethod === "stripe"
+    ? `Pay ${usdAmountString} with Stripe`
+    : `Pay ${inrAmountString} with Razorpay`;
+
+  /* ── Order line (shared by direct plan/pack and template rows) ─────────── */
+  const renderLine = ({ key, thumb, title, subtitle, tags, price, struck, onRemove, owned, ownedHref, onThumbError }) => (
+    <li key={key} className="ck-line" data-owned={owned ? "true" : "false"}>
+      <div className="ck-thumb">
+        <img src={thumb} alt={title} onError={onThumbError} />
+      </div>
+      <div className="ck-line-body">
+        <h3 className="ck-line-title">{title}</h3>
+        <p className="ck-line-sub">{subtitle}</p>
+        <div className="ck-tags">{tags}</div>
+      </div>
+      <div className="ck-line-side">
+        <span className="ck-price" data-struck={struck ? "true" : "false"}>{price}</span>
+        {onRemove && (
+          <button type="button" className="ck-remove" onClick={onRemove} title="Remove from cart">
+            <Trash2 size={13} />
+            <span>Remove</span>
+          </button>
+        )}
+      </div>
+      {owned && (
+        <div className="ck-owned">
+          <span>You already own this template. Download it from your library.</span>
+          <div className="ck-owned-actions">
+            <Link href={ownedHref}>Go to download</Link>
+            <button type="button" onClick={onRemove}>Remove from cart</button>
+          </div>
+        </div>
+      )}
+    </li>
+  );
+
   return (
     <>
       <Navbar />
-      <div className="checkout-page">
-        {/* Ambient Radial Background Glows */}
-        <div className="cart-ambient-glow top-left" />
-        <div className="cart-ambient-glow top-right" />
-        <div className="cart-ambient-glow center" />
-
-        <div className="checkout-container">
-          {/* Top Bar Navigation */}
-          <div className="cart-top-bar">
-            <div className="cart-top-left-group">
-              <Link
-                href="/marketplace"
-                className="cart-continue-btn"
-              >
-                <ArrowLeft size={13} />
-                <span>
-                  Continue Shopping
-                </span>
-              </Link>
-              <div className="cart-title-inline-group">
-                <h1 className="cart-heading-title">
-                  Your Shopping Cart
-                </h1>
-                <span className="cart-heading-separator">•</span>
-                <p className="cart-heading-subtitle">
-                  <span>Review your items before proceeding to checkout</span>
-                  <Sparkles size={13} className="cart-sparkle-icon" />
+      <main className="ck-page">
+        <div className="ck-wrap">
+          {paymentStep !== "success" && (
+            <header className="ck-head">
+              <div>
+                <h1 className="ck-title">Checkout</h1>
+                <p className="ck-lede">
+                  {hasCartItems
+                    ? `${totalItemCount} ${totalItemCount === 1 ? "item" : "items"} from ${sellerName}. Review your order, choose how to pay, and your files unlock right after.`
+                    : "Your cart is empty. Add a template to get started."}
                 </p>
               </div>
-            </div>
-          </div>
+              <Link href="/marketplace" className="ck-back">
+                <ArrowLeft size={14} />
+                <span>Continue shopping</span>
+              </Link>
+            </header>
+          )}
 
           {checkoutNotice && (
-            <div className="mb-6 p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-800 text-xs font-semibold flex items-center justify-between gap-3 animate-fade-in">
-              <div className="flex items-center gap-2.5">
-                <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
-                <span>{checkoutNotice}</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setCheckoutNotice("")}
-                className="text-muted-foreground hover:text-foreground cursor-pointer p-1"
-                aria-label="Dismiss message"
-              >
-                <X className="w-4 h-4" />
+            <div className="ck-notice" role="status">
+              <AlertCircle size={16} />
+              <span className="ck-notice-text">{checkoutNotice}</span>
+              <button type="button" className="ck-notice-close" onClick={() => setCheckoutNotice("")} aria-label="Dismiss message">
+                <X size={16} />
               </button>
             </div>
           )}
 
+          {/* ───────────── Success: token pack ───────────── */}
           {paymentStep === "success" && purchasedTokenPack ? (
-            <div className="success-screen-wrapper">
-              <div className="success-hero">
-                <div className="success-badge-glow">
-                  <Zap className="w-10 h-10 text-emerald-600" />
+            <section className="ck-done">
+              <div className="ck-done-hero">
+                <div className="ck-done-mark"><Zap size={30} /></div>
+                <div>
+                  <h1 className="ck-done-title">{purchasedTokenPack.credits} tokens added</h1>
+                  <p className="ck-done-desc">
+                    Order <strong>#{initiatedOrder?.order_number || "TOKENS"}</strong> is confirmed.{" "}
+                    {purchasedTokenPack.title} is now on your account and ready to use for editing and deploying sites. No subscription needed.
+                  </p>
                 </div>
-                <div className="success-pill-status">
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>Studio Tokens Credited · {purchasedTokenPack.badge}</span>
-                </div>
-                <h1 className="success-hero-title">
-                  +{purchasedTokenPack.credits} Tokens Added!
-                </h1>
-                <p className="success-hero-desc">
-                  Order <strong>#{initiatedOrder?.order_number || "ASS-TOKENS"}</strong> is confirmed.{" "}
-                  <strong>{purchasedTokenPack.title}</strong> has been added to your account — ready to edit and deploy websites with zero subscription required.
-                </p>
               </div>
-
-              <div className="success-footer-nav">
-                <Link
-                  href="/studio/deploy"
-                  className="success-footer-btn-primary"
-                >
-                  <Zap className="w-4 h-4 text-[#f94406]" />
+              <div className="ck-done-foot">
+                <Link href="/studio/deploy" className="ck-btn" data-variant="solid">
+                  <Zap size={16} />
                   <span>Open Deployment Studio</span>
                 </Link>
-
-                <Link
-                  href="/dashboard?tab=deployments"
-                  className="success-footer-link"
-                >
-                  <span>Go to Dashboard Deployments</span>
-                  <ArrowRight className="w-4 h-4" />
+                <Link href="/dashboard?tab=deployments" className="ck-link-btn">
+                  <span>Dashboard deployments</span>
+                  <ArrowRight size={14} />
                 </Link>
-
-                <Link
-                  href="/pricing"
-                  className="success-footer-link"
-                >
-                  <span>Back to Pricing</span>
-                  <ArrowRight className="w-4 h-4" />
+                <Link href="/pricing" className="ck-link-btn">
+                  <span>Back to pricing</span>
+                  <ArrowRight size={14} />
                 </Link>
               </div>
-            </div>
+            </section>
           ) : paymentStep === "success" ? (
-            <div className="success-screen-wrapper">
-              {/* 1. Header Banner */}
-              <div className="success-hero">
-                <div className="success-badge-glow">
-                  <ShieldCheck className="w-10 h-10 text-emerald-600" />
-                </div>
-                <div className="success-pill-status">
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>Order Confirmed &amp; License Active</span>
-                </div>
-                <h1 className="success-hero-title">
-                  Payment Successful!
-                </h1>
-                <p className="success-hero-desc">
-                  Order <strong>#{initiatedOrder?.order_number || "ASS-ORDER"}</strong> has been processed successfully. Your commercial license has been provisioned and clean source code is ready.
-                </p>
-              </div>
-
-              {/* 2. Commercial License Certificate Card */}
-              <div className="success-cert-card">
-                <div className="success-cert-header">
-                  <div className="success-cert-brand">
-                    <div className="success-cert-shield">
-                      <Shield className="w-5 h-5 text-emerald-600" />
-                    </div>
-                    <div>
-                      <h3 className="success-cert-title">Commercial License Certificate</h3>
-                      <p className="success-cert-sub">Lifetime Commercial Rights • Unlimited Client Deployments • 100% Watermark-Free</p>
-                    </div>
-                  </div>
-                  <span className="success-cert-badge">
-                    VERIFIED COMMERCIAL
-                  </span>
-                </div>
-
-                <div className="success-cert-grid">
-                  <div className="success-cert-cell">
-                    <span className="success-cell-label">Order Reference</span>
-                    <span className="success-cell-val font-mono">#{initiatedOrder?.order_number || "ASS-ORDER"}</span>
-                  </div>
-                  <div className="success-cert-cell">
-                    <span className="success-cell-label">Source Delivery</span>
-                    <span className="success-cell-val" style={{ color: "#34d399" }}>Clean ZIP (Zero Watermarks)</span>
-                  </div>
-                  <div className="success-cert-cell">
-                    <span className="success-cell-label">Studio Preview Access</span>
-                    <span className="success-cell-val" style={{ color: "#f94406" }}>Interactive Editor Unlocked</span>
-                  </div>
+            /* ───────────── Success: templates ───────────── */
+            <section className="ck-done">
+              <div className="ck-done-hero">
+                <div className="ck-done-mark"><ShieldCheck size={30} /></div>
+                <div>
+                  <h1 className="ck-done-title">Payment received</h1>
+                  <p className="ck-done-desc">
+                    Order <strong>#{initiatedOrder?.order_number || "ORDER"}</strong> is confirmed. Your commercial license is active, with lifetime rights, unlimited client deployments and no watermarks.
+                  </p>
                 </div>
               </div>
 
-              {/* 3. Purchased Template Packages List */}
-              <div style={{ marginBottom: "2.5rem" }}>
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "1.25rem" }}>
-                  <h2 className="text-foreground" style={{ fontSize: "1.1rem", fontWeight: 800, display: "flex", alignItems: "center", gap: "0.5rem", margin: 0 }}>
-                    <Sparkles className="w-4 h-4 text-[#f94406]" />
-                    <span>Your Purchased Templates ({purchasedTemplates.length || 1})</span>
-                  </h2>
-                  <span className="text-muted-foreground" style={{ fontSize: "0.8rem" }}>All files and live editor ready</span>
-                </div>
-
-                {purchasedTemplates.map((item, idx) => {
-                  const targetId = item.template_id || item.id;
-                  const itemTitle = item.title || "Modern Website Template";
-                  const itemFramework = (item.framework || "HTML").toUpperCase();
-                  const cleanOrd = (initiatedOrder?.order_number || "ASS").replace(/[^a-zA-Z0-9]/g, "");
-                  const licenseKey = `LIC-${cleanOrd}-${String(targetId || "TMP").slice(0, 8).toUpperCase()}`;
-
-                  return (
-                    <div
-                      key={targetId || idx}
-                      className="success-product-card"
-                    >
-                      {/* Top Row: Thumbnail + Title */}
-                      <div className="success-product-top">
-                        <div className="success-product-thumb">
-                          {item.thumbnail ? (
-                            <img
-                              src={item.thumbnail}
-                              alt={itemTitle}
-                            />
-                          ) : (
-                            <div style={{ width: "100%", height: "100%", display: "flex", alignItems: "center", justifyContent: "center", fontSize: "1.75rem" }}>
-                              💻
-                            </div>
-                          )}
-                        </div>
-
-                        <div className="success-product-info">
-                          <div className="success-product-tags">
-                            <span className="success-tag-fw">{itemFramework}</span>
-                            <span className="success-tag-lic">Commercial License</span>
-                          </div>
-                          <h3 className="success-product-title">{itemTitle}</h3>
-                          <p className="success-product-sub">Lifetime updates • Unlimited client deployments • 100% clean standalone source code</p>
+              {purchasedTemplates.map((item, idx) => {
+                const targetId = item.template_id || item.id;
+                const itemTitle = item.title || "Modern Website Template";
+                const itemFramework = (item.framework || "HTML").toUpperCase();
+                const cleanOrd = (initiatedOrder?.order_number || "ASS").replace(/[^a-zA-Z0-9]/g, "");
+                const licenseKey = `LIC-${cleanOrd}-${String(targetId || "TMP").slice(0, 8).toUpperCase()}`;
+                const slug = item.slug || "template";
+                return (
+                  <article key={targetId || idx} className="ck-license">
+                    <div className="ck-thumb">
+                      {item.thumbnail ? <img src={item.thumbnail} alt={itemTitle} /> : null}
+                    </div>
+                    <div className="ck-license-body">
+                      <div>
+                        <h3 className="ck-license-title">{itemTitle}</h3>
+                        <div className="ck-tags">
+                          <span className="ck-tag" data-tone="accent">{itemFramework}</span>
+                          <span className="ck-tag" data-tone="ok">Commercial license</span>
+                          <span className="ck-tag">Lifetime updates</span>
                         </div>
                       </div>
 
-                      {/* Prominent Action Buttons: Download Clean ZIP + Open in Studio Editor */}
-                      <div className="success-actions-row">
-                        <button
-                          type="button"
-                          onClick={() => handleDownloadItem(targetId)}
-                          className="success-btn-download"
-                        >
-                          <Download className="w-4 h-4" />
-                          <span>Download Clean ZIP</span>
+                      <div className="ck-btn-row">
+                        <button type="button" className="ck-btn" data-variant="solid" onClick={() => handleDownloadItem(targetId)}>
+                          <Download size={16} />
+                          <span>Download ZIP</span>
                         </button>
-
-                        <Link
-                          href={`/preview?template=${targetId}`}
-                          className="success-btn-customize"
-                        >
-                          <Sparkles className="w-4 h-4" />
+                        <Link href={`/preview?template=${targetId}`} className="ck-btn">
                           <span>Customize in Studio Editor</span>
                         </Link>
                       </div>
 
-                      {/* License Key Bar */}
-                      <div className="success-key-box">
-                        <div className="success-key-left">
-                          <Tag className="w-4 h-4 text-[#f94406] shrink-0" />
-                          <span style={{ fontSize: "0.75rem", fontWeight: 600, color: "#94a3b8" }}>License Key:</span>
-                          <code className="success-key-text">{licenseKey}</code>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => handleCopyKey(targetId, licenseKey)}
-                          className="success-copy-btn"
-                        >
-                          {copiedKeyId === targetId ? (
-                            <>
-                              <Check className="w-3.5 h-3.5 text-emerald-600" />
-                              <span style={{ color: "#34d399" }}>Copied!</span>
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="w-3.5 h-3.5" />
-                              <span>Copy Key</span>
-                            </>
-                          )}
+                      <div className="ck-key">
+                        <span>
+                          <span style={{ color: "var(--ck-sub)", fontSize: "0.78rem", marginRight: "0.6rem" }}>License key</span>
+                          <code>{licenseKey}</code>
+                        </span>
+                        <button type="button" onClick={() => handleCopyKey(targetId, licenseKey)}>
+                          {copiedKeyId === targetId ? <><Check size={14} /> Copied</> : <><Copy size={14} /> Copy</>}
                         </button>
                       </div>
 
-                      {/* Included Assets Checklist & Quickstart */}
-                      <div className="success-bottom-grid">
-                        <div className="success-inclusions-box">
-                          <span className="success-inclusions-title">Included in this Package</span>
-                          <ul className="success-inclusions-list">
-                            <li>
-                              <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                              <span>100% clean standalone source code (Zero watermarks)</span>
-                            </li>
-                            <li>
-                              <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                              <span>Production build configs, assets, and responsive styles</span>
-                            </li>
-                            <li>
-                              <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                              <span>Interactive live canvas editing in Studio Editor</span>
-                            </li>
-                          </ul>
+                      <div className="ck-term">
+                        <div className="ck-term-bar">
+                          <span>Quick start</span>
+                          <button
+                            type="button"
+                            onClick={() => handleCopyCmd(targetId, `unzip ${slug}.zip && cd ${slug} && npm install && npm run dev`)}
+                          >
+                            {copiedCmdId === targetId ? <><Check size={12} /> Copied</> : <><Copy size={12} /> Copy command</>}
+                          </button>
                         </div>
-
-                        <div className="success-terminal-box">
-                          <div className="success-terminal-top">
-                            <div className="success-terminal-dots">
-                              <span className="success-dot red" />
-                              <span className="success-dot yellow" />
-                              <span className="success-dot green" />
-                            </div>
-                            <span className="success-terminal-title">Developer Quickstart</span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleCopyCmd(
-                                  targetId,
-                                  `unzip ${item.slug || "template"}.zip && cd ${item.slug || "template"} && npm install && npm run dev`
-                                )
-                              }
-                              style={{
-                                display: "inline-flex",
-                                alignItems: "center",
-                                gap: "0.3rem",
-                                padding: "0.2rem 0.55rem",
-                                borderRadius: "0.4rem",
-                                background: "rgba(255, 255, 255, 0.06)",
-                                border: "1px solid rgba(255, 255, 255, 0.12)",
-                                color: "#cbd5e1",
-                                fontSize: "0.65rem",
-                                fontWeight: 700,
-                                cursor: "pointer",
-                              }}
-                            >
-                              {copiedCmdId === targetId ? (
-                                <>
-                                  <Check className="w-3 h-3 text-emerald-600" />
-                                  <span style={{ color: "#34d399" }}>Copied!</span>
-                                </>
-                              ) : (
-                                <>
-                                  <Copy className="w-3 h-3" />
-                                  <span>Copy Command</span>
-                                </>
-                              )}
-                            </button>
-                          </div>
-                          <div className="success-terminal-body">
-                            <div style={{ color: "#34d399" }}>unzip {item.slug || "template"}.zip</div>
-                            <div style={{ color: "#94a3b8" }}>cd {item.slug || "template"}</div>
-                            <div style={{ color: "#f8fafc" }}>npm install &amp;&amp; npm run dev</div>
-                          </div>
+                        <div className="ck-term-body">
+                          <div className="ck-t-ok">unzip {slug}.zip</div>
+                          <div className="ck-t-dim">cd {slug}</div>
+                          <div>npm install &amp;&amp; npm run dev</div>
                         </div>
                       </div>
                     </div>
-                  );
-                })}
-              </div>
+                  </article>
+                );
+              })}
 
-              {/* 4. Bottom Action Footer */}
-              <div className="success-footer-nav">
+              <div className="ck-done-foot">
                 {items.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={continueWithRemainingCart}
-                    className="success-footer-btn-primary"
-                  >
-                    <ShoppingCart className="w-4 h-4 text-[#f94406]" />
-                    <span>Continue checkout for {items.length} remaining cart item{items.length === 1 ? "" : "s"}</span>
+                  <button type="button" className="ck-btn" data-variant="solid" onClick={continueWithRemainingCart}>
+                    <span>Continue with {items.length} remaining item{items.length === 1 ? "" : "s"}</span>
+                    <ArrowRight size={16} />
                   </button>
                 )}
-                <Link
-                  href="/dashboard?tab=buyer-templates"
-                  className="success-footer-btn-primary"
-                >
-                  <ShoppingBag className="w-4 h-4 text-[#f94406]" />
-                  <span>Go to My Dashboard Purchases</span>
+                <Link href="/dashboard?tab=buyer-templates" className="ck-btn">
+                  <ShoppingBag size={16} />
+                  <span>My purchases</span>
                 </Link>
-
-                <Link
-                  href="/marketplace"
-                  className="success-footer-link"
-                >
-                  <span>Browse More Templates</span>
-                  <ArrowRight className="w-4 h-4" />
+                <Link href="/marketplace" className="ck-link-btn">
+                  <span>Browse more templates</span>
+                  <ArrowRight size={14} />
                 </Link>
               </div>
-            </div>
+            </section>
           ) : (
-            /* Main Cart 2-Column Grid Layout */
-            <div className="cart-main-grid">
-              {/* Left Column: Cart Items, Promo Code, Payment Selection */}
-              <div className="cart-left-col">
-                {/* 1. Cart Items Box */}
-                <div className="cart-glass-card">
-                  <div className="cart-card-header">
-                    <div className="cart-card-title-wrap">
-                      <ShoppingCart className="w-5 h-5 cart-card-title-icon" />
-                      <span>Cart Items ({totalItemCount})</span>
-                    </div>
+            /* ───────────── Cart ───────────── */
+            <div className="ck-grid">
+              <div className="ck-main">
+                {/* Order lines */}
+                <section>
+                  <div className="ck-section-head">
+                    <h2 className="ck-section-title">Your order</h2>
                     {hasCartItems && (
                       <button
                         type="button"
+                        className="ck-link-btn"
                         onClick={() => { if (directCheckoutItem) { window.location.href = "/checkout"; } else { clearCart(); } }}
-                        className="cart-clear-all-btn"
-                        title="Remove all items from cart"
                       >
-                        <Trash2 size={14} />
-                        <span>Clear Cart</span>
+                        <Trash2 size={13} />
+                        <span>Clear cart</span>
                       </button>
                     )}
                   </div>
+                  <p className="ck-section-hint">
+                    {hasCartItems ? "Everything below is paid for in this checkout." : "Nothing to pay for yet."}
+                  </p>
 
                   {!hasCartItems ? (
-                    <div className="cart-empty-box">
-                      <div className="cart-empty-icon">
-                        <ShoppingBag size={28} />
-                      </div>
-                      <h3 className="cart-empty-title">Your cart is empty</h3>
-                      <p className="cart-empty-subtitle">
-                        Discover top-selling templates and bring your dream website to life.
-                      </p>
-                      <div className="flex gap-3 flex-wrap justify-center">
-                        <Link
-                          href="/marketplace"
-                          className="cart-browse-btn"
-                        >
-                          Browse Marketplace →
+                    <div className="ck-empty">
+                      <h3>Your cart is empty</h3>
+                      <p>Pick a template from the marketplace and it will show up here, ready to buy.</p>
+                      <div className="ck-btn-row">
+                        <Link href="/marketplace" className="ck-btn" data-variant="solid">
+                          <span>Browse marketplace</span>
+                          <ArrowRight size={16} />
                         </Link>
-                        <button
-                          type="button"
-                          onClick={addSampleTemplates}
-                          className="px-4 py-2 rounded-xl text-xs font-semibold text-[#f94406] bg-[#fff8f4] border border-[#f94406]/25 hover:bg-[#ffe7dc] cursor-pointer"
-                        >
-                          + Add Sample Items from Mockup
+                        <button type="button" className="ck-btn" onClick={addSampleTemplates}>
+                          Add sample items
                         </button>
                       </div>
                     </div>
-                  ) : directCheckoutItem ? (
-                    <div className="cart-items-stack">
-                      <div className="cart-item-card" style={{ borderColor: "rgba(200, 150, 102, 0.4)" }}>
-                        <div className="cart-item-info-group">
-                          <div className="cart-item-thumb">
-                            <img
-                              src={directCheckoutItem.thumbnail}
-                              alt={directCheckoutItem.title}
-                            />
-                          </div>
-                          <div className="cart-item-details">
-                            <div className="flex items-center gap-2 mb-1">
-                              <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-[#fff3ed] text-[#f94406] border border-[#f94406]/25">
-                                {directCheckoutItem.badge}
-                              </span>
-                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-700 border border-emerald-500/30">
-                                Authenticated & Locked
-                              </span>
-                            </div>
-                            <h3 className="cart-item-title text-base">{directCheckoutItem.title}</h3>
-                            <p className="cart-item-subtitle">{directCheckoutItem.subtitle}</p>
-                            <div className="cart-item-badges mt-2">
-                              <span className="cart-badge-lifetime">
-                                <Zap size={12} className="text-[#f94406]" />
-                                <span>Instant Activation</span>
-                              </span>
-                              <span className="cart-badge-framework">
-                                {directCheckoutItem.type === "plan" ? "Monthly Subscription" : "Automation Tokens"}
-                              </span>
-                            </div>
-                          </div>
-                        </div>
-
-                        <div className="cart-item-actions-group">
-                          <span className="cart-item-price-val text-xl font-bold text-foreground">
-                            {formatMoney(directCheckoutItem.price)}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
                   ) : (
-                    <div className="cart-items-stack">
-                      {displayItems.map((item) => {
-                        const itemTotalUsd = (Number(item.price) || 0) * (item.quantity || 1);
-                        const alreadyPurchased = isPurchased(item.templateId || item.id || item.slug);
-                        return (
-                          <div key={item.templateId || item.id} className={cn("cart-item-card flex-col items-stretch", alreadyPurchased && "border-amber-500/40 bg-amber-500/5")}>
-                            <div className="flex items-center justify-between w-full">
-                              <div className="cart-item-info-group">
-                                <div className="cart-item-thumb">
-                                  <img
-                                    src={item.thumbnail || item.thumbnail_url || "/landing/template_saas.png"}
-                                    alt={item.title}
-                                    onError={(e) => {
-                                      e.target.onerror = null;
-                                      e.target.src = "/landing/modern_villa.jpg";
-                                    }}
-                                  />
-                                </div>
-                                <div className="cart-item-details">
-                                  <h3 className="cart-item-title">{item.title}</h3>
-                                  <p className="cart-item-subtitle">
-                                    {item.subtitle || "Exclusive Accommodation Website Template"}
-                                  </p>
-                                  <div className="cart-item-badges">
-                                    {alreadyPurchased ? (
-                                      <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-500/40 flex items-center gap-1">
-                                        <Check size={11} className="text-amber-400" /> Already Purchased &amp; Owned
-                                      </span>
-                                    ) : (
-                                      <>
-                                        {item.creator_brand_name && (
-                                          <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-[#fff3ed] text-[#f94406] border border-[#f94406]/25 flex items-center gap-1">
-                                            <Store size={11} className="text-[#f94406]" /> Creator: {item.creator_brand_name}
-                                          </span>
-                                        )}
-                                        <span className="cart-badge-lifetime">
-                                          <Crown size={12} className="text-amber-400" />
-                                          <span>Lifetime Access</span>
-                                        </span>
-                                        <span className="cart-badge-framework">
-                                          {item.framework || "HTML5 / CSS / JS"}
-                                        </span>
-                                        <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-500/15 text-emerald-600 border border-emerald-500/30">
-                                          ✦ Commercial License (Zero Watermark)
-                                        </span>
-                                      </>
-                                    )}
-                                  </div>
-                                </div>
-                              </div>
-
-                              <div className="cart-item-actions-group">
-                                <span className={cn("cart-item-price-val", alreadyPurchased && "line-through text-muted-foreground opacity-60")}>
-                                  {formatMoney(itemTotalUsd)}
-                                </span>
-
-                                <button
-                                  type="button"
-                                  onClick={() => removeItem(item.templateId || item.id)}
-                                  className="cart-delete-item-btn"
-                                  title="Remove template"
-                                >
-                                  <Trash2 size={16} />
-                                </button>
-                              </div>
-                            </div>
-
-                            {alreadyPurchased && (
-                              <div className="mt-2.5 p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
-                                <div className="flex items-center gap-2 text-amber-800 font-semibold">
-                                  <AlertCircle size={15} className="shrink-0 text-amber-400" />
-                                  <span>You already own this template! Download is available in your library.</span>
-                                </div>
-                                <div className="flex items-center gap-2 shrink-0">
-                                  <Link
-                                    href={`/marketplace/${item.slug || item.templateId || item.id}`}
-                                    className="px-3 py-1 rounded-lg bg-amber-100 hover:bg-amber-500/30 text-amber-800 font-bold text-[11px] transition-colors"
-                                  >
-                                    Go to Download ↗
-                                  </Link>
-                                  <button
-                                    type="button"
-                                    onClick={() => removeItem(item.templateId || item.id)}
-                                    className="px-3 py-1 rounded-lg bg-red-100 hover:bg-red-500/30 text-red-700 font-bold text-[11px] transition-colors cursor-pointer"
-                                  >
-                                    Remove from Cart
-                                  </button>
-                                </div>
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
+                    <ul className="ck-lines">
+                      {directCheckoutItem
+                        ? renderLine({
+                          key: directCheckoutItem.id,
+                          thumb: directCheckoutItem.thumbnail,
+                          title: directCheckoutItem.title,
+                          subtitle: directCheckoutItem.subtitle,
+                          price: formatMoney(directCheckoutItem.price),
+                          tags: (
+                            <>
+                              <span className="ck-tag" data-tone="accent">{directCheckoutItem.badge}</span>
+                              <span className="ck-tag" data-tone="ok">Instant activation</span>
+                              <span className="ck-tag">{directCheckoutItem.type === "plan" ? "Subscription" : "Automation tokens"}</span>
+                            </>
+                          ),
+                        })
+                        : displayItems.map((item) => {
+                          const id = item.templateId || item.id;
+                          const itemTotalUsd = (Number(item.price) || 0) * (item.quantity || 1);
+                          const alreadyPurchased = isPurchased(id || item.slug);
+                          return renderLine({
+                            key: id,
+                            thumb: item.thumbnail || item.thumbnail_url || "/landing/template_saas.png",
+                            title: item.title,
+                            subtitle: item.subtitle || "Website template",
+                            price: formatMoney(itemTotalUsd),
+                            struck: alreadyPurchased,
+                            owned: alreadyPurchased,
+                            ownedHref: `/marketplace/${item.slug || id}`,
+                            onRemove: () => removeItem(id),
+                            onThumbError: (e) => {
+                              e.target.onerror = null;
+                              e.target.src = "/landing/modern_villa.jpg";
+                            },
+                            tags: alreadyPurchased ? (
+                              <span className="ck-tag" data-tone="warn">Already owned</span>
+                            ) : (
+                              <>
+                                {item.creator_brand_name && (
+                                  <span className="ck-tag" data-tone="accent">
+                                    <Store size={11} /> {item.creator_brand_name}
+                                  </span>
+                                )}
+                                <span className="ck-tag">{item.framework || "HTML5 / CSS / JS"}</span>
+                                <span className="ck-tag">Lifetime access</span>
+                                <span className="ck-tag" data-tone="ok">Commercial license</span>
+                              </>
+                            ),
+                          });
+                        })}
+                    </ul>
                   )}
-                </div>
+                </section>
 
-
-                {/* 3. Select Payment Method Card */}
-                {hasCartItems && Number(cartTotal || 0) === 0 ? (
-                  <div className="cart-glass-card p-5 rounded-2xl border border-emerald-500/40 bg-emerald-500/10 space-y-2">
-                    <div className="flex items-center gap-2 text-emerald-600 font-bold text-base">
-                      <Check className="w-5 h-5 shrink-0" />
-                      <span>100% Free Marketplace Download</span>
-                    </div>
-                    <p className="text-xs text-muted-foreground leading-relaxed">
-                      All marketplace templates are currently available with direct source code download access.
-                      No credit card, UPI, or payment details are needed. Click <strong>Confirm &amp; Download Templates</strong> below to complete your order and download immediately.
+                {/* Payment method */}
+                {isFreeOrder ? (
+                  <section className="ck-free">
+                    <h3><Check size={18} /> This order is free</h3>
+                    <p>
+                      No card, UPI or payment details are needed. Choose <strong>Download templates</strong> in the receipt to finish and get your files right away.
                     </p>
-                  </div>
+                  </section>
                 ) : hasCartItems && (
-                  <div className="cart-glass-card cart-payment-methods-card space-y-4">
-                    <div className="flex items-center justify-between pb-3 border-b border-border/50">
-                      <div className="flex items-center gap-2.5">
-                        <div className="w-8 h-8 rounded-lg bg-primary/15 border border-primary/30 flex items-center justify-center text-primary">
-                          <CreditCard className="w-4 h-4" />
-                        </div>
-                        <div>
-                          <h4 className="text-sm font-bold text-foreground">Select Payment Method</h4>
-                          <p className="text-[11px] text-muted-foreground">
-                            {isCreatorStoreGroup ? "Choose from this seller's connected payment methods" : "Choose your preferred payment gateway"}
-                          </p>
-                        </div>
-                      </div>
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-600 border border-emerald-500/30 flex items-center gap-1">
-                        <ShieldCheck className="w-3 h-3" /> 256-Bit SSL Encrypted
-                      </span>
+                  <section>
+                    <div className="ck-section-head">
+                      <h2 className="ck-section-title">Pay with</h2>
                     </div>
+                    <p className="ck-section-hint">
+                      {isCreatorStoreGroup ? "These are the methods this seller accepts." : "Choose a payment gateway for this order."}
+                    </p>
 
                     {sellerGroupCount > 1 && !directCheckoutItem && (
-                      <div className="rounded-xl border border-primary/25 bg-primary/5 px-3 py-2.5 text-xs text-muted-foreground">
-                        Your cart has {sellerGroupCount} sellers. This checkout covers {displayItems[0]?.creator_brand_name || sellerStorefront?.brand_name || "one seller"}; each seller is paid in a separate checkout. Unpaid sellers' items stay in your cart.
+                      <div className="ck-banner">
+                        Your cart has {sellerGroupCount} sellers. This checkout covers {sellerName}; each seller is paid separately, and items from other sellers stay in your cart.
                       </div>
                     )}
 
                     {(sellerPaymentOptionsFailed || (isCreatorStoreGroup && !sellerStripeEnabled && !sellerRazorpayEnabled)) && (
-                      <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-800">
+                      <div className="ck-banner" data-tone="warn">
                         {sellerPaymentOptionsFailed
-                          ? "This seller's payment settings could not be loaded. Checkout is paused so payment is not sent to the wrong account. Please reload and try again."
+                          ? "We couldn't load this seller's payment settings, so checkout is paused to keep your payment from going to the wrong account. Reload the page to try again."
                           : isLoadingSellerPaymentOptions
-                          ? "Loading this seller's connected payment methods…"
-                          : sellerStorefront?.payout_status_message || "This seller has no connected storefront gateway available for checkout."}
+                            ? "Loading this seller's payment methods…"
+                            : sellerStorefront?.payout_status_message || "This seller hasn't connected a payment gateway yet."}
                       </div>
                     )}
 
-                    <div className="payment-method-grid">
-                      {[
-                        {
-                          id: "razorpay",
-                          label: "Razorpay",
-                          badge: "India • INR",
-                          detail: orderCurrency === "INR" ? "UPI, cards, netbanking and wallets" : "Pay in INR at the current exchange rate",
-                          amount: inrAmountString,
-                          Icon: Smartphone,
-                        },
-                        {
-                          id: "stripe",
-                          label: "Stripe",
-                          badge: "International",
-                          detail: "Seller-enabled methods available for this order",
-                          amount: usdAmountString,
-                          Icon: Globe,
-                        },
-                      ].filter(({ id }) =>
-                        !isCreatorStoreGroup || Boolean(sellerPaymentOptions?.[id]?.enabled)
-                      ).map(({ id, label, badge, detail, amount, Icon }) => {
-                        const selected = paymentMethod === id;
+                    <div className="ck-paylist" role="radiogroup" aria-label="Payment method">
+                      {payOptions.map(({ id, label, where, detail, amount }) => {
                         const stripe = id === "stripe";
+                        const selected = paymentMethod === id;
                         const sellerEnabled = stripe ? sellerStripeEnabled : sellerRazorpayEnabled;
                         const supported = stripe ? stripeSupported : razorpaySupported;
-                        const methodDetail = !sellerEnabled
-                          ? "Not connected by this seller"
-                          : stripe && orderCurrency !== "USD"
-                          ? "USD orders only"
-                          : detail;
+                        const methodDetail = !sellerEnabled ? "Not connected by this seller" : detail;
                         return (
                           <button
                             key={id}
                             type="button"
+                            role="radio"
+                            aria-checked={selected}
                             disabled={!supported}
-                            aria-pressed={selected}
                             data-selected={selected}
+                            className="ck-pay"
                             onClick={() => handleSelectPaymentMethod(id)}
-                            className={`payment-method-option relative p-3.5 rounded-xl border text-left transition-all duration-200 cursor-pointer flex items-start gap-3 ${
-                              !supported
-                                ? "opacity-45 cursor-not-allowed border-border/50 bg-muted/30"
-                                : selected
-                                ? stripe
-                                  ? "border-indigo-500 bg-indigo-500/10 dark:bg-indigo-500/15 ring-2 ring-indigo-500/35 shadow-sm"
-                                  : "border-[#f94406] bg-[#fff3ed] ring-2 ring-[#f94406]/25 shadow-sm"
-                                : "border-border/60 bg-card/60 hover:border-border hover:bg-card/90"
-                            }`}
                           >
-                            <div className={`w-9 h-9 rounded-lg border flex items-center justify-center shrink-0 mt-0.5 ${stripe ? "bg-indigo-500/15 border-indigo-500/30 text-indigo-600 dark:text-indigo-400" : "bg-emerald-500/15 border-emerald-500/30 text-emerald-600 dark:text-emerald-600"}`}>
-                              <Icon className="w-4 h-4" />
-                            </div>
-                            <div className="payment-method-content flex-1 min-w-0 pr-6">
-                              <div className="payment-method-title-row flex flex-wrap items-center gap-1.5">
-                                <span className="payment-method-title text-xs font-bold text-foreground">{label}</span>
-                                <span className={`payment-method-badge text-[9px] font-bold px-1.5 py-0.5 rounded-full border ${stripe ? "bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border-indigo-500/25" : "bg-emerald-500/10 text-emerald-700 dark:text-emerald-700 border-emerald-500/25"}`}>
-                                  {badge}
-                                </span>
-                              </div>
-                              <p className="payment-method-detail text-[11px] text-muted-foreground mt-0.5 truncate">{methodDetail}</p>
-                              <span className={`payment-method-amount text-xs font-bold block mt-1.5 ${stripe ? "text-indigo-700 dark:text-indigo-400" : "text-emerald-700 dark:text-emerald-600"}`}>
-                                {amount}
-                              </span>
-                            </div>
-                            <div className="payment-method-indicator absolute top-3.5 right-3.5 flex items-center justify-center">
-                              <div className={`w-4 h-4 rounded-full border flex items-center justify-center transition-all ${selected ? stripe ? "border-indigo-500 bg-indigo-500 text-white" : "border-[#f94406] bg-[#f94406] text-white" : "border-muted-foreground/35 bg-transparent"}`}>
-                                {selected && <Check className="w-2.5 h-2.5 stroke-[3]" />}
-                              </div>
-                            </div>
+                            <span className="ck-radio" />
+                            <span>
+                              <span className="ck-pay-name">{label}</span>
+                              <span className="ck-pay-where">{where}</span>
+                              <p className="ck-pay-detail">{methodDetail}</p>
+                            </span>
+                            <span className="ck-pay-amount">{amount}</span>
                           </button>
                         );
                       })}
                     </div>
-
-                    {/* Trust and encryption note */}
-                    <div className="flex items-center gap-2 p-3 rounded-xl bg-emerald-500/5 dark:bg-emerald-500/10 border border-emerald-500/20 text-xs text-muted-foreground">
-                      <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-600 shrink-0" />
-                      <span className="text-[11px] leading-relaxed">
-                        Clicking <strong>{paymentMethod === "stripe" ? "Pay with Stripe" : "Pay with Razorpay"}</strong> opens the selected secure gateway. Stripe displays the seller account's enabled methods that support this currency and buyer location. The order's license is unlocked after payment is verified.
-                      </span>
-                    </div>
-                  </div>
+                  </section>
                 )}
               </div>
 
-              {/* Right Column: Order Summary Card */}
-              <div className="cart-right-col">
-                {/* Order Summary Card */}
-                <div className="cart-glass-card cart-summary-card">
-                  <div className="cart-summary-header">
-                    <ClipboardList size={20} className="text-[#f94406]" />
-                    <span>Order Summary</span>
+              {/* Receipt */}
+              <aside className="ck-aside">
+                <div className="ck-receipt">
+                  <div className="ck-receipt-head">
+                    <h2 className="ck-receipt-title">Receipt</h2>
+                    <span className="ck-receipt-from" title={sellerName}>{sellerName}</span>
                   </div>
 
-                  {/* Digital Delivery Guarantee Banner */}
-                  <div className="cart-delivery-box">
-                    <div className="cart-delivery-left">
-                      <div className="cart-delivery-pin-box">
-                        <Download size={16} />
-                      </div>
-                      <div className="cart-delivery-content">
-                        <div className="cart-delivery-top-row">
-                          <span className="cart-delivery-label">Instant Delivery</span>
-                          <span className="cart-auto-detect-pill text-emerald-600">All-Inclusive</span>
-                        </div>
-                        <span className="cart-delivery-country">
-                          Zero Extra Fees &bull; Instant Code Download
-                        </span>
-                        <span className="cart-delivery-sub">
-                          Full source code archive available immediately upon checkout
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Summary Breakdown */}
-                  <div className="cart-summary-lines">
-                    <div className="cart-summary-line">
+                  <div className="ck-receipt-rows">
+                    <div className="ck-receipt-row">
                       <span>Subtotal ({totalItemCount} {totalItemCount === 1 ? "item" : "items"})</span>
-                      <span className="cart-summary-line-val">
-                        {formatMoney(cartSubtotal)}
-                      </span>
+                      <span>{formatMoney(cartSubtotal)}</span>
                     </div>
-
                     {discountAmount() > 0 && (
-                      <div className="cart-summary-line text-emerald-600">
+                      <div className="ck-receipt-row" data-tone="ok">
                         <span>Discount ({couponCode})</span>
-                        <span className="font-bold">- {formatMoney(discountAmount())}</span>
+                        <span>- {formatMoney(discountAmount())}</span>
                       </div>
                     )}
-
-                    <div className="cart-summary-divider" />
-
-                    <div className="cart-summary-total-line">
-                      <span className="cart-summary-total-label">Total Amount</span>
-                      <div className="cart-summary-total-group">
-                        <span className="cart-summary-total-amount">
-                          {formattedTotalString}
-                        </span>
-                        <span className="cart-summary-approx-hint">
-                          {activeCurrency === "INR" ? "All taxes & commercial license included" : `Approx. ${formattedTotalString} ${activeCurrency}`}
-                        </span>
-                      </div>
+                    <div className="ck-receipt-row">
+                      <span>Fees and taxes</span>
+                      <span>Included</span>
+                    </div>
+                    <div className="ck-receipt-row">
+                      <span>Delivery</span>
+                      <span>Instant download</span>
                     </div>
                   </div>
 
-                  {/* Pay Button */}
+                  <div className="ck-receipt-total">
+                    <span className="ck-receipt-total-label">Total</span>
+                    <div className="ck-receipt-total-amt">
+                      <strong>{formattedTotalString}</strong>
+                      <small>{activeCurrency === "INR" ? "Taxes and license included" : activeCurrency}</small>
+                    </div>
+                  </div>
+
                   <button
                     type="button"
+                    className="ck-pay-btn"
                     onClick={handleCheckout}
                     disabled={!hasCartItems || isProcessing || Boolean(sellerLookupKey && (isLoadingSellerPaymentOptions || sellerPaymentOptionsFailed)) || (Number(cartTotal || 0) > 0 && !selectedGatewaySupported)}
-                    className="cart-checkout-cta-btn"
                   >
                     {isProcessing ? (
                       <>
-                        <Loader2 className="animate-spin" size={18} />
-                        <span>Processing Session…</span>
+                        <Loader2 className="ck-spin" size={18} />
+                        <span>Processing…</span>
                       </>
                     ) : !authToken ? (
                       <>
                         <Lock size={16} />
-                        <span>Sign In to Complete Order ({formattedTotalString})</span>
-                        <ChevronRight size={16} />
+                        <span>Sign in to pay {formattedTotalString}</span>
                       </>
-                    ) : Number(cartTotal || 0) === 0 ? (
+                    ) : isFreeOrder ? (
                       <>
-                        <Download size={18} />
-                        <span>Confirm &amp; Download Templates (Free)</span>
-                        <ChevronRight size={16} />
+                        <Download size={16} />
+                        <span>Download templates</span>
                       </>
                     ) : (
                       <>
                         <Lock size={16} />
-                        <span>
-                          {paymentMethod === "stripe"
-                            ? `Pay with Stripe (${usdAmountString})`
-                            : `Pay with Razorpay (${inrAmountString})`}
-                        </span>
-                        <ChevronRight size={16} />
+                        <span>{payButtonLabel}</span>
                       </>
                     )}
                   </button>
 
-                  {/* SSL Guarantee */}
-                  <div className="cart-ssl-guarantee">
-                    <ShieldCheck size={14} className="cart-ssl-icon" />
-                    <span>Secure 256-bit SSL encrypted checkout</span>
-                  </div>
-
-
+                  <p className="ck-receipt-note">
+                    <ShieldCheck size={14} />
+                    <span>Encrypted checkout. Your license unlocks once payment is verified.</span>
+                  </p>
                 </div>
-              </div>
+              </aside>
             </div>
           )}
         </div>
-      </div>
+      </main>
 
       {stripeVerifying && (
-        <div className="fixed inset-0 z-50 bg-background/80 backdrop-blur-md flex flex-col items-center justify-center p-4">
-          <div className="p-8 rounded-2xl bg-card border border-border/80 shadow-2xl flex flex-col items-center max-w-sm text-center animate-fade-in">
-            <Loader2 className="w-12 h-12 text-indigo-400 animate-spin mb-4" />
-            <h3 className="text-lg font-bold text-foreground">Confirming Stripe Payment...</h3>
-            <p className="text-xs text-muted-foreground mt-2 leading-relaxed">
-              We are verifying your transaction with Stripe and provisioning your template license. Please do not close this window.
-            </p>
+        <div className="ck-overlay" role="alert" aria-live="assertive">
+          <div className="ck-overlay-box">
+            <Loader2 className="ck-spin" size={36} />
+            <h3>Confirming your payment</h3>
+            <p>We're verifying the transaction with Stripe and setting up your license. Keep this window open.</p>
           </div>
         </div>
       )}

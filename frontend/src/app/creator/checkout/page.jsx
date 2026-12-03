@@ -7,6 +7,7 @@ import { api } from "@/lib/api";
 import { useCartStore } from "@/store";
 import { useAppUser, useAppAuth } from "@/lib/auth";
 import CreatorStorefrontNavbar from "@/components/layout/CreatorStorefrontNavbar";
+import StorefrontUnavailableState from "@/components/creator/StorefrontUnavailableState";
 import {
   ShoppingCart,
   Trash2,
@@ -68,7 +69,11 @@ export default function CreatorCheckoutPage() {
   const [bankTransferSubmitted, setBankTransferSubmitted] = useState(false);
 
   // Fetch Creator Storefront info
-  const { data: storefront, isLoading: sfLoading } = useQuery({
+  const {
+    data: storefront,
+    isLoading: sfLoading,
+    isError: sfError,
+  } = useQuery({
     queryKey: ["creatorStorefrontCheckout", creatorSlug],
     queryFn: async () => {
       if (!creatorSlug) return null;
@@ -77,6 +82,7 @@ export default function CreatorCheckoutPage() {
     },
     enabled: Boolean(creatorSlug),
     staleTime: 5 * 1000,
+    retry: false,
   });
 
   const brandName = storefront?.brand_name || "Creator Storefront";
@@ -218,7 +224,7 @@ export default function CreatorCheckoutPage() {
         } catch (vErr) {
           console.error("Stripe verification error:", vErr);
           setErrorMessage(
-            vErr?.response?.data?.detail ||
+            vErr?.data?.detail ||
               vErr?.message ||
               "Could not confirm Stripe payment. Please contact support or try again."
           );
@@ -389,7 +395,7 @@ export default function CreatorCheckoutPage() {
               completeOrderSuccess(targetOrder);
             } catch (verErr) {
               setErrorMessage(
-                verErr?.response?.data?.detail || "Payment verification failed. Please contact support."
+                verErr?.data?.detail || verErr?.message || "Payment verification failed. Please contact support."
               );
               setIsProcessing(false);
             }
@@ -413,7 +419,7 @@ export default function CreatorCheckoutPage() {
     } catch (err) {
       console.error("Order initiation error:", err);
       if (err?.status === 401 || err?.message?.includes("401") || err?.message?.toLowerCase().includes("not authenticated") || err?.message?.toLowerCase().includes("unauthorized")) {
-        const detail = err?.data?.detail || err?.response?.data?.detail || "";
+        const detail = err?.data?.detail || err?.detail || "";
         setErrorMessage(
           detail.toLowerCase().includes("sign in to the existing account")
             ? "This email already has a Site Studio account. Sign in with that account to continue checkout."
@@ -423,7 +429,7 @@ export default function CreatorCheckoutPage() {
         return;
       }
       const detailMsg =
-        err?.response?.data?.detail ||
+        err?.data?.detail ||
         err?.message ||
         "There is some issue processing your payment right now. Please try again later.";
       setErrorMessage(detailMsg);
@@ -466,7 +472,7 @@ export default function CreatorCheckoutPage() {
     } catch (err) {
       console.error("UPI verification error:", err);
       setErrorMessage(
-        err?.data?.detail || err?.response?.data?.detail || "Could not confirm UPI transaction reference. Please verify your UTR."
+        err?.data?.detail || err?.detail || "Could not confirm UPI transaction reference. Please verify your UTR."
       );
       setIsVerifyingUpi(false);
     }
@@ -489,7 +495,7 @@ export default function CreatorCheckoutPage() {
       }, token ?? undefined);
       setBankTransferSubmitted(true);
     } catch (err) {
-      setErrorMessage(err?.data?.detail || err?.response?.data?.detail || err?.message || "Could not submit the transfer reference.");
+      setErrorMessage(err?.data?.detail || err?.detail || err?.message || "Could not submit the transfer reference.");
     } finally {
       setIsSubmittingBankReference(false);
     }
@@ -522,6 +528,18 @@ export default function CreatorCheckoutPage() {
     purchasedIds.forEach((id) => removeItem(id));
     if (remainingItems.length === 0) clearCart();
   };
+
+  if (sfLoading) {
+    return (
+      <div className="cr-checkout-page flex items-center justify-center min-h-screen">
+        <Loader2 className="w-8 h-8 animate-spin text-[#f94406]" />
+      </div>
+    );
+  }
+
+  if (creatorSlug && (sfError || !storefront || !storefront.has_creator_store)) {
+    return <StorefrontUnavailableState slug={creatorSlug} />;
+  }
 
   return (
     <div className="cr-checkout-page">

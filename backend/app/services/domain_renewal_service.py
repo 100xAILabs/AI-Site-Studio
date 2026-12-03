@@ -1,6 +1,7 @@
 """Domain auto-renewal and automatic debit collection service."""
 
 import logging
+import asyncio
 import uuid
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -128,7 +129,8 @@ class DomainRenewalService:
                 stripe.api_key = settings.STRIPE_SECRET_KEY
 
                 # Attempt off-session auto-debit charge
-                intent = stripe.PaymentIntent.create(
+                intent = await asyncio.to_thread(
+                    stripe.PaymentIntent.create,
                     amount=renewal_minor,
                     currency=renewal_currency.lower(),
                     customer=user.stripe_customer_id,

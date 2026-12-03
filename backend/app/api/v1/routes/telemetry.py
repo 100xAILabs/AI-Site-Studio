@@ -56,11 +56,14 @@ async def receive_crash_report(payload: CrashReportPayload, request: Request):
     Ingests unhandled frontend client render errors reported by ErrorBoundary.
     """
     from app.core.request_limits import enforce_user_limit
-    client_ip = request.client.host if request.client else "unknown"
+    from app.core.request_utils import get_client_ip
+    client_ip = get_client_ip(request)
     await enforce_user_limit(client_ip, "client-crash", limit=20, window_seconds=60)
+    from urllib.parse import urlsplit
+    safe_path = urlsplit(payload.url or "").path[:300]
     logger.error(
-        "[Client Crash] %s | URL: %s | Timestamp: %s | UserAgent: %s",
-        payload.message, payload.url, payload.timestamp, payload.userAgent,
+        "[Client Crash] %s | Path: %s | Timestamp: %s",
+        (payload.message or "")[:1000], safe_path, payload.timestamp,
     )
     if payload.stack:
         logger.debug(f"[Client Crash Stack] {payload.stack}")
@@ -122,43 +125,22 @@ async def receive_tamper_alert(
         or payload_data.get("t")
         or "unknown-template"
     ).strip()
-    buyer_email = (
-        payload_data.get("buyer_email")
-        or payload_data.get("em")
-        or payload_data.get("u")
-        or None
-    )
-    license_key = (
-        payload_data.get("license_key")
-        or payload_data.get("lk")
-        or payload_data.get("k")
-        or None
-    )
-    domain = (
-        payload_data.get("domain")
-        or payload_data.get("dm")
-        or payload_data.get("origin")
-        or request.headers.get("origin")
-        or request.headers.get("referer")
-        or "unknown-domain"
-    )
+    buyer_email = None
+    license_key = None
+    raw_domain = payload_data.get("domain") or payload_data.get("dm") or request.headers.get("origin") or ""
+    from urllib.parse import urlsplit
+    parsed_domain = urlsplit(raw_domain if "://" in raw_domain else f"//{raw_domain}")
+    domain = (parsed_domain.hostname or "unknown-domain")[:255]
     violation_type = str(
         payload_data.get("violation_type")
         or payload_data.get("vt")
         or payload_data.get("v")
         or "watermark_removed"
     ).strip()
-    details = (
-        payload_data.get("details")
-        or payload_data.get("dt")
-        or payload_data.get("msg")
-        or None
-    )
+    details = str(payload_data.get("details") or payload_data.get("dt") or "")[:250] or None
 
-    client_ip = request.client.host if request.client else "unknown"
-    if "x-forwarded-for" in request.headers:
-        client_ip = request.headers["x-forwarded-for"].split(",")[0].strip()
-    user_agent = request.headers.get("user-agent", "")[:500]
+    client_ip = None
+    user_agent = None
 
     # Look up template title if available
     template_title = None
@@ -190,13 +172,11 @@ async def receive_tamper_alert(
     await db.refresh(alert)
 
     logger.warning(
-        "🚨 [TAMPER ALERT DETECTED] Template '%s' (%s) | Buyer: %s | Domain: %s | Violation: %s | IP: %s",
+        "🚨 [TAMPER ALERT DETECTED] Template '%s' (%s) | Domain: %s | Violation: %s",
         template_id,
         template_title or "No Title",
-        buyer_email,
         domain,
         violation_type,
-        client_ip,
     )
 
     # Dispatch email alert to admin via background task or Celery
@@ -206,11 +186,11 @@ async def receive_tamper_alert(
             send_tamper_alert_notification.delay(
                 template_id=template_id,
                 template_title=template_title or template_id,
-                buyer_email=buyer_email or "Unknown Buyer",
-                license_key=license_key or "N/A",
+                buyer_email="Unknown Buyer",
+                license_key="N/A",
                 violation_type=violation_type,
                 domain=domain,
-                ip_address=client_ip,
+                ip_address="",
             )
         except Exception:
             # Fallback to direct synchronous execution in thread if Celery broker is offline
@@ -219,11 +199,11 @@ async def receive_tamper_alert(
                     None,
                     template_id=template_id,
                     template_title=template_title or template_id,
-                    buyer_email=buyer_email or "Unknown Buyer",
-                    license_key=license_key or "N/A",
+                    buyer_email="Unknown Buyer",
+                    license_key="N/A",
                     violation_type=violation_type,
                     domain=domain,
-                    ip_address=client_ip,
+                    ip_address="",
                 )
             except Exception as e_send:
                 logger.error(f"Failed to dispatch tamper email alert: {e_send}")

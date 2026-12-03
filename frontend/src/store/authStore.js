@@ -5,9 +5,9 @@
 
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
+import { API_BASE } from "../lib/apiBase";
 
 const SESSION_KEY = "aisitestudio_auth";
-const API_BASE = import.meta.env.VITE_API_URL ?? "http://localhost:8000/api/v1";
 
 export const resolveMediaUrl = (url) => {
   if (!url || typeof url !== "string") return "";
@@ -18,36 +18,16 @@ export const resolveMediaUrl = (url) => {
   return url;
 };
 
-// Dual-layer session storage: Tab-scoped session with cross-tab localStorage fallback
+// Persist middleware is retained for Zustand hydration compatibility, but auth state is memory-only.
 const tabIsolatedStorage = {
-  getItem: (name) => {
-    try {
-      const sessionVal = sessionStorage.getItem(name);
-      if (sessionVal) return JSON.parse(sessionVal);
-    } catch (e) { }
-    try {
-      const localVal = localStorage.getItem(name);
-      if (localVal) return JSON.parse(localVal);
-    } catch (e) { }
-    return null;
-  },
-  setItem: (name, value) => {
-    try {
-      const str = JSON.stringify(value);
-      sessionStorage.setItem(name, str);
-      localStorage.setItem(name, str);
-    } catch (e) { }
-  },
-  removeItem: (name) => {
-    try {
-      sessionStorage.removeItem(name);
-      localStorage.removeItem(name);
-    } catch (e) { }
-  },
+  getItem: () => null,
+  setItem: () => {},
+  removeItem: () => {},
 };
 
 let activeWs = null;
 let activeWsPingTimer = null;
+let refreshTimer = null;
 
 function initWebSocketSession(token) {
   if (!token) {
@@ -116,6 +96,15 @@ export const useAuthStore = create(
       // ── Actions ────────────────────────────────────────
       /** Called once on app mount to mark as hydrated */
       setLoaded: async () => {
+        // Access tokens are memory-only. Remove tokens persisted by older builds;
+        // the HttpOnly refresh cookie restores the session without exposing JWTs to JS.
+        try {
+          localStorage.removeItem(SESSION_KEY);
+          sessionStorage.removeItem(SESSION_KEY);
+          localStorage.removeItem("aisitestudio_token");
+          sessionStorage.removeItem("aisitestudio_token");
+        } catch (_) {}
+        set({ token: null, user: null, isSignedIn: false });
         // Look for one-time OAuth authorization code in URL (prevent tokens in URL / login CSRF)
         const urlParams = new URLSearchParams(window.location.search);
         const urlCode = urlParams.get('code');
@@ -145,36 +134,44 @@ export const useAuthStore = create(
           // Clean authorization code from URL
           window.history.replaceState({}, document.title, window.location.pathname);
           set({ isLoaded: true });
-        } else if (get().token) {
-          if (get().user && get().isSignedIn) {
-            // Already hydrated from localStorage, render UI immediately
-            set({ isLoaded: true });
-            // Fetch in background to sync profile
-            get().fetchProfile();
-          } else {
-            // No user in storage, fetch before rendering
-            await get().fetchProfile();
-            set({ isLoaded: true });
-          }
         } else {
+          try {
+            const refreshRes = await fetch(`${API_BASE}/auth/refresh`, {
+              method: "POST",
+              credentials: "include",
+            });
+            if (refreshRes.ok) {
+              const refreshed = await refreshRes.json();
+              if (refreshed.access_token) get().setToken(refreshed.access_token);
+              await get().fetchProfile();
+            }
+          } catch (_) {
+            // Offline/expired sessions remain signed out; no credential is stored in Web Storage.
+          }
           set({ isLoaded: true });
         }
       },
 
       setToken: (token) => {
         set({ token, isSignedIn: !!token });
-        if (typeof window !== "undefined") {
-          try {
-            if (token) {
-              localStorage.setItem("aisitestudio_token", token);
-              sessionStorage.setItem("aisitestudio_token", token);
-            } else {
-              localStorage.removeItem("aisitestudio_token");
-              sessionStorage.removeItem("aisitestudio_token");
-            }
-          } catch (_) {}
-        }
         initWebSocketSession(token);
+        if (refreshTimer) clearTimeout(refreshTimer);
+        refreshTimer = null;
+        if (token) {
+          refreshTimer = setTimeout(async () => {
+            try {
+              const res = await fetch(`${API_BASE}/auth/refresh`, { method: "POST", credentials: "include" });
+              if (res.ok) {
+                const refreshed = await res.json();
+                if (refreshed.access_token) get().setToken(refreshed.access_token);
+              } else {
+                get().signOut();
+              }
+            } catch (_) {
+              // A later authenticated request can retry after a transient network interruption.
+            }
+          }, 45 * 60 * 1000);
+        }
       },
 
       clearPendingRedirect: () => set({ pendingRedirect: null }),
@@ -185,6 +182,7 @@ export const useAuthStore = create(
 
         try {
           const res = await fetch(`${API_BASE}/auth/me`, {
+            credentials: "include",
             headers: {
               'Authorization': `Bearer ${token}`
             }
@@ -250,6 +248,7 @@ export const useAuthStore = create(
         try {
           const res = await fetch(`${API_BASE}/auth/login`, {
             method: "POST",
+            credentials: "include",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ email, password, role, creator_slug })
           });
@@ -273,7 +272,7 @@ export const useAuthStore = create(
             };
           }
 
-          set({ token: data.access_token, isSignedIn: true });
+          get().setToken(data.access_token);
           await get().fetchProfile();
           return { success: true };
         } catch (err) {
@@ -290,6 +289,7 @@ export const useAuthStore = create(
         try {
           const res = await fetch(`${API_BASE}/auth/verify-otp`, {
             method: "POST",
+            credentials: "include",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ email, otp: code, creator_slug: creator_slug || undefined })
           });
@@ -304,7 +304,7 @@ export const useAuthStore = create(
           }
 
           const data = await res.json();
-          set({ token: data.access_token, isSignedIn: true });
+          get().setToken(data.access_token);
           await get().fetchProfile();
           return { success: true };
         } catch (err) {
@@ -370,7 +370,7 @@ export const useAuthStore = create(
 
           // If backend directly returns a token (fallback)
           if (data.access_token) {
-            set({ token: data.access_token, isSignedIn: true });
+            get().setToken(data.access_token);
             await get().fetchProfile();
           }
           return { success: true };
@@ -457,6 +457,9 @@ export const useAuthStore = create(
       },
 
       signOut: () => {
+        if (refreshTimer) clearTimeout(refreshTimer);
+        refreshTimer = null;
+        fetch(`${API_BASE}/auth/logout`, { method: "POST", credentials: "include" }).catch(() => {});
         try {
           sessionStorage.removeItem("aisitestudio_auth");
           localStorage.removeItem("aisitestudio_auth");
@@ -478,9 +481,7 @@ export const useAuthStore = create(
     {
       name: SESSION_KEY,
       storage: tabIsolatedStorage,
-      partialize: (state) => ({
-        token: state.token,
-      }),
+      partialize: () => ({}),
     }
   )
 );

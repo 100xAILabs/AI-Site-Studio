@@ -4,8 +4,10 @@
  */
 
 import { useAuthStore } from "../store/authStore";
+import { API_BASE } from "./apiBase";
 
-const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:8000/api/v1";
+const API_URL = API_BASE;
+let refreshPromise = null;
 
 export class ApiError extends Error {
   constructor(status, message, data) {
@@ -16,6 +18,10 @@ export class ApiError extends Error {
   }
 }
 
+export function getApiErrorMessage(err, fallback = "Something went wrong. Please try again.") {
+  return err?.data?.detail || err?.response?.data?.detail || err?.message || fallback;
+}
+
 async function request(path, options = {}) {
   let { token, ...fetchOptions } = options;
 
@@ -23,18 +29,6 @@ async function request(path, options = {}) {
   if (!token) {
     try {
       token = useAuthStore.getState()?.token;
-      if (!token) {
-        const sess = sessionStorage.getItem("aisitestudio_auth");
-        if (sess) {
-          token = JSON.parse(sess)?.state?.token;
-        }
-        if (!token) {
-          const loc = localStorage.getItem("aisitestudio_auth");
-          if (loc) {
-            token = JSON.parse(loc)?.state?.token;
-          }
-        }
-      }
     } catch (e) {}
   }
 
@@ -53,6 +47,7 @@ async function request(path, options = {}) {
     res = await fetch(`${API_URL}${path}`, {
       ...fetchOptions,
       headers,
+      credentials: "include",
     });
   } catch (err) {
     if (err.name === "TypeError" || err.message?.includes("fetch")) {
@@ -63,6 +58,33 @@ async function request(path, options = {}) {
       );
     }
     throw err;
+  }
+
+  if (res.status === 401 && token && path !== "/auth/refresh") {
+    if (!refreshPromise) {
+      refreshPromise = fetch(`${API_URL}/auth/refresh`, { method: "POST", credentials: "include" })
+        .then(async (refreshRes) => {
+          if (!refreshRes.ok) return null;
+          const refreshed = await refreshRes.json();
+          if (refreshed.access_token) useAuthStore.getState()?.setToken(refreshed.access_token);
+          return refreshed.access_token || null;
+        })
+        .catch(() => null)
+        .finally(() => { refreshPromise = null; });
+    }
+    const refreshedToken = await refreshPromise;
+    if (refreshedToken) {
+      headers.Authorization = `Bearer ${refreshedToken}`;
+      try {
+        res = await fetch(`${API_URL}${path}`, {
+          ...fetchOptions,
+          headers,
+          credentials: "include",
+        });
+      } catch (err) {
+        throw new ApiError(0, "Unable to connect to the server. Please check your internet connection and try again.", { networkError: true });
+      }
+    }
   }
 
   if (!res.ok) {
@@ -124,6 +146,7 @@ export const api = {
     return fetch(`${API_URL}${path}`, {
       ...fetchOptions,
       headers,
+      credentials: "include",
     });
   },
 

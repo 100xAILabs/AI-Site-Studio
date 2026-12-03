@@ -5,12 +5,13 @@ Stripe Billing, Razorpay Subscriptions, webhook idempotency, and grace periods.
 
 import uuid
 import logging
+import asyncio
 from datetime import datetime, timezone, timedelta
 from decimal import Decimal
 from typing import Optional, Dict, Any, Tuple
 
 from fastapi import HTTPException
-from sqlalchemy import select, and_
+from sqlalchemy import select, and_, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -75,7 +76,8 @@ class SubscriptionService:
             customer_id = user.stripe_customer_id
             if not customer_id:
                 try:
-                    c = stripe.Customer.create(
+                    c = await asyncio.to_thread(
+                        stripe.Customer.create,
                         email=user.email,
                         name=user.full_name or user.username or user.email,
                         metadata={"user_id": str(user.id)},
@@ -128,7 +130,7 @@ class SubscriptionService:
             }
             # Clean None kwargs
             clean_params = {k: v for k, v in session_params.items() if v is not None}
-            checkout_session = stripe.checkout.Session.create(**clean_params)
+            checkout_session = await asyncio.to_thread(stripe.checkout.Session.create, **clean_params)
 
             return {
                 "status": "initiated",
@@ -159,7 +161,7 @@ class SubscriptionService:
 
                 # Create or fetch razorpay recurring plan
                 period = "yearly" if is_annual else "monthly"
-                plan_res = client.plan.create({
+                plan_res = await asyncio.to_thread(client.plan.create, {
                     "period": period,
                     "interval": 1,
                     "item": {
@@ -173,7 +175,7 @@ class SubscriptionService:
                 rz_plan_id = plan_res["id"]
 
                 # Create Subscription object
-                sub_res = client.subscription.create({
+                sub_res = await asyncio.to_thread(client.subscription.create, {
                     "plan_id": rz_plan_id,
                     "total_count": 12 if is_annual else 36,
                     "quantity": 1,
@@ -190,7 +192,7 @@ class SubscriptionService:
                 logger.warning(f"Razorpay subscription creation failed: {e_rz}. Falling back to standard order checkout.")
                 # Fallback to standard checkout order if recurring mandates are unconfigured in test mode
                 try:
-                    order_res = client.order.create({
+                    order_res = await asyncio.to_thread(client.order.create, {
                         "amount": amount_paise,
                         "currency": "INR",
                         "receipt": f"sub_{uuid.uuid4().hex[:12]}",
@@ -203,7 +205,7 @@ class SubscriptionService:
                     })
                     rz_sub_id = order_res["id"]
                 except Exception as exc_order:
-                    if settings.APP_ENV == "development" and settings.DEBUG:
+                    if settings.ENVIRONMENT in ("development", "local", "test") and settings.ALLOW_MOCK_PAYMENTS:
                         rz_sub_id = f"rzp_mock_sub_{uuid.uuid4().hex[:12]}"
                     else:
                         raise HTTPException(
@@ -211,7 +213,7 @@ class SubscriptionService:
                             detail="Razorpay subscription checkout is currently unavailable. Please try again later.",
                         ) from exc_order
         else:
-            if settings.APP_ENV == "development" and settings.DEBUG:
+            if settings.ENVIRONMENT in ("development", "local", "test") and settings.ALLOW_MOCK_PAYMENTS:
                 rz_sub_id = f"rzp_mock_sub_{uuid.uuid4().hex[:12]}"
             else:
                 raise HTTPException(
@@ -269,6 +271,9 @@ class SubscriptionService:
             logger.info(f"Subscription event {event_id} already processed. Skipping duplicate.")
             return {"status": "already_processed", "event_id": event_id}
 
+        from app.api.v1.routes.payment import sanitize_gateway_payload
+        sanitized_payload = sanitize_gateway_payload(payload) if payload is not None else None
+
         # Record event initially
         sub_event = SubscriptionEvent(
             provider=provider,
@@ -276,7 +281,7 @@ class SubscriptionService:
             provider_event_type="subscription.payment_success",
             subscription_id=provider_sub_id,
             user_id=user_id,
-            payload=payload,
+            payload=sanitized_payload,
             status="processed",
         )
         self.db.add(sub_event)
@@ -286,7 +291,7 @@ class SubscriptionService:
         if user_id:
             user = await self.db.get(User, user_id)
         if not user and user_email:
-            u_res = await self.db.execute(select(User).where(User.email == user_email))
+            u_res = await self.db.execute(select(User).where(func.lower(User.email) == user_email.strip().lower()))
             user = u_res.scalar_one_or_none()
 
         if not user:
@@ -360,13 +365,16 @@ class SubscriptionService:
         if res.scalar_one_or_none():
             return {"status": "already_processed"}
 
+        from app.api.v1.routes.payment import sanitize_gateway_payload
+        sanitized_payload = sanitize_gateway_payload(payload) if payload is not None else None
+
         sub_event = SubscriptionEvent(
             provider=provider,
             provider_event_id=event_id,
             provider_event_type="subscription.payment_failed",
             subscription_id=provider_sub_id,
             user_id=user_id,
-            payload=payload,
+            payload=sanitized_payload,
             status="processed",
             error_message=error_reason,
         )
@@ -376,7 +384,7 @@ class SubscriptionService:
         if user_id:
             user = await self.db.get(User, user_id)
         if not user and user_email:
-            u_res = await self.db.execute(select(User).where(User.email == user_email))
+            u_res = await self.db.execute(select(User).where(func.lower(User.email) == user_email.strip().lower()))
             user = u_res.scalar_one_or_none()
 
         if user:
@@ -411,7 +419,8 @@ class SubscriptionService:
             try:
                 import stripe
                 stripe.api_key = settings.STRIPE_SECRET_KEY
-                stripe.Subscription.modify(
+                await asyncio.to_thread(
+                    stripe.Subscription.modify,
                     user_sub.provider_subscription_id,
                     cancel_at_period_end=True,
                 )
@@ -436,7 +445,8 @@ class SubscriptionService:
             try:
                 import stripe
                 stripe.api_key = settings.STRIPE_SECRET_KEY
-                stripe.Subscription.modify(
+                await asyncio.to_thread(
+                    stripe.Subscription.modify,
                     user_sub.provider_subscription_id,
                     cancel_at_period_end=False,
                 )

@@ -7,6 +7,7 @@ import { ScrollTrigger } from "gsap/ScrollTrigger";
 import Lenis from "lenis";
 import { ShoppingBag, ArrowUpRight } from "lucide-react";
 import { useAppUser } from "../../lib/auth.jsx";
+import { api } from "../../lib/api.js";
 import { SiteStudioLogoIcon } from "../layout/SiteStudioLogo";
 import Navbar from "../layout/Navbar";
 import AiArchitecture3D from "./AiArchitecture3D";
@@ -29,7 +30,7 @@ const SCRAMBLE_BAND = 3;
 
 const HERO_HEADING_WORDS = ["Design,", "customize,", "and", "launch", "intelligent", "websites", "fast"];
 const HERO_SUBTEXT_WORDS =
-  "Discover production Next.js, React, Vue, and HTML templates, personalize brand copy with Gemini Smart Fill, and deploy live in seconds.".split(" ");
+  "Discover production Next.js, React, Vue, and HTML templates, personalize brand copy with Site Studio Smart Fill, and deploy live in seconds.".split(" ");
 
 const LOADER_IMAGES = {
   1: {
@@ -68,7 +69,7 @@ const MARQUEE_STACK = [
   "Vue & Nuxt",
   "Svelte",
   "Tailwind CSS",
-  "Gemini Smart Fill",
+  "Site Studio Smart Fill",
   "Auto-Heal Monitor",
   "Stripe & Razorpay",
 ];
@@ -83,7 +84,7 @@ const BEFORE_ITEMS = [
 
 const AFTER_ITEMS = [
   "Semantic template discovery across verified production stacks",
-  "Live canvas customization powered by Gemini Smart Fill",
+  "Live canvas customization powered by Site Studio Smart Fill",
   "7-day cloud trial deploys and custom domain edge TLS hosting",
   "Autonomous Auto-Heal monitoring with verified repair patches",
   "Extreme Creator Portal to retail custom sites globally",
@@ -135,7 +136,7 @@ const WORK_STEPS = [
     desktopLabel: "[step 2]",
     mobileLabel: "[2]",
     title: "Personalize with Smart Fill",
-    desc: "Edit brand copy, theme tokens, and multi-page layouts visually with real-time Gemini personalization.",
+    desc: "Edit brand copy, theme tokens, and multi-page layouts visually with real-time AI personalization.",
   },
   {
     num: 3,
@@ -155,7 +156,7 @@ const WORK_STEPS = [
 
 const COMPARE_LABELS = [
   { text: "Verified Code Templates", cls: "is-r1" },
-  { text: "Gemini Smart Fill", cls: "is-r2" },
+  { text: "AI Smart Fill", cls: "is-r2" },
   { text: "Custom Domain + Edge TLS", cls: "is-r3" },
   { text: "Autonomous Auto-Heal", cls: "is-r4" },
   { text: "Full Source Code Export", cls: "is-r5" },
@@ -251,7 +252,7 @@ const BLOG_POSTS = [
     to: "/studio",
     img: `${BLOG_CDN}6acf7afd2f1258c958553fb9_b4.avif`,
     chip: "Live Studio",
-    date: "Gemini Smart Fill",
+    date: "AI Smart Fill",
     title: "Personalize Copy, Colors & Brand Tokens Live",
   },
   {
@@ -572,6 +573,7 @@ export default function WildXeon() {
   const [openFaq, setOpenFaq] = useState(0);
   const [newsletterEmail, setNewsletterEmail] = useState("");
   const [newsletterStatus, setNewsletterStatus] = useState("idle");
+  const newsletterLoadedAt = useRef(Date.now() / 1000);
 
   // Smooth anchor scrolling helper synced with Lenis
   const scrollToTarget = (e, target) => {
@@ -966,11 +968,28 @@ export default function WildXeon() {
     };
   }, []);
 
-  const handleNewsletterSubmit = (e) => {
+  const handleNewsletterSubmit = async (e) => {
     e.preventDefault();
-    const valid = /\S+@\S+\.\S+/.test(newsletterEmail.trim());
-    setNewsletterStatus(valid ? "success" : "error");
-    if (valid) setNewsletterEmail("");
+    const cleanedEmail = newsletterEmail.trim();
+    const valid = /\S+@\S+\.\S+/.test(cleanedEmail);
+    if (!valid) {
+      setNewsletterStatus("error");
+      return;
+    }
+    setNewsletterStatus("submitting");
+    try {
+      await api.post("/email/newsletter", {
+        email: cleanedEmail,
+        site_name: "AI Site Studio",
+        website: "",
+        form_loaded_at: newsletterLoadedAt.current,
+      });
+      setNewsletterStatus("success");
+      setNewsletterEmail("");
+      newsletterLoadedAt.current = Date.now() / 1000;
+    } catch (_) {
+      setNewsletterStatus("error");
+    }
   };
 
   return (
@@ -1993,7 +2012,12 @@ export default function WildXeon() {
                           onChange={(e) => setNewsletterEmail(e.target.value)}
                           required
                         />
-                        <input type="submit" className="footer_subscribe w-button" value="Subscribe" />
+                        <input
+                          type="submit"
+                          className="footer_subscribe w-button"
+                          value={newsletterStatus === "submitting" ? "Subscribing..." : "Subscribe"}
+                          disabled={newsletterStatus === "submitting"}
+                        />
                       </form>
                       {newsletterStatus === "success" && (
                         <div className="form_message-success w-form-done" role="status">

@@ -33,7 +33,7 @@ import { getFallbackTemplate } from "@/data/popularTemplatesData";
 import "./Page.css";
 import "../storybook/Page.css";
 
-const API_BASE = import.meta.env.VITE_API_URL ?? "http://localhost:8000/api/v1";
+import { API_BASE } from "@/lib/apiBase";
 
 // 1-Click Business Presets for Instant Copy Transformation
 const BUSINESS_PRESETS = [
@@ -456,16 +456,22 @@ export const dispatchLiveIframeColor = (cleanHex) => {
     if (!cleanHex || typeof cleanHex !== "string") return;
     const clean = cleanHex.replace('#', '');
     const hex = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean;
-    const r = parseInt(hex.substring(0, 2), 16) || 79;
-    const g = parseInt(hex.substring(2, 4), 16) || 70;
-    const b = parseInt(hex.substring(4, 6), 16) || 229;
+    const rParsed = parseInt(hex.substring(0, 2), 16);
+    const gParsed = parseInt(hex.substring(2, 4), 16);
+    const bParsed = parseInt(hex.substring(4, 6), 16);
+    const r = Number.isNaN(rParsed) ? 79 : rParsed;
+    const g = Number.isNaN(gParsed) ? 70 : gParsed;
+    const b = Number.isNaN(bParsed) ? 229 : bParsed;
     const rH = Math.max(0, Math.floor(r * 0.82));
     const gH = Math.max(0, Math.floor(g * 0.82));
     const bH = Math.max(0, Math.floor(b * 0.82));
     const hoverColor = '#' + [rH, gH, bH].map((x) => x.toString(16).padStart(2, '0')).join('');
     const fullHex = `#${hex.toUpperCase()}`;
-    const gradCss = `linear-gradient(135deg, ${fullHex} 0%, ${hoverColor} 100%)`;
-    const gradRevCss = `linear-gradient(135deg, ${hoverColor} 0%, ${fullHex} 100%)`;
+    const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+    const isDarkTheme = luminance < 0.08;
+    const btnTextColor = isDarkTheme ? '#09090B' : (luminance > 0.72 ? '#111111' : '#FFFFFF');
+    const gradCss = isDarkTheme ? '#FFFFFF' : `linear-gradient(135deg, ${fullHex} 0%, ${hoverColor} 100%)`;
+    const gradRevCss = isDarkTheme ? '#E4E4E7' : `linear-gradient(135deg, ${hoverColor} 0%, ${fullHex} 100%)`;
 
     const iframes = document.querySelectorAll("iframe");
     iframes.forEach((frame) => {
@@ -489,6 +495,20 @@ export const dispatchLiveIframeColor = (cleanHex) => {
           }
           styleTag.textContent = `
             :root, :root[data-theme="light"], :root[data-theme="dark"], html, body {
+              ${isDarkTheme ? `
+              --color-bg-primary: #09090B !important;
+              --color-bg-secondary: #141417 !important;
+              --color-bg-glass: rgba(9, 9, 11, 0.88) !important;
+              --bg-primary: #09090B !important;
+              --bg-secondary: #141417 !important;
+              --background: #09090B !important;
+              --surface: #141417 !important;
+              --color-text-primary: #FFFFFF !important;
+              --color-text-muted: #D4D4D8 !important;
+              --text-primary: #FFFFFF !important;
+              --text-muted: #D4D4D8 !important;
+              --color-border: rgba(255, 255, 255, 0.16) !important;
+              ` : ""}
               --c-primary: ${fullHex} !important;
               --c-primary-hover: ${hoverColor} !important;
               --color-primary: ${fullHex} !important;
@@ -522,26 +542,44 @@ export const dispatchLiveIframeColor = (cleanHex) => {
               --glow-vio: rgba(${rH}, ${gH}, ${bH}, 0.2) !important;
               --border2: rgba(${r}, ${g}, ${b}, 0.3) !important;
             }
+            ${isDarkTheme ? `
+            html, body, section, main, footer, .site-footer {
+              background-color: #09090B !important;
+              color: #FFFFFF !important;
+            }
+            header, .site-header, .navbar {
+              background-color: rgba(9, 9, 11, 0.9) !important;
+              border-color: rgba(255, 255, 255, 0.14) !important;
+            }
+            .card, .offering-card, .service-card, .feature-card, .showcase-card, .testimonial-card, .contact-card, article {
+              background-color: #141417 !important;
+              color: #FFFFFF !important;
+              border-color: rgba(255, 255, 255, 0.16) !important;
+            }
+            h1, h2, h3, h4, h5, h6, .brand-logo, .section-title { color: #FFFFFF !important; }
+            p, .nav-link, .offering-desc, .section-subtitle { color: #D4D4D8 !important; }
+            .btn-secondary { background: transparent !important; color: #FFFFFF !important; border-color: rgba(255, 255, 255, 0.35) !important; }
+            ` : ""}
             .btn-primary, .nav-cta, .hero-cta, .btn, .button, .primary-btn, a.btn-primary, button.btn-primary, [data-theme-color="true"], [class*="btn-primary"], [class*="nav-cta"] {
               background: ${gradCss} !important;
-              background-color: ${fullHex} !important;
+              background-color: ${isDarkTheme ? "#FFFFFF" : fullHex} !important;
               background-image: ${gradCss} !important;
-              border-color: ${fullHex} !important;
-              color: #ffffff !important;
+              border-color: ${isDarkTheme ? "#FFFFFF" : fullHex} !important;
+              color: ${btnTextColor} !important;
               box-shadow: 0 4px 18px rgba(${r}, ${g}, ${b}, 0.35) !important;
             }
             .btn-primary:hover, .nav-cta:hover, .hero-cta:hover, .primary-btn:hover {
               background: ${gradRevCss} !important;
-              background-color: ${hoverColor} !important;
+              background-color: ${isDarkTheme ? "#E4E4E7" : hoverColor} !important;
               background-image: ${gradRevCss} !important;
-              border-color: ${hoverColor} !important;
-              color: #ffffff !important;
+              border-color: ${isDarkTheme ? "#E4E4E7" : hoverColor} !important;
+              color: ${btnTextColor} !important;
             }
             .nav-logo, h1 .accent, .accent, .accent-text, [class*="accent-text"], .gradient-text, .text-gradient, a.brand-logo span, .hero-subtitle span {
               background: ${gradCss} !important;
               background-clip: text !important;
               -webkit-background-clip: text !important;
-              -webkit-text-fill-color: transparent !important;
+              -webkit-text-fill-color: ${isDarkTheme ? "#FFFFFF" : "transparent"} !important;
             }
             .text-primary, [class*="text-primary"], .nav-links a:hover, .brand-text, .gold-text {
               color: ${fullHex} !important;
@@ -1958,7 +1996,7 @@ export default function PreviewPage() {
   // AI Prompt Assistant State & Handlers
   // ─────────────────────────────────────────────────────────────────────────
   const [aiInput, setAiInput] = useState("");
-  const [selectedAiModel, setSelectedAiModel] = useState("gemini-1.5-flash");
+  const [selectedAiModel, setSelectedAiModel] = useState("studio-fast");
   const [isAiProcessing, setIsAiProcessing] = useState(false);
   const [aiLogs, setAiLogs] = useState([]);
   const [aiHistory, setAiHistory] = useState([

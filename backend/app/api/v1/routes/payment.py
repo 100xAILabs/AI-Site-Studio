@@ -381,6 +381,7 @@ async def initiate_payment(
     if order.status == OrderStatus.COMPLETED or order.total == Decimal("0"):
         if order.status != OrderStatus.COMPLETED:
             order.status = OrderStatus.COMPLETED
+            await _fulfill_order_licenses(db, order)
             await db.commit()
         return PaymentInitResponse(
             gateway=data.gateway,
@@ -1121,211 +1122,192 @@ async def _fulfill_order_licenses(db: AsyncSession, order: Order, user_email: Op
     Idempotently creates License records for all order items and dispatches delivery emails.
     Works for both real webhook fulfillment and development test verifications.
     """
-    try:
-        from app.models.license import License, LicenseType
-        from app.models.order import OrderItem
-        from app.models.user import User
-        from app.tasks.email_tasks import send_license_delivery
-        import random, string
+    from app.models.license import License, LicenseType
+    from app.models.order import OrderItem
+    from app.models.user import User
+    from app.tasks.email_tasks import send_license_delivery
+    import random, string
 
-        recipient_email = user_email
-        if not recipient_email and order.user_id:
-            user_res = await db.execute(select(User).where(User.id == order.user_id))
-            user = user_res.scalar_one_or_none()
-            if user:
-                recipient_email = user.email
+    recipient_email = user_email
+    if not recipient_email and order.user_id:
+        user_res = await db.execute(select(User).where(User.id == order.user_id))
+        user = user_res.scalar_one_or_none()
+        if user:
+            recipient_email = user.email
 
-        items_res = await db.execute(select(OrderItem).where(OrderItem.order_id == order.id))
-        items = items_res.scalars().all()
-        sale_payment_res = await db.execute(select(Payment).where(Payment.order_id == order.id))
-        sale_payment = sale_payment_res.scalar_one_or_none()
-        if items:
-            t_ids = [it.template_id for it in items]
-            item_ids = [it.id for it in items]
+    items_res = await db.execute(select(OrderItem).where(OrderItem.order_id == order.id))
+    items = items_res.scalars().all()
+    sale_payment_res = await db.execute(select(Payment).where(Payment.order_id == order.id))
+    sale_payment = sale_payment_res.scalar_one_or_none()
+    if items:
+        t_ids = [it.template_id for it in items]
+        item_ids = [it.id for it in items]
 
-            existing_lics_res = await db.execute(
-                select(License.template_id).where(License.order_id == order.id, License.template_id.in_(t_ids))
+        existing_lics_res = await db.execute(
+            select(License.template_id).where(License.order_id == order.id, License.template_id.in_(t_ids))
+        )
+        existing_lic_tids = set(existing_lics_res.scalars().all())
+
+        from app.models.template import Template
+        from app.models.marketplace import CreatorEarning, MarketplaceSetting, EarningStatus
+        from datetime import datetime, timezone, timedelta
+
+        tmpls_res = await db.execute(select(Template).where(Template.id.in_(t_ids)))
+        tmpls_by_id = {t.id: t for t in tmpls_res.scalars().all()}
+
+        existing_earnings_res = await db.execute(
+            select(CreatorEarning.order_item_id).where(CreatorEarning.order_item_id.in_(item_ids))
+        )
+        existing_earning_item_ids = set(existing_earnings_res.scalars().all())
+
+        setting_res = await db.execute(select(MarketplaceSetting).where(MarketplaceSetting.id == "default"))
+        m_setting = setting_res.scalar_one_or_none()
+        comm_rate = m_setting.platform_commission_percent if m_setting else Decimal("20.00")
+        hold_days = m_setting.payout_holding_days if m_setting else 7
+
+        for item in items:
+            # Check if license already generated (idempotent for webhook retries)
+            if item.template_id in existing_lic_tids:
+                continue
+
+            license_key = f"LIC-{''.join(random.choices(string.ascii_uppercase + string.digits, k=12))}"
+            lic = License(
+                user_id=order.user_id,
+                template_id=item.template_id,
+                order_id=order.id,
+                license_key=license_key,
+                license_type=LicenseType.REGULAR if item.license_type != "extended" else LicenseType.EXTENDED,
+                is_active=True,
             )
-            existing_lic_tids = set(existing_lics_res.scalars().all())
 
-            from app.models.template import Template
-            from app.models.marketplace import CreatorEarning, MarketplaceSetting, EarningStatus
-            from datetime import datetime, timezone, timedelta
-
-            tmpls_res = await db.execute(select(Template).where(Template.id.in_(t_ids)))
-            tmpls_by_id = {t.id: t for t in tmpls_res.scalars().all()}
-
-            existing_earnings_res = await db.execute(
-                select(CreatorEarning.order_item_id).where(CreatorEarning.order_item_id.in_(item_ids))
-            )
-            existing_earning_item_ids = set(existing_earnings_res.scalars().all())
-
-            setting_res = await db.execute(select(MarketplaceSetting).where(MarketplaceSetting.id == "default"))
-            m_setting = setting_res.scalar_one_or_none()
-            comm_rate = m_setting.platform_commission_percent if m_setting else Decimal("20.00")
-            hold_days = m_setting.payout_holding_days if m_setting else 7
-
-            for item in items:
-                # Check if license already generated (idempotent for webhook retries)
-                if item.template_id in existing_lic_tids:
-                    continue
-
-                license_key = f"LIC-{''.join(random.choices(string.ascii_uppercase + string.digits, k=12))}"
-                lic = License(
-                    user_id=order.user_id,
-                    template_id=item.template_id,
-                    order_id=order.id,
-                    license_key=license_key,
-                    license_type=LicenseType.REGULAR if item.license_type != "extended" else LicenseType.EXTENDED,
-                    is_active=True,
-                )
-
-                # Store private template draft copy directly under the buyer's account in database & disk
-                tmpl = tmpls_by_id.get(item.template_id)
-                if tmpl:
-                    try:
-                        from app.services.template_service import create_or_get_buyer_draft_copy
-                        buyer_draft = await create_or_get_buyer_draft_copy(db, order.user_id, tmpl)
-                        lic.notes = f"custom_draft_id={buyer_draft.id}"
-                    except Exception as e_draft:
-                        logger.warning("Could not create buyer draft for order item %s: %s", item.id, e_draft)
-
-                db.add(lic)
-                existing_lic_tids.add(item.template_id)
-                if recipient_email:
-                    try:
-                        send_license_delivery.delay(recipient_email, license_key, f"Template {item.template_id}")
-                    except Exception:
-                        pass
-
-                # Create CreatorEarning ledger entry if template was created by a creator
+            # Store private template draft copy directly under the buyer's account in database & disk
+            tmpl = tmpls_by_id.get(item.template_id)
+            if tmpl:
                 try:
-                    tmpl = tmpls_by_id.get(item.template_id)
-                    if tmpl:
-                        tmpl.downloads_count = (tmpl.downloads_count or 0) + 1
-                        if tmpl.seller_id and tmpl.seller_id != order.user_id:
-                            # Check if earning record already created (idempotent)
-                            if item.id not in existing_earning_item_ids:
-                                # Check if seller is Extreme subscriber with 0% platform commission fee
-                                seller_obj = None
-                                if tmpl.seller_id:
-                                    s_res = await db.execute(select(User).where(User.id == tmpl.seller_id))
-                                    seller_obj = s_res.scalar_one_or_none()
-                                is_seller_extreme = bool(
-                                    seller_obj and (
-                                        getattr(seller_obj, "is_extreme_subscriber", False)
-                                        or getattr(seller_obj, "can_retail_templates", False)
-                                        or str(getattr(seller_obj, "subscription_tier", "")).lower() in ("extreme", "agency", "enterprise")
-                                    )
-                                )
-                                commission_snapshot = (order.extra_metadata or {}).get("creator_commission_snapshot", {})
-                                item_snapshot = (commission_snapshot.get("items") or {}).get(str(item.id), {})
-                                is_direct_settlement = bool(
-                                    sale_payment and getattr(sale_payment, "settlement_mode", "") == "external"
-                                    and (order.extra_metadata or {}).get("creator_slug")
-                                )
-                                effective_comm_rate = (
-                                    Decimal(str(item_snapshot.get("percent", "0")))
-                                    if is_direct_settlement else Decimal("0.00") if is_seller_extreme else comm_rate
-                                )
-                                gross = Decimal(str(item_snapshot.get("gross", item.price)))
-                                platform_fee = Decimal(str(item_snapshot.get("fee", "0"))) if is_direct_settlement else round(gross * (effective_comm_rate / Decimal("100.00")), 2)
-                                net_earning = gross - platform_fee
-                                now_utc = datetime.now(timezone.utc)
-                                holding_until = now_utc + timedelta(days=0 if is_seller_extreme else hold_days)
+                    from app.services.template_service import create_or_get_buyer_draft_copy
+                    buyer_draft = await create_or_get_buyer_draft_copy(db, order.user_id, tmpl)
+                    lic.notes = f"custom_draft_id={buyer_draft.id}"
+                except Exception as e_draft:
+                    logger.warning("Could not create buyer draft for order item %s: %s", item.id, e_draft)
 
-                                creator_earning = CreatorEarning(
-                                    order_id=order.id,
-                                    order_item_id=item.id,
-                                    template_id=tmpl.id,
-                                    creator_id=tmpl.seller_id,
-                                    gross_amount=gross,
-                                    platform_commission_percent=effective_comm_rate,
-                                    platform_fee=platform_fee,
-                                    platform_commission_amount=platform_fee,
-                                    net_creator_earning=net_earning,
-                                    creator_net_amount=net_earning,
-                                    currency=str(item_snapshot.get("currency") or getattr(tmpl, "price_currency", "USD") or "USD"),
-                                    settlement_mode=getattr(sale_payment, "settlement_mode", "legacy"),
-                                    holding_until=holding_until,
-                                    available_at=holding_until,
-                                    status=EarningStatus.AVAILABLE if (is_seller_extreme or is_direct_settlement) else EarningStatus.PENDING,
-                                )
-                                db.add(creator_earning)
-                                existing_earning_item_ids.add(item.id)
-                except Exception as e_earn:
-                    logger.warning("Could not record creator earning for item %s: %s", item.id, e_earn)
+            db.add(lic)
+            existing_lic_tids.add(item.template_id)
+            if recipient_email:
+                try:
+                    send_license_delivery.delay(recipient_email, license_key, f"Template {item.template_id}")
+                except Exception as mail_err:
+                    logger.warning("Could not enqueue license delivery email for order %s: %s", order.id, mail_err)
 
-        # Credit AI Gemini tokens ONLY if this order is a standalone credit pack (NOT a subscription plan)
-        is_subscription = bool(order.extra_metadata and order.extra_metadata.get("type") == "subscription_plan")
-        if order.extra_metadata and order.extra_metadata.get("credits_to_add") and not is_subscription:
-            try:
-                credits_to_add = int(order.extra_metadata["credits_to_add"])
-                if not order.extra_metadata.get("credits_credited"):
-                    user_res = await db.execute(select(User).where(User.id == order.user_id))
-                    target_user = user_res.scalar_one_or_none()
-                    if target_user:
-                        target_user.ai_credits = (target_user.ai_credits or 0) + credits_to_add
-                        target_user.purchased_ai_credits = (target_user.purchased_ai_credits or 0) + credits_to_add
-                        order.extra_metadata = {**order.extra_metadata, "credits_credited": True}
-                        logger.info("Credited %d AI tokens to user %s. New balance: %d", credits_to_add, target_user.email, target_user.ai_credits)
-            except Exception as cred_err:
-                logger.warning("Could not credit AI tokens for order %s: %s", order.id, cred_err)
-
-        # Upgrade user subscription tier if this order is a Pro/Agency subscription
-        if is_subscription:
-            try:
-                plan_id = str(order.extra_metadata.get("plan_id") or "pro").lower()
-                billing_cycle = str(order.extra_metadata.get("billing_cycle") or "monthly").lower()
-                user_res = await db.execute(select(User).where(User.id == order.user_id))
-                target_user = user_res.scalar_one_or_none()
-                if target_user:
-                    now_utc = datetime.now(timezone.utc)
-                    days = 365 if billing_cycle == "annual" else 30
-                    target_user.subscription_tier = plan_id
-                    target_user.subscription_expires_at = now_utc + timedelta(days=days)
-                    target_user.subscription_status = "active"
-                    target_user.auto_renew = True
-                    target_user.subscription_id = str(order.order_number)
-
-                    # USER RULE: "when they upgrade use only upgraded token not a previous one ok"
-                    # Strictly allocate the fresh upgraded plan's credits (no previous token rollover)
-                    from app.core.plans import get_plan_config
-                    plan_cfg = get_plan_config(plan_id)
-                    sub_credits = int(order.extra_metadata.get("credits_to_add") or plan_cfg.get("included_ai_credits", 0))
-                    target_user.ai_credits = sub_credits + max(0, target_user.purchased_ai_credits or 0)
-                    order.extra_metadata = {**order.extra_metadata, "credits_credited": True}
-
-                    # Synchronize authoritative primary UserSubscription record
-                    try:
-                        from app.services.entitlement_service import EntitlementService
-                        ent_svc = EntitlementService(db)
-                        sub = await ent_svc.get_or_create_user_subscription(target_user)
-                        sub.plan_id = plan_id
-                        sub.billing_cycle = billing_cycle
-                        sub.payment_provider = (
-                            order.payment.gateway.value if order.payment and hasattr(order.payment.gateway, "value")
-                            else "razorpay"
+            # Create CreatorEarning ledger entry if template was created by a creator
+            tmpl = tmpls_by_id.get(item.template_id)
+            if tmpl:
+                tmpl.downloads_count = (tmpl.downloads_count or 0) + 1
+                if tmpl.seller_id and tmpl.seller_id != order.user_id:
+                    # Check if earning record already created (idempotent)
+                    if item.id not in existing_earning_item_ids:
+                        seller_obj = None
+                        if tmpl.seller_id:
+                            s_res = await db.execute(select(User).where(User.id == tmpl.seller_id))
+                            seller_obj = s_res.scalar_one_or_none()
+                        is_seller_extreme = bool(
+                            seller_obj and (
+                                getattr(seller_obj, "is_extreme_subscriber", False)
+                                or getattr(seller_obj, "can_retail_templates", False)
+                                or str(getattr(seller_obj, "subscription_tier", "")).lower() in ("extreme", "agency", "enterprise")
+                            )
                         )
-                        sub.status = "active"
-                        sub.is_trial = False
-                        sub.cancel_at_period_end = False
-                        sub.current_period_start = now_utc
-                        sub.current_period_end = target_user.subscription_expires_at
-                        sub.next_billing_date = target_user.subscription_expires_at
-                        sub.last_successful_payment_at = now_utc
-                        sub.grace_period_end = None
-                    except Exception as ent_err:
-                        logger.warning(f"Could not sync UserSubscription record for {target_user.email}: {ent_err}")
+                        commission_snapshot = (order.extra_metadata or {}).get("creator_commission_snapshot", {})
+                        item_snapshot = (commission_snapshot.get("items") or {}).get(str(item.id), {})
+                        is_direct_settlement = bool(
+                            sale_payment and getattr(sale_payment, "settlement_mode", "") == "external"
+                            and (order.extra_metadata or {}).get("creator_slug")
+                        )
+                        effective_comm_rate = (
+                            Decimal(str(item_snapshot.get("percent", "0")))
+                            if is_direct_settlement else Decimal("0.00") if is_seller_extreme else comm_rate
+                        )
+                        gross = Decimal(str(item_snapshot.get("gross", item.price)))
+                        platform_fee = Decimal(str(item_snapshot.get("fee", "0"))) if is_direct_settlement else round(gross * (effective_comm_rate / Decimal("100.00")), 2)
+                        net_earning = gross - platform_fee
+                        now_utc = datetime.now(timezone.utc)
+                        holding_until = now_utc + timedelta(days=0 if is_seller_extreme else hold_days)
 
-                    logger.info(
-                        "Upgraded user %s subscription tier to %s (Expires: %s, AI credits: %s)",
-                        target_user.email, plan_id, target_user.subscription_expires_at, target_user.ai_credits
-                    )
-            except Exception as sub_err:
-                logger.warning("Could not update subscription tier for order %s: %s", order.id, sub_err)
-    except Exception as lic_err:
-        print(f"Notice: License fulfillment warning: {lic_err}")
+                        creator_earning = CreatorEarning(
+                            order_id=order.id,
+                            order_item_id=item.id,
+                            template_id=tmpl.id,
+                            creator_id=tmpl.seller_id,
+                            gross_amount=gross,
+                            platform_commission_percent=effective_comm_rate,
+                            platform_fee=platform_fee,
+                            platform_commission_amount=platform_fee,
+                            net_creator_earning=net_earning,
+                            creator_net_amount=net_earning,
+                            currency=str(item_snapshot.get("currency") or getattr(tmpl, "price_currency", "USD") or "USD"),
+                            settlement_mode=getattr(sale_payment, "settlement_mode", "legacy"),
+                            holding_until=holding_until,
+                            available_at=holding_until,
+                            status=EarningStatus.AVAILABLE if (is_seller_extreme or is_direct_settlement) else EarningStatus.PENDING,
+                        )
+                        db.add(creator_earning)
+                        existing_earning_item_ids.add(item.id)
+
+    # Credit AI tokens ONLY if this order is a standalone credit pack (NOT a subscription plan)
+    is_subscription = bool(order.extra_metadata and order.extra_metadata.get("type") == "subscription_plan")
+    if order.extra_metadata and order.extra_metadata.get("credits_to_add") and not is_subscription:
+        credits_to_add = int(order.extra_metadata["credits_to_add"])
+        if not order.extra_metadata.get("credits_credited"):
+            user_res = await db.execute(select(User).where(User.id == order.user_id))
+            target_user = user_res.scalar_one_or_none()
+            if target_user:
+                target_user.ai_credits = (target_user.ai_credits or 0) + credits_to_add
+                target_user.purchased_ai_credits = (target_user.purchased_ai_credits or 0) + credits_to_add
+                order.extra_metadata = {**order.extra_metadata, "credits_credited": True}
+                logger.info("Credited %d AI tokens to user %s. New balance: %d", credits_to_add, target_user.email, target_user.ai_credits)
+
+    # Upgrade user subscription tier if this order is a Pro/Agency subscription
+    if is_subscription:
+        plan_id = str(order.extra_metadata.get("plan_id") or "pro").lower()
+        billing_cycle = str(order.extra_metadata.get("billing_cycle") or "monthly").lower()
+        user_res = await db.execute(select(User).where(User.id == order.user_id))
+        target_user = user_res.scalar_one_or_none()
+        if target_user:
+            now_utc = datetime.now(timezone.utc)
+            days = 365 if billing_cycle == "annual" else 30
+            target_user.subscription_tier = plan_id
+            target_user.subscription_expires_at = now_utc + timedelta(days=days)
+            target_user.subscription_status = "active"
+            target_user.auto_renew = True
+            target_user.subscription_id = str(order.order_number)
+
+            from app.core.plans import get_plan_config
+            plan_cfg = get_plan_config(plan_id)
+            sub_credits = int(order.extra_metadata.get("credits_to_add") or plan_cfg.get("included_ai_credits", 0))
+            target_user.ai_credits = sub_credits + max(0, target_user.purchased_ai_credits or 0)
+            order.extra_metadata = {**order.extra_metadata, "credits_credited": True}
+
+            from app.services.entitlement_service import EntitlementService
+            ent_svc = EntitlementService(db)
+            sub = await ent_svc.get_or_create_user_subscription(target_user)
+            sub.plan_id = plan_id
+            sub.billing_cycle = billing_cycle
+            sub.payment_provider = (
+                order.payment.gateway.value if order.payment and hasattr(order.payment.gateway, "value")
+                else "razorpay"
+            )
+            sub.status = "active"
+            sub.is_trial = False
+            sub.cancel_at_period_end = False
+            sub.current_period_start = now_utc
+            sub.current_period_end = target_user.subscription_expires_at
+            sub.next_billing_date = target_user.subscription_expires_at
+            sub.last_successful_payment_at = now_utc
+            sub.grace_period_end = None
+
+            logger.info(
+                "Upgraded user %s subscription tier to %s (Expires: %s, AI credits: %s)",
+                target_user.email, plan_id, target_user.subscription_expires_at, target_user.ai_credits
+            )
 
 
 async def _adjust_order_earnings_for_refund(db: AsyncSession, order_id: uuid.UUID, refund_ratio: Decimal) -> None:
@@ -1797,6 +1779,7 @@ async def stripe_webhook(
     if event["type"] in {"checkout.session.completed", "checkout.session.async_payment_succeeded"}:
         checkout_session = event["data"]["object"]
         metadata = checkout_session.get("metadata") or {}
+        paid_cents = checkout_session.get("amount_total")
         is_marketplace_checkout = (
             metadata.get("purchase_type") == "marketplace_order"
             or (not metadata.get("purchase_type") and bool(metadata.get("order_id")))
@@ -1809,7 +1792,6 @@ async def stripe_webhook(
                     order_res = await db.execute(select(Order).where(Order.id == order_uuid).with_for_update())
                     order = order_res.scalar_one_or_none()
                     if order and order.status != OrderStatus.COMPLETED:
-                        paid_cents = checkout_session.get("amount_total")
                         pay_res = await db.execute(select(Payment).where(Payment.order_id == order.id).with_for_update())
                         payment = pay_res.scalar_one_or_none()
                         if (
@@ -1858,6 +1840,10 @@ async def stripe_webhook(
             from app.core.plans import PLANS
             from app.services.subscription_service import SubscriptionService
 
+            if checkout_session.get("payment_status") not in ("paid", "no_payment_required"):
+                logger.info("Ignoring unpaid Stripe user_subscription session %s", checkout_session.get("id"))
+                return {"status": "ignored_unpaid"}
+
             sub_id = checkout_session.get("subscription")
             user_id_str = metadata.get("user_id")
             plan_id = (metadata.get("plan_id") or "").lower()
@@ -1869,7 +1855,7 @@ async def stripe_webhook(
             expected_usd = plan_cfg["annual_price_usd"] if billing_cycle == "annual" else plan_cfg["monthly_price_usd"]
             expected_cents = int(expected_usd * 100)
             paid_ccy = str(checkout_session.get("currency") or "USD").upper()
-            if paid_ccy != "USD" or (paid_cents is not None and int(paid_cents) < expected_cents):
+            if paid_ccy != "USD" or paid_cents is None or int(paid_cents) < expected_cents:
                 logger.error(
                     "Stripe subscription amount/currency mismatch for plan %s: paid %s %s, expected >= %s USD",
                     plan_id, paid_cents, paid_ccy, expected_cents,
@@ -1885,9 +1871,12 @@ async def stripe_webhook(
                 plan_id=plan_id,
                 billing_cycle=billing_cycle,
                 provider_sub_id=sub_id,
-                payload=event,
+                payload=sanitize_gateway_payload(event),
             )
         elif metadata.get("purchase_type") == "hosting_subscription":
+            if checkout_session.get("payment_status") not in ("paid", "no_payment_required"):
+                logger.info("Ignoring unpaid Stripe hosting_subscription session %s", checkout_session.get("id"))
+                return {"status": "ignored_unpaid"}
             subscription_id = checkout_session.get("subscription")
             if subscription_id:
                 stripe_subscription = await asyncio.to_thread(stripe.Subscription.retrieve, subscription_id)
@@ -2061,11 +2050,14 @@ async def stripe_webhook(
                     user_id=u_sub.user_id,
                     user_email=None,
                     provider_sub_id=subscription_id,
-                    payload=event,
+                    payload=sanitize_gateway_payload(event),
                 )
 
     elif event["type"] == "invoice.payment_succeeded":
         invoice = event["data"]["object"]
+        if not invoice.get("paid") or int(invoice.get("amount_paid") or 0) <= 0:
+            logger.info("Ignoring unpaid/zero invoice.payment_succeeded event %s", event.get("id"))
+            return {"status": "ignored_unpaid"}
         subscription_id = invoice.get("subscription")
         if subscription_id:
             row_result = await db.execute(select(HostingSubscription).where(
@@ -2093,7 +2085,7 @@ async def stripe_webhook(
                     plan_id=u_sub.plan_id,
                     billing_cycle=u_sub.billing_cycle,
                     provider_sub_id=subscription_id,
-                    payload=event,
+                    payload=sanitize_gateway_payload(event),
                 )
 
     elif event["type"] == "payment_intent.succeeded":
@@ -2350,9 +2342,30 @@ async def razorpay_webhook(
         sub_notes = rz_sub.get("notes", {}) or rz_sub_payment.get("notes", {})
         user_email = sub_notes.get("user_email") or rz_sub_payment.get("email")
         user_id_str = sub_notes.get("user_id")
-        plan_id = (sub_notes.get("plan_id") or "pro").lower()
+        plan_id = (sub_notes.get("plan_id") or "").lower()
         billing_cycle = (sub_notes.get("billing_cycle") or "monthly").lower()
         sub_id = rz_sub.get("id") or rz_sub_payment.get("subscription_id")
+
+        rz_pay_status = str(rz_sub_payment.get("status") or "").lower()
+        if rz_pay_status and rz_pay_status != "captured":
+            logger.warning("Ignoring uncaptured Razorpay subscription.charged event %s (status=%s)", event_id, rz_pay_status)
+            return {"status": "ignored_uncaptured"}
+
+        from app.core.plans import PLANS
+        if plan_id not in PLANS:
+            logger.error("Ignoring Razorpay subscription.charged with invalid plan_id=%s", plan_id)
+            return {"status": "invalid_plan"}
+        plan_cfg = PLANS[plan_id]
+        expected_inr = plan_cfg["annual_price_inr"] if billing_cycle == "annual" else plan_cfg["monthly_price_inr"]
+        expected_paise = int(expected_inr * 100)
+        paid_ccy = str(rz_sub_payment.get("currency") or "").upper()
+        paid_paise = int(rz_sub_payment.get("amount") or 0)
+        if paid_ccy != "INR" or paid_paise < expected_paise:
+            logger.error(
+                "Razorpay subscription.charged amount/currency mismatch for plan %s: paid %s %s, expected >= %s INR",
+                plan_id, paid_paise, paid_ccy, expected_paise,
+            )
+            return {"status": "amount_mismatch"}
 
         from app.services.subscription_service import SubscriptionService
         sub_svc = SubscriptionService(db)
@@ -2371,7 +2384,7 @@ async def razorpay_webhook(
             plan_id=plan_id,
             billing_cycle=billing_cycle,
             provider_sub_id=sub_id,
-            payload=payload_data,
+            payload=sanitize_gateway_payload(payload_data),
         )
         if isinstance(res, dict) and res.get("status") == "success":
             res["status"] = "subscription_charged"
@@ -2395,27 +2408,21 @@ async def razorpay_webhook(
             except Exception:
                 pass
 
-        try:
-            await sub_svc.handle_subscription_payment_failure(
-                provider="razorpay",
-                event_id=event_id,
-                user_id=parsed_user_id,
-                user_email=user_email,
-                provider_sub_id=sub_id,
-                error_reason=f"Razorpay {event}",
-                payload=payload_data,
-            )
-        except Exception:
-            pass
+        await sub_svc.handle_subscription_payment_failure(
+            provider="razorpay",
+            event_id=event_id,
+            user_id=parsed_user_id,
+            user_email=user_email,
+            provider_sub_id=sub_id,
+            error_reason=f"Razorpay {event}",
+            payload=sanitize_gateway_payload(payload_data),
+        )
 
         target_user = None
-        if user_id_str:
-            try:
-                target_user = await db.get(User, uuid.UUID(user_id_str))
-            except Exception:
-                pass
+        if parsed_user_id:
+            target_user = await db.get(User, parsed_user_id)
         if not target_user and user_email:
-            u_res = await db.execute(select(User).where(User.email == user_email))
+            u_res = await db.execute(select(User).where(func.lower(User.email) == user_email.strip().lower()))
             target_user = u_res.scalar_one_or_none()
 
         if target_user:
@@ -2529,7 +2536,7 @@ async def get_billing_report(
         deployments_map = {d.id: d for d in deps_res.scalars().all()}
 
     completed_orders = [o for o in orders if o.status == OrderStatus.COMPLETED]
-    total_spent_usd = sum(float(o.total) for o in completed_orders)
+    total_spent_usd = sum((Decimal(str(o.total or 0)) for o in completed_orders), Decimal("0.00"))
     active_subs = [s for s in subscriptions if s.status in ("active", "trialing")]
     monthly_hosting_cost = len(active_subs) * 12.00
 
@@ -2540,7 +2547,7 @@ async def get_billing_report(
         credits_to_add = (o.extra_metadata or {}).get("credits_to_add", 0)
 
         if is_token_order:
-            items_desc.append(f"AI Gemini Compute Pack (+{credits_to_add} Credits)")
+            items_desc.append(f"Site Studio AI Compute Pack (+{credits_to_add} Credits)")
         elif o.items:
             for it in o.items:
                 t_title = it.template.title if it.template else "Template Package"
@@ -2588,7 +2595,7 @@ async def get_billing_report(
 
     return {
         "summary": {
-            "total_spent_usd": round(total_spent_usd, 2),
+            "total_spent_usd": float(total_spent_usd.quantize(Decimal("0.01"))),
             "total_orders_count": len(orders),
             "completed_orders_count": len(completed_orders),
             "active_hosting_subscriptions": len(active_subs),
@@ -2606,7 +2613,7 @@ async def get_billing_report(
                 "credits": 50,
                 "price_usd": 5.00,
                 "badge": "Entry",
-                "description": "50 Gemini AI Credits for autonomous repairs, code analysis, and AI Fill edits.",
+                "description": "50 Site Studio AI Credits for autonomous repairs, code analysis, and AI Fill edits.",
                 "popular": False,
             },
             {
@@ -2615,7 +2622,7 @@ async def get_billing_report(
                 "credits": 200,
                 "price_usd": 15.00,
                 "badge": "Popular - Save 25%",
-                "description": "200 Gemini AI Credits for heavy multi-site workflows, instant AI Doctor auto-healing, and copy generation.",
+                "description": "200 Site Studio AI Credits for heavy multi-site workflows, instant AI Doctor auto-healing, and copy generation.",
                 "popular": True,
             },
             {
@@ -2624,7 +2631,7 @@ async def get_billing_report(
                 "credits": 500,
                 "price_usd": 30.00,
                 "badge": "Best Value - Save 40%",
-                "description": "500 Gemini AI Credits for high-volume agency builds, multi-agent synthesis, and production deployments.",
+                "description": "500 Site Studio AI Credits for high-volume agency builds, multi-agent synthesis, and production deployments.",
                 "popular": False,
             },
         ],
@@ -2638,7 +2645,7 @@ async def purchase_tokens(
     current_user: User = Depends(get_current_user),
 ):
     """
-    Initialize purchase of an AI Gemini Token Compute Pack via Razorpay.
+    Initialize purchase of a Site Studio AI Token Compute Pack via Razorpay.
     Creates an official Order and initializes a Razorpay order.
     """
     user_tier = str(getattr(current_user, "subscription_tier", "free") or "free").lower()
@@ -2649,21 +2656,21 @@ async def purchase_tokens(
     # 3. Extreme users get 60% discount on token packs
     if user_tier in ("extreme", "agency", "enterprise"):
         tier_pricing = {
-            "tokens_50": {"credits": 50, "price": Decimal("4.00"), "title": "50 Gemini AI Credits (Extreme 60% OFF)"},
-            "tokens_200": {"credits": 200, "price": Decimal("12.00"), "title": "200 Gemini AI Credits (Extreme 60% OFF)"},
-            "tokens_500": {"credits": 500, "price": Decimal("24.00"), "title": "500 Gemini AI Credits (Extreme 60% OFF)"},
+            "tokens_50": {"credits": 50, "price": Decimal("4.00"), "title": "50 Site Studio AI Credits (Extreme 60% OFF)"},
+            "tokens_200": {"credits": 200, "price": Decimal("12.00"), "title": "200 Site Studio AI Credits (Extreme 60% OFF)"},
+            "tokens_500": {"credits": 500, "price": Decimal("24.00"), "title": "500 Site Studio AI Credits (Extreme 60% OFF)"},
         }
     elif user_tier in ("pro", "creator_pro"):
         tier_pricing = {
-            "tokens_50": {"credits": 50, "price": Decimal("6.00"), "title": "50 Gemini AI Credits (Pro Discount - 40% OFF)"},
-            "tokens_200": {"credits": 200, "price": Decimal("18.00"), "title": "200 Gemini AI Credits (Pro Discount - 40% OFF)"},
-            "tokens_500": {"credits": 500, "price": Decimal("35.00"), "title": "500 Gemini AI Credits (Pro Discount - 42% OFF)"},
+            "tokens_50": {"credits": 50, "price": Decimal("6.00"), "title": "50 Site Studio AI Credits (Pro Discount - 40% OFF)"},
+            "tokens_200": {"credits": 200, "price": Decimal("18.00"), "title": "200 Site Studio AI Credits (Pro Discount - 40% OFF)"},
+            "tokens_500": {"credits": 500, "price": Decimal("35.00"), "title": "500 Site Studio AI Credits (Pro Discount - 42% OFF)"},
         }
     else:
         tier_pricing = {
-            "tokens_50": {"credits": 50, "price": Decimal("10.00"), "title": "50 Gemini AI Credits (Free Tier Rate)"},
-            "tokens_200": {"credits": 200, "price": Decimal("30.00"), "title": "200 Gemini AI Credits (Free Tier Rate)"},
-            "tokens_500": {"credits": 500, "price": Decimal("60.00"), "title": "500 Gemini AI Credits (Free Tier Rate)"},
+            "tokens_50": {"credits": 50, "price": Decimal("10.00"), "title": "50 Site Studio AI Credits (Free Tier Rate)"},
+            "tokens_200": {"credits": 200, "price": Decimal("30.00"), "title": "200 Site Studio AI Credits (Free Tier Rate)"},
+            "tokens_500": {"credits": 500, "price": Decimal("60.00"), "title": "500 Site Studio AI Credits (Free Tier Rate)"},
         }
 
     pack = tier_pricing.get(payload.pack_id)

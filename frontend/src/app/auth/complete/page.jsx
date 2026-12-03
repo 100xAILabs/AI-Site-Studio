@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { useSearchParams, useNavigate } from "react-router-dom";
 import { useAuthStore } from "../../../store/authStore";
 
-const API_BASE = import.meta.env.VITE_API_URL ?? "http://localhost:8000/api/v1";
+import { API_BASE } from "@/lib/apiBase";
 
 export default function AuthCompletePage() {
   const [searchParams] = useSearchParams();

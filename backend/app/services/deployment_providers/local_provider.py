@@ -16,6 +16,7 @@ from typing import Dict, Any, Tuple, Optional
 import httpx
 
 from app.core.config import settings
+from app.core.safe_copy import copytree_without_symlinks
 from app.services.deployment_providers.base import DeploymentProvider
 
 logger = logging.getLogger(__name__)
@@ -192,8 +193,11 @@ class LocalDeploymentProvider(DeploymentProvider):
             if runtime_result.exit_code != 0:
                 try:
                     from app.services.deployment_readiness_auditor import deployment_readiness_auditor
-                    healed, _ = deployment_readiness_auditor.diagnose_and_heal_build_failure(runtime_result.logs, project_root)
-                    if healed:
+                    heal_result = deployment_readiness_auditor.diagnose_and_heal_build_failure(
+                        source_path=project_root,
+                        build_logs=runtime_result.logs,
+                    )
+                    if heal_result.get("healed"):
                         logs.append("🔄 Re-attempting the isolated build after automated healing...")
                         runtime_result = await asyncio.to_thread(
                             studio_runtime.run_project_build_sync,
@@ -268,7 +272,7 @@ class LocalDeploymentProvider(DeploymentProvider):
 
             # Build an immutable version snapshot, then stage the live tree before switching.
             version_stage = version_dir.parent / f".dist-stage-{uuid.uuid4().hex}"
-            shutil.copytree(
+            copytree_without_symlinks(
                 artifact_path,
                 version_stage,
                 ignore=shutil.ignore_patterns(".env", ".env.*", ".npmrc", ".git", ".gitignore", "node_modules", "__pycache__"),
@@ -276,7 +280,7 @@ class LocalDeploymentProvider(DeploymentProvider):
             os.replace(version_stage, version_dir)
 
             current_stage = site_dir / f".current-stage-{uuid.uuid4().hex}"
-            shutil.copytree(version_dir, current_stage)
+            copytree_without_symlinks(version_dir, current_stage)
             self._activate_directory(current_stage, current_dir)
 
             # If Oracle Instance 2 (User Workload Edge Server) is enabled, sync bundle remotely
@@ -416,7 +420,7 @@ class LocalDeploymentProvider(DeploymentProvider):
         try:
             os.makedirs(current_dir.parent, exist_ok=True)
             current_stage = current_dir.parent / f".current-stage-{uuid.uuid4().hex}"
-            shutil.copytree(target_version_dir, current_stage)
+            copytree_without_symlinks(target_version_dir, current_stage)
             self._activate_directory(current_stage, current_dir)
             live_url = f"{self.base_url}/sites/{site_id}/"
             return True, live_url

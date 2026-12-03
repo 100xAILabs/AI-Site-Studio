@@ -74,8 +74,7 @@ class ErrorBoundary extends Component {
         message: error?.message || String(error),
         stack: error?.stack || null,
         componentStack: errorInfo?.componentStack || null,
-        url: typeof window !== 'undefined' ? window.location.href : '',
-        userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : '',
+        url: typeof window !== 'undefined' ? window.location.pathname : '',
         timestamp: new Date().toISOString(),
       };
 

@@ -7,6 +7,7 @@ import os
 import io
 import tempfile
 import logging
+import mimetypes
 from pathlib import Path
 from datetime import datetime
 from typing import Optional, List, Dict, Any
@@ -460,6 +461,11 @@ async def update_template(
         )
 
     update_dict = data.model_dump(exclude_unset=True)
+    if "download_assets" in update_dict and not is_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Template package references can only be changed by an administrator or upload workflow.",
+        )
     if "category" in update_dict:
         cat_val = update_dict.pop("category")
         if cat_val and not update_dict.get("category_id"):
@@ -668,6 +674,14 @@ async def retail_generated_template(
     role_str = current_user.role.value if hasattr(current_user.role, "value") else str(current_user.role)
     is_admin = role_str.lower() in ("admin", "super_admin")
 
+    if getattr(template, "forked_from_template_id", None) is not None and not is_admin:
+        root_template = await db.get(Template, template.forked_from_template_id)
+        if not root_template or root_template.seller_id != current_user.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Forked marketplace templates cannot be retailed without resale rights.",
+            )
+
     if not current_user.can_retail_templates and not current_user.is_extreme_subscriber and not is_admin:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -807,6 +821,14 @@ async def submit_template_for_review(
 
     role_str = current_user.role.value if hasattr(current_user.role, "value") else str(current_user.role)
     is_admin = role_str.lower() in ("admin", "super_admin")
+
+    if getattr(template, "forked_from_template_id", None) is not None and not is_admin:
+        root_template = await db.get(Template, template.forked_from_template_id)
+        if not root_template or root_template.seller_id != current_user.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Forked marketplace templates cannot be republished without resale rights.",
+            )
 
     if template.seller_id != current_user.id and not is_admin:
         raise HTTPException(status_code=403, detail="You can only submit your own templates for review.")
@@ -1184,17 +1206,16 @@ async def _build_template_download_package(
 
     raw_zip_bytes = None
 
-    # 1. Check StoredFile in database/storage
+    # 1. Check StoredFile in database/storage (source_file_id or download_assets["zip"])
     source_fid = getattr(template, "source_file_id", None)
+    if not source_fid and isinstance(getattr(template, "download_assets", None), dict):
+        zip_asset_url = template.download_assets.get("zip") or template.download_assets.get("html")
+        if zip_asset_url:
+            source_fid = storage._parse_file_id(zip_asset_url)
     if source_fid:
-        stored_file = await db.get(StoredFile, source_fid)
-        if stored_file:
-            if stored_file.data:
-                raw_zip_bytes = stored_file.data
-            elif not storage.is_cloud_storage:
-                l_path = storage.local_file_path(stored_file.storage_key)
-                if l_path.is_file():
-                    raw_zip_bytes = l_path.read_bytes()
+        file_result = await storage.get_file(db, source_fid)
+        if file_result and file_result[0]:
+            raw_zip_bytes = file_result[0]
 
     # 2. Check LocalProjectManager
     if not raw_zip_bytes:
@@ -1594,6 +1615,49 @@ async def render_live_template_preview(
         if not current_user or (str(template.seller_id or "") != str(current_user.id) and not is_admin):
             raise HTTPException(status_code=404, detail="Template not found")
 
+    # A fork is editable, but its preview rights continue to come from the
+    # original template. Public previews are intentionally retained.
+    root_template = template
+    if getattr(template, "forked_from_template_id", None):
+        root_template = await db.get(Template, template.forked_from_template_id) or template
+
+    role = current_user.role.value if current_user and hasattr(current_user.role, "value") else (str(current_user.role) if current_user else "")
+    is_admin = role.lower() in {"admin", "super_admin"}
+    is_root_owner = bool(current_user and str(root_template.seller_id or "") == str(current_user.id))
+    has_purchased = False
+    if current_user:
+        purchase_result = await db.execute(
+            select(OrderItem.id)
+            .join(Order, OrderItem.order_id == Order.id)
+            .where(
+                Order.user_id == current_user.id,
+                Order.status == OrderStatus.COMPLETED,
+                OrderItem.template_id == root_template.id,
+            )
+            .limit(1)
+        )
+        has_purchased = purchase_result.scalar_one_or_none() is not None
+    root_status = getattr(root_template.status, "value", str(root_template.status)).lower()
+    if root_status != TemplateStatus.PUBLISHED.value and not (is_root_owner or is_admin or has_purchased):
+        raise HTTPException(status_code=404, detail="Template not found")
+    is_clean = bool(
+        getattr(root_template, "is_free", False)
+        or is_root_owner
+        or is_admin
+        or has_purchased
+        or (current_user and getattr(current_user, "is_pro_subscriber", False))
+    )
+
+    normalized_filename = (filename or "index.html").replace("\\", "/").strip("/")
+    if not normalized_filename or any(part in {"", ".", ".."} for part in normalized_filename.split("/")):
+        raise HTTPException(status_code=404, detail="Preview file not found")
+    allowed_extensions = {".html", ".htm", ".css", ".js", ".svg", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".ico", ".avif", ".woff", ".woff2", ".ttf", ".eot", ".otf"}
+    if Path(normalized_filename).suffix.lower() not in allowed_extensions:
+        raise HTTPException(status_code=404, detail="Preview serves rendered pages and static assets only")
+    from app.api.v1.routes.preview import _is_raw_source_path
+    if _is_raw_source_path(normalized_filename):
+        raise HTTPException(status_code=404, detail="Preview serves rendered pages and static assets only")
+
     zip_asset_url = template.download_assets.get("zip") if template.download_assets else None
     if not zip_asset_url:
         raise HTTPException(status_code=404, detail="Template asset package not available")
@@ -1612,14 +1676,22 @@ async def render_live_template_preview(
         import io
         import zipfile
         with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
-            target_path = filename if filename in zf.namelist() else f"frontend/{filename}"
+            target_path = normalized_filename if normalized_filename in zf.namelist() else f"frontend/{normalized_filename}"
             if target_path not in zf.namelist():
                 # Fallback to index.html or frontend/index.html
                 target_path = "index.html" if "index.html" in zf.namelist() else "frontend/index.html"
 
             if target_path in zf.namelist():
-                content = zf.read(target_path).decode("utf-8", errors="replace")
-                content_type = "text/html" if target_path.endswith(".html") else "text/css" if target_path.endswith(".css") else "application/javascript"
+                content = zf.read(target_path)
+                content_type = mimetypes.guess_type(target_path)[0] or "application/octet-stream"
+                if target_path.lower().endswith((".html", ".htm")):
+                    from app.services.watermark_service import apply_inside_watermark
+                    html_content = content.decode("utf-8", errors="replace")
+                    content = apply_inside_watermark(
+                        html_content,
+                        title=template.title or "Website Template",
+                        is_watermarked=not is_clean,
+                    ).encode("utf-8")
                 return Response(
                     content=content,
                     media_type=content_type,

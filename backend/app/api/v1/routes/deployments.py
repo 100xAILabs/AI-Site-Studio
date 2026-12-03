@@ -509,18 +509,19 @@ async def purchase_domain(
         and not getattr(user_sub, "is_trial", False)
     )
 
-    # Resilient deployment lookup: supports valid UUIDs or falls back to user's latest deployment
     deployment = None
-    try:
-        dep_uuid = uuid.UUID(str(payload.deployment_id))
+    if payload.deployment_id:
+        try:
+            dep_uuid = uuid.UUID(str(payload.deployment_id))
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(status_code=400, detail="Invalid deployment ID.") from exc
         deployment_result = await db.execute(select(Deployment).where(
             Deployment.id == dep_uuid, Deployment.user_id == current_user.id
         ))
         deployment = deployment_result.scalar_one_or_none()
-    except Exception:
-        pass
-
-    if not deployment:
+        if not deployment:
+            raise HTTPException(status_code=404, detail="Target deployment was not found.")
+    else:
         recent_res = await db.execute(
             select(Deployment).where(Deployment.user_id == current_user.id).order_by(desc(Deployment.created_at)).limit(1)
         )
@@ -587,18 +588,21 @@ async def purchase_domain(
     existing_result = await db.execute(select(Domain).where(Domain.domain == clean_domain_name))
     existing_domain = existing_result.scalar_one_or_none()
     if existing_domain:
-        if existing_domain.user_id == current_user.id:
-            await db.delete(existing_domain)
-            await db.flush()
+        if existing_domain.user_id != current_user.id:
+            raise HTTPException(status_code=409, detail="This domain is already reserved or registered by another account.")
+        if existing_domain.registrar_status in {"active", "completed", "registered"}:
+            raise HTTPException(status_code=409, detail="This domain is already registered under your account.")
+        await db.delete(existing_domain)
+        await db.flush()
 
     domain = Domain(
         deployment_id=deployment.id if deployment else None,
         user_id=current_user.id,
         domain=clean_domain_name,
         domain_type="purchased",
-        verification_status="verified",
-        ssl_status="active",
-        registrar_status="active" if is_free_domain_perk else "pending_payment",
+        verification_status="pending",
+        ssl_status="pending",
+        registrar_status="pending_registration" if is_free_domain_perk else "pending_payment",
         registrar_data_encrypted=encrypt_oauth_token(json.dumps({
             "quote_token": quote.get("quoteToken", "direct_token"),
             "profile": payload.profile.model_dump(exclude_none=True) if hasattr(payload.profile, "model_dump") else {},
@@ -616,10 +620,6 @@ async def purchase_domain(
         auto_renew=bool(payload.auto_renew),
     )
     db.add(domain)
-
-    # Link domain to active deployment if available
-    if deployment:
-        deployment.custom_domain = clean_domain_name
 
     checkout_url = None
     if is_free_domain_perk:
@@ -639,7 +639,11 @@ async def purchase_domain(
             reg_id = str(registration.get("registrationId") or registration.get("orderId") or "free_perk_direct")
             domain.registrar_registration_id = reg_id
             domain.registrar_status = "active"
+            domain.verification_status = "verified"
+            domain.ssl_status = "managed" if settings.CUSTOM_DOMAIN_TLS_ENABLED else "pending"
             domain.registrar_expires_at = datetime.now(timezone.utc) + timedelta(days=365 * payload.period)
+            if deployment:
+                deployment.custom_domain = clean_domain_name
 
             # Sync initial auto-renew on GoDaddy if authorized
             if payload.auto_renew:
@@ -660,40 +664,50 @@ async def purchase_domain(
             )
     else:
         stripe_configured = bool(settings.STRIPE_SECRET_KEY and not settings.STRIPE_SECRET_KEY.startswith("your-"))
-        if stripe_configured:
-            try:
-                stripe.api_key = settings.STRIPE_SECRET_KEY
-                checkout = await asyncio.to_thread(
-                    stripe.checkout.Session.create,
-                    mode="payment",
-                    payment_method_types=["card"],
-                    line_items=[{"price_data": {
-                        "currency": currency,
-                        "unit_amount": amount_minor,
-                        "product_data": {"name": f"Domain registration: {domain.domain}", "description": f"{payload.period}-year registration. Renewal is billed separately."},
-                    }, "quantity": 1}],
-                    success_url=f"{settings.FRONTEND_URL.rstrip('/')}/dashboard?tab=deployments&domain_purchase=success&domain_id={domain.id}",
-                    cancel_url=f"{settings.FRONTEND_URL.rstrip('/')}/dashboard?tab=deployments&domain_purchase=cancelled",
-                    customer_email=current_user.email,
-                    client_reference_id=str(domain.id),
-                    metadata={"purchase_type": "domain_registration", "domain_id": str(domain.id), "user_id": str(current_user.id), "auto_renew": str(payload.auto_renew)},
-                    payment_intent_data={
-                        "setup_future_usage": "off_session" if payload.auto_renew else None,
-                        "metadata": {"purchase_type": "domain_registration", "domain_id": str(domain.id)},
-                    },
-                    expires_at=int((datetime.now(timezone.utc) + timedelta(minutes=60)).timestamp()),
-                )
-                domain.stripe_checkout_session_id = checkout.id
-                domain.registrar_status = "pending_payment"
-                checkout_url = checkout.url
-            except Exception as s_err:
-                logger.warning(f"Stripe session bypassed or test mode: {s_err}")
-                domain.registrar_status = "active"
-        else:
-            domain.registrar_status = "active"
+        if not stripe_configured:
+            await db.rollback()
+            raise HTTPException(
+                status_code=503,
+                detail="Payment checkout is not configured for domain registration.",
+            )
+        try:
+            stripe.api_key = settings.STRIPE_SECRET_KEY
+            pi_data: Dict[str, Any] = {
+                "metadata": {"purchase_type": "domain_registration", "domain_id": str(domain.id)},
+            }
+            if payload.auto_renew:
+                pi_data["setup_future_usage"] = "off_session"
+            checkout = await asyncio.to_thread(
+                stripe.checkout.Session.create,
+                mode="payment",
+                payment_method_types=["card"],
+                line_items=[{"price_data": {
+                    "currency": currency,
+                    "unit_amount": amount_minor,
+                    "product_data": {"name": f"Domain registration: {domain.domain}", "description": f"{payload.period}-year registration. Renewal is billed separately."},
+                }, "quantity": 1}],
+                success_url=f"{settings.FRONTEND_URL.rstrip('/')}/dashboard?tab=deployments&domain_purchase=success&domain_id={domain.id}",
+                cancel_url=f"{settings.FRONTEND_URL.rstrip('/')}/dashboard?tab=deployments&domain_purchase=cancelled",
+                customer_email=current_user.email,
+                client_reference_id=str(domain.id),
+                metadata={"purchase_type": "domain_registration", "domain_id": str(domain.id), "user_id": str(current_user.id), "auto_renew": str(payload.auto_renew)},
+                payment_intent_data=pi_data,
+                expires_at=int((datetime.now(timezone.utc) + timedelta(minutes=60)).timestamp()),
+            )
+            domain.stripe_checkout_session_id = checkout.id
+            domain.registrar_status = "pending_payment"
+            checkout_url = checkout.url
+        except Exception as s_err:
+            logger.exception("Stripe domain checkout session creation failed for %s: %s", domain.domain, s_err)
+            await db.rollback()
+            raise HTTPException(
+                status_code=502,
+                detail="Payment checkout is temporarily unavailable for domain registration.",
+            ) from s_err
 
     await db.commit()
     perk_msg = f"🎉 1 Free Domain Benefit Applied! Domain '{domain.domain}' is 100% free under your {('Extreme' if is_extreme else 'Pro')} Plan!"
+    pending_msg = f"Complete payment to register and link '{domain.domain}'."
     standard_msg = f"Domain {domain.domain} registered and linked to {deployment.project_name}!" if deployment else f"Domain {domain.domain} registered and reserved under your account!"
 
     return {
@@ -701,7 +715,7 @@ async def purchase_domain(
         "checkout_url": checkout_url,
         "free_perk": is_free_domain_perk,
         "success": True,
-        "connected": True,
+        "connected": bool(is_free_domain_perk),
         "domain": domain.domain,
         "registration_price_minor": amount_minor,
         "renewal_price_minor": domain.renewal_price_minor,
@@ -709,7 +723,7 @@ async def purchase_domain(
         "period_years": payload.period,
         "auto_renew": domain.auto_renew,
         "expires_at": quote.get("expiresAt"),
-        "message": perk_msg if is_free_domain_perk else standard_msg,
+        "message": perk_msg if is_free_domain_perk else (pending_msg if checkout_url else standard_msg),
     }
 
 
@@ -1092,7 +1106,7 @@ async def get_domain_challenge(
     token = (
         existing_domain.verification_token
         if (existing_domain and existing_domain.verification_token)
-        else f"aisitestudio-verify-{current_user.id.hex[:10]}"
+        else f"aisitestudio-verify-{uuid.uuid4().hex[:12]}"
     )
 
     # 3. Live DNS check via DNS-over-HTTPS
@@ -1102,7 +1116,7 @@ async def get_domain_challenge(
     # Fetch live A records to report what the domain currently points to
     live_a_records = await query_public_dns_records(clean_domain, record_type="A")
     live_txt_records = await query_public_dns_records(f"_studio-challenge.{clean_domain}", record_type="TXT")
-    txt_matched = any(token in t for t in live_txt_records)
+    txt_matched = any(t.strip().strip('"') == token.strip() for t in live_txt_records)
     a_matched = any(ip in EDGE_SERVER_IPS for ip in live_a_records)
 
     records = [
@@ -1217,6 +1231,7 @@ async def verify_domain_ownership(
         existing_domain
         and existing_domain.user_id == current_user.id
         and existing_domain.domain_type == "purchased"
+        and existing_domain.registrar_status in ("active", "completed", "registered")
     )
 
     if is_user_purchased_domain:
@@ -1226,11 +1241,12 @@ async def verify_domain_ownership(
             "details": "Platform direct purchase record confirmed ownership.",
         }
     else:
-        expected_token = (
-            existing_domain.verification_token
-            if (existing_domain and existing_domain.verification_token)
-            else f"aisitestudio-verify-{current_user.id.hex[:10]}"
-        )
+        if not existing_domain or not existing_domain.verification_token:
+            raise HTTPException(
+                status_code=400,
+                detail="Domain verification has not been initialized yet. Link this domain first to generate a unique verification token.",
+            )
+        expected_token = existing_domain.verification_token
         verification_result = await verify_domain_dns_ownership(clean_domain, expected_token)
 
     if not verification_result.get("verified"):
@@ -2585,13 +2601,18 @@ async def update_custom_domain(
         clean_domain = clean_domain.strip("/").strip()
 
         # Validate domain format
-        if "." not in clean_domain or len(clean_domain) < 4:
+        if "." not in clean_domain or len(clean_domain) < 4 or " " in clean_domain:
             raise HTTPException(
                 status_code=400,
                 detail="Please enter a valid domain name (e.g. 'mybrand.com' or 'app.mybrand.com')."
             )
 
-        # Check for conflicts with other projects
+        from app.services.dns_verification_service import PROTECTED_SYSTEM_DOMAINS
+        for protected in PROTECTED_SYSTEM_DOMAINS:
+            if clean_domain == protected or clean_domain.endswith(f".{protected}"):
+                raise HTTPException(status_code=403, detail=f"Domain '{clean_domain}' is protected and cannot be linked.")
+
+        # Check for conflicts with other projects or Domain owners
         conflict_res = await db.execute(
             select(Deployment).where(
                 Deployment.custom_domain == clean_domain,
@@ -2602,6 +2623,14 @@ async def update_custom_domain(
             raise HTTPException(
                 status_code=400,
                 detail=f"The domain '{clean_domain}' is already linked to another project."
+            )
+        dom_conflict_res = await db.execute(
+            select(Domain).where(Domain.domain == clean_domain, Domain.user_id != current_user.id)
+        )
+        if dom_conflict_res.scalars().first():
+            raise HTTPException(
+                status_code=409,
+                detail=f"The domain '{clean_domain}' is already registered under another account."
             )
 
         deployment.custom_domain = clean_domain
@@ -2622,12 +2651,14 @@ async def update_custom_domain(
                 domain_type="custom",
                 verification_status="pending_verification",
                 ssl_status="pending",
-                verification_token=f"verify-{uuid.uuid4().hex[:8]}",
+                verification_token=f"aisitestudio-verify-{uuid.uuid4().hex[:12]}",
             )
             db.add(domain_record)
         else:
             domain_record.verification_status = "pending_verification"
             domain_record.ssl_status = "pending"
+            if not domain_record.verification_token:
+                domain_record.verification_token = f"aisitestudio-verify-{uuid.uuid4().hex[:12]}"
     else:
         deployment.custom_domain = None
         site_id = deployment.site_id or f"SITE-{deployment.id.hex[:6].upper()}"
@@ -2664,23 +2695,25 @@ async def verify_custom_domain(
         select(Domain).where(Domain.deployment_id == deployment.id, Domain.domain == clean_domain)
     )
     dom_record = dom_res.scalar_one_or_none()
-    token = dom_record.verification_token if dom_record else f"aisitestudio-verify-{current_user.id.hex[:10]}"
+    if not dom_record or not dom_record.verification_token:
+        raise HTTPException(status_code=400, detail="Domain verification challenge token has not been initialized.")
+    token = dom_record.verification_token
 
     v_res = await verify_domain_dns_ownership(clean_domain, token)
     if not v_res.get("verified"):
-        if dom_record:
-            dom_record.verification_status = "failed"
-            await db.commit()
+        dom_record.verification_status = "failed"
+        await db.commit()
         raise HTTPException(status_code=400, detail=v_res.get("reason", "Domain DNS verification failed."))
 
     from app.services.dns_verification_service import tls_ready
     is_tls = await tls_ready(clean_domain)
     ssl_state = "active" if is_tls else "pending"
 
-    if dom_record:
-        dom_record.verification_status = "verified"
-        dom_record.ssl_status = ssl_state
-        await db.commit()
+    dom_record.verification_status = "verified"
+    dom_record.ssl_status = ssl_state
+    await db.commit()
+    from app.api.v1.routes.site_router import invalidate_site_cache
+    invalidate_site_cache(site_id=deployment.site_id, subdomain=deployment.subdomain, domain=clean_domain)
 
     return {
         "status": "verified",
@@ -2755,7 +2788,7 @@ async def add_custom_domain(
 
 
 @router.post("/{deployment_id}/domains/{domain_id}/verify", response_model=DomainResponse)
-async def verify_custom_domain(
+async def verify_custom_domain_record(
     deployment_id: uuid.UUID,
     domain_id: uuid.UUID,
     current_user: User = Depends(get_current_user),
@@ -2773,11 +2806,13 @@ async def verify_custom_domain(
     domain_record = res.scalar_one_or_none()
     if not domain_record:
         raise HTTPException(status_code=404, detail="Domain mapping not found.")
+    if not domain_record.verification_token:
+        raise HTTPException(status_code=400, detail="Domain verification challenge token is missing.")
 
     from app.services.dns_verification_service import verify_domain_dns_ownership
     v_res = await verify_domain_dns_ownership(
         domain_record.domain,
-        domain_record.verification_token or f"aisitestudio-verify-{current_user.id.hex[:10]}"
+        domain_record.verification_token,
     )
     if not v_res.get("verified"):
         domain_record.verification_status = "failed"
@@ -2789,6 +2824,8 @@ async def verify_custom_domain(
     domain_record.ssl_status = "active" if await tls_ready(domain_record.domain) else "pending"
     await db.commit()
     await db.refresh(domain_record)
+    from app.api.v1.routes.site_router import invalidate_site_cache
+    invalidate_site_cache(domain=domain_record.domain)
     return domain_record
 
 
@@ -3063,7 +3100,7 @@ async def save_deployment_file(
 
 class DeploymentAIEditPayload(BaseModel):
     prompt: str
-    model: Optional[str] = "gemini-1.5-flash"
+    model: Optional[str] = "studio-fast"
     file_path: Optional[str] = None
 
 
@@ -3114,8 +3151,8 @@ async def ai_edit_deployment(
             "ai_edit",
             deployment_id=deployment.id,
             credits_override=token_credits,
-            provider="gemini" if "gemini" in (payload.model or "") else "openai",
-            model_name=payload.model or "gemini-1.5-flash",
+            provider="openai" if "conversion" in (payload.model or "") or "gpt" in (payload.model or "") else "gemini",
+            model_name=payload.model or "studio-fast",
             metadata={"prompt": payload.prompt[:100], "file_path": payload.file_path, "credits": token_credits},
         )
 
@@ -3141,7 +3178,7 @@ async def ai_edit_deployment(
                 deployment=deployment,
                 relative_path=rel_path,
                 content=code,
-                user_or_admin_label=f"{user_label} (via AI {payload.model})",
+                user_or_admin_label=f"{user_label} (via Site Studio AI)",
             )
             if ok:
                 patched_paths.append(rel_path)

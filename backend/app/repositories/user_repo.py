@@ -75,6 +75,7 @@ class UserRepository:
     async def upsert_oauth_user(self, provider: str, provider_id: str, email: str, full_name: Optional[str] = None, avatar_url: Optional[str] = None, role: str = "buyer") -> User:
         """Create or update user from OAuth payload."""
         from app.models.user import UserRole
+        email = email.strip().lower()
         
         user = None
         if provider == "google":

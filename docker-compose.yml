@@ -32,6 +32,15 @@ services:
       timeout: 5s
       retries: 5
 
+  qdrant:
+    image: qdrant/qdrant:v1.13.6
+    restart: unless-stopped
+    volumes:
+      - qdrant_storage:/qdrant/storage
+    expose:
+      - "6333"
+      - "6334"
+
   api:
     build:
       context: ./backend
@@ -43,14 +52,17 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      qdrant:
+        condition: service_started
     env_file:
       - ./backend/.env
     group_add:
       - "${DOCKER_GID:-999}"
     environment:
-      ENVIRONMENT: ${ENVIRONMENT:-development}
+      ENVIRONMENT: ${ENVIRONMENT:?Set ENVIRONMENT in the project .env file}
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-ai_site_studio}
       REDIS_URL: redis://redis:6379/0
+      QDRANT_URL: http://qdrant:6333
       CUSTOM_DOMAIN_TLS_ENABLED: "true"
       STUDIO_NPM_CACHE_VOLUME: studio-npm-cache
       STUDIO_DEMO_DOCKER_CLIENT_CONTAINER: ai_site_studio_api
@@ -62,6 +74,7 @@ services:
     volumes:
       - studio_npm_cache:/npm-cache
       - studio_generated_projects:/generated_projects
+      - studio_deployments:/app/static/deployments
       - /var/run/docker.sock:/var/run/docker.sock
     command:
       - sh
@@ -96,19 +109,22 @@ services:
     depends_on:
       - redis
       - postgres
+      - qdrant
     env_file:
       - ./backend/.env
     group_add:
       - "${DOCKER_GID:-999}"
     environment:
-      ENVIRONMENT: ${ENVIRONMENT:-development}
+      ENVIRONMENT: ${ENVIRONMENT:?Set ENVIRONMENT in the project .env file}
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-ai_site_studio}
       REDIS_URL: redis://redis:6379/0
+      QDRANT_URL: http://qdrant:6333
       STUDIO_NPM_CACHE_VOLUME: studio-npm-cache
       GENERATED_PROJECTS_DIR: /generated_projects
     volumes:
       - studio_npm_cache:/npm-cache
       - studio_generated_projects:/generated_projects
+      - studio_deployments:/app/static/deployments
       - /var/run/docker.sock:/var/run/docker.sock
     command:
       - sh
@@ -130,7 +146,7 @@ services:
     env_file:
       - ./backend/.env
     environment:
-      ENVIRONMENT: ${ENVIRONMENT:-development}
+      ENVIRONMENT: ${ENVIRONMENT:?Set ENVIRONMENT in the project .env file}
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-ai_site_studio}
       REDIS_URL: redis://redis:6379/0
     command: celery -A app.core.celery_app beat --loglevel=info
@@ -144,3 +160,5 @@ volumes:
     name: studio-npm-cache
   studio_generated_projects:
     name: studio-generated-projects
+  studio_deployments:
+  qdrant_storage:

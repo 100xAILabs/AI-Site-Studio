@@ -4,7 +4,7 @@ import { useAuthStore } from "@/store/authStore";
 import { Printer, ArrowLeft, Loader2, CheckCircle2, Clock, AlertTriangle, Building2, UserCheck, Landmark } from "lucide-react";
 import { formatPrice } from "@/lib/utils";
 
-const API_BASE = import.meta.env.VITE_API_URL ?? "http://localhost:8000/api/v1";
+import { API_BASE } from "@/lib/apiBase";
 
 export default function PayoutReceiptPage() {
   const { withdrawalId } = useParams();

@@ -8,15 +8,17 @@ Strict Data Plane Isolation:
 """
 
 import os
+import re
+import json
 import html
 import time
 import asyncio
 import mimetypes
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
-from typing import Dict, Tuple
+from typing import Dict, Tuple, Optional, Any
 from fastapi import APIRouter, HTTPException, Request, Response
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
 from app.services.security_scanner import security_scanner
 from app.core.database import AsyncSessionLocal
@@ -94,6 +96,242 @@ async def _log_server_access(target_id: str, method: str, path: str, status_code
         pass
 
 
+_PLACEHOLDER_EMAIL_RE = re.compile(
+    r"(?:^example@|^info@example\.|^hello@example\.|^contact@studio\.local$|@[^@\s]*\.example$)",
+    re.IGNORECASE,
+)
+
+
+def _is_valid_owner_email(candidate: Optional[str]) -> bool:
+    if not candidate or not isinstance(candidate, str):
+        return False
+    val = candidate.strip()
+    if not re.fullmatch(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", val):
+        return False
+    if _PLACEHOLDER_EMAIL_RE.search(val):
+        return False
+    return True
+
+
+async def _resolve_deployment_contact_info(
+    site_identifier: str,
+    session,
+) -> tuple[Optional[Deployment], str, str]:
+    """Resolve deployment, recipient email, and site display title for any deployed template."""
+    clean_identifier = site_identifier.strip().lower()
+    domain_lookup = clean_identifier[4:] if clean_identifier.startswith("www.") else clean_identifier
+    platform_suffix = ".aisitestudio.com"
+    platform_prefix = clean_identifier[:-len(platform_suffix)] if clean_identifier.endswith(platform_suffix) else ""
+    is_platform_subdomain = bool(platform_prefix and "." not in platform_prefix)
+    # Host routing never derives a tenant ID from an arbitrary hostname's first label.
+    clean_site_id = platform_prefix.upper() if is_platform_subdomain else ""
+
+    stmt = select(Deployment).where(
+        (Deployment.site_id == clean_site_id) |
+        (Deployment.subdomain == clean_identifier) |
+        (Deployment.subdomain == f"{clean_identifier}.aisitestudio.com") |
+        (select(Domain.id).where(
+            Domain.deployment_id == Deployment.id,
+            Domain.domain.in_({clean_identifier, domain_lookup}),
+            Domain.verification_status == "verified",
+            ((Domain.domain_type != "purchased") | (Domain.registrar_status.in_(["active", "completed", "registered"]))),
+        ).exists())
+    ).limit(1)
+    res = await session.execute(stmt)
+    deployment = res.scalar_one_or_none()
+    if not deployment:
+        return None, "", "Website"
+
+    target_id = (deployment.site_id or clean_site_id).upper()
+    site_dir = _DEPLOYMENTS_ROOT / target_id / "current"
+    if not site_dir.exists():
+        try:
+            from app.services.deployment_deep_analyzer import _resolve_site_current_dir
+            deep_dir = _resolve_site_current_dir(deployment, target_id)
+            if deep_dir and deep_dir.exists():
+                site_dir = deep_dir
+        except Exception:
+            pass
+
+    recipient_email = ""
+    # 1. Inspect deployed HTML pages for explicit recipient attribute or mailto link
+    if site_dir and site_dir.exists():
+        candidate_files = [site_dir / "contact.html", site_dir / "index.html"]
+        try:
+            for p in sorted(site_dir.glob("*.html")):
+                if p not in candidate_files:
+                    candidate_files.append(p)
+        except Exception:
+            pass
+        for html_file in candidate_files[:8]:
+            if not html_file.is_file():
+                continue
+            try:
+                text = html_file.read_text(encoding="utf-8", errors="ignore")
+            except Exception:
+                continue
+            for m in re.finditer(r'data-recipient-email=["\']([^"\']+)["\']', text, re.IGNORECASE):
+                if _is_valid_owner_email(m.group(1)):
+                    recipient_email = m.group(1).strip()
+                    break
+            if recipient_email:
+                break
+            for m in re.finditer(r'href=["\']mailto:([^"\'?]+)', text, re.IGNORECASE):
+                if _is_valid_owner_email(m.group(1)):
+                    recipient_email = m.group(1).strip()
+                    break
+            if recipient_email:
+                break
+
+    # 2. Check Template changelog answers if generated in Studio
+    if not recipient_email and deployment.template_id:
+        try:
+            from app.models.template import Template
+            t_res = await session.execute(select(Template).where(Template.id == deployment.template_id))
+            t_obj = t_res.scalar_one_or_none()
+            if t_obj and isinstance(getattr(t_obj, "changelog", None), dict):
+                answers = t_obj.changelog.get("answers") or {}
+                if isinstance(answers, dict):
+                    for val in answers.values():
+                        m = re.search(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", str(val or ""))
+                        if m and _is_valid_owner_email(m.group(0)):
+                            recipient_email = m.group(0).strip()
+                            break
+        except Exception:
+            pass
+
+    # 3. Fallback to the deployment owner's registered account email
+    if not recipient_email and deployment.user_id:
+        try:
+            from app.models.user import User
+            u_res = await session.execute(select(User).where(User.id == deployment.user_id))
+            owner = u_res.scalar_one_or_none()
+            if owner:
+                for cand in (getattr(owner, "creator_support_email", None), getattr(owner, "email", None)):
+                    if _is_valid_owner_email(cand):
+                        recipient_email = cand.strip()
+                        break
+        except Exception:
+            pass
+
+    site_title = str(deployment.project_name or "Website").strip() or "Website"
+    return deployment, recipient_email, site_title
+
+
+@router.api_route("/api/v1/deployments/live/{site_identifier}/contact", methods=["POST", "OPTIONS"], include_in_schema=False)
+@router.api_route("/sites/{site_identifier}/__studio_contact", methods=["POST", "OPTIONS"], include_in_schema=False)
+async def submit_deployed_site_contact(
+    site_identifier: str,
+    request: Request,
+):
+    """Universal zero-config contact form relay for every website deployed on AI Site Studio."""
+    cors_headers = {
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Methods": "POST, OPTIONS",
+        "Access-Control-Allow-Headers": "Content-Type",
+    }
+    if request.method == "OPTIONS":
+        return Response(status_code=204, headers=cors_headers)
+
+    from app.services.email_engine import email_engine, AntiSpamGuard, global_contact_rate_limiter
+
+    from app.core.request_utils import get_client_ip
+    client_ip = get_client_ip(request)
+
+    try:
+        raw_body = await request.body()
+        data: Dict[str, Any] = json.loads(raw_body.decode("utf-8")) if raw_body else {}
+        if not isinstance(data, dict):
+            data = {}
+    except Exception:
+        return JSONResponse(status_code=400, content={"success": False, "detail": "Invalid JSON form payload."}, headers=cors_headers)
+
+    sender_name = str(data.get("name") or "").strip()[:120] or "Website Visitor"
+    sender_email = str(data.get("email") or "").strip()[:254]
+    sender_phone = str(data.get("phone") or "").strip()[:40] or None
+    subject = str(data.get("subject") or "Website Inquiry").strip()[:200] or "Website Inquiry"
+    message = str(data.get("message") or "").strip()[:5000]
+    honeypot = data.get("website")
+    form_loaded_at = data.get("form_loaded_at")
+    metadata = data.get("metadata") if isinstance(data.get("metadata"), dict) else None
+
+    if not _is_valid_owner_email(sender_email):
+        return JSONResponse(status_code=422, content={"success": False, "detail": "Please provide a valid email address."}, headers=cors_headers)
+    if len(message) < 3:
+        return JSONResponse(status_code=422, content={"success": False, "detail": "Please enter a short message before sending."}, headers=cors_headers)
+
+    is_valid, spam_error = AntiSpamGuard.validate_submission(
+        honeypot_value=str(honeypot) if honeypot is not None else None,
+        form_loaded_at=float(form_loaded_at) if isinstance(form_loaded_at, (int, float)) else None,
+        min_seconds=0.8,
+    )
+    if not is_valid:
+        return JSONResponse(status_code=400, content={"success": False, "detail": spam_error}, headers=cors_headers)
+
+    if not await global_contact_rate_limiter.is_allowed_shared(f"deployed:{site_identifier}:{client_ip}"):
+        return JSONResponse(
+            status_code=429,
+            content={"success": False, "detail": "Too many messages sent. Please wait a minute and try again."},
+            headers=cors_headers,
+        )
+
+    async with AsyncSessionLocal() as session:
+        deployment, recipient_email, site_title = await _resolve_deployment_contact_info(site_identifier, session)
+        if not deployment:
+            return JSONResponse(status_code=404, content={"success": False, "detail": "Deployed website not found."}, headers=cors_headers)
+        if getattr(deployment, "is_suspended", False) or str(getattr(deployment, "status", "") or "").lower() in ("suspended", "stopped"):
+            return JSONResponse(status_code=403, content={"success": False, "detail": "This website deployment is currently suspended."}, headers=cors_headers)
+        if not recipient_email:
+            return JSONResponse(
+                status_code=422,
+                content={"success": False, "detail": "No recipient email is configured for this website yet."},
+                headers=cors_headers,
+            )
+
+        admin_res, cust_res = await email_engine.send_contact_inquiry(
+            sender_name=sender_name,
+            sender_email=sender_email,
+            subject=subject,
+            message=message,
+            sender_phone=sender_phone,
+            recipient_email=recipient_email,
+            site_name=site_title,
+            metadata=metadata,
+        )
+
+        if not admin_res.success:
+            return JSONResponse(
+                status_code=502,
+                content={"success": False, "detail": f"Could not deliver message ({admin_res.error})."},
+                headers=cors_headers,
+            )
+
+        try:
+            time_str = datetime.now().strftime("%H:%M:%S")
+            log_msg = f"[CONTACT FORM] Inquiry delivered via {admin_res.provider}; visitor details were sent to the configured site owner."
+            deployment.logs = ((deployment.logs or "")[-150_000:]) + f"[{time_str}] [INFO] {log_msg}\n"
+            session.add(DeploymentLog(
+                deployment_id=deployment.id,
+                level="INFO",
+                message=log_msg[:500],
+            ))
+            await session.commit()
+        except Exception:
+            pass
+
+    return JSONResponse(
+        status_code=200,
+        content={
+            "success": True,
+            "status": "sent",
+            "provider": admin_res.provider,
+            "customer_confirmation_sent": bool(cust_res and cust_res.success),
+            "message": "Thank you! Your message has been sent successfully.",
+        },
+        headers=cors_headers,
+    )
+
+
 @router.get("/sites/{site_identifier}", include_in_schema=False)
 @router.get("/sites/{site_identifier}/{filepath:path}", include_in_schema=False)
 @router.get("/api/v1/deployments/live/{site_identifier}", include_in_schema=False)
@@ -128,7 +366,9 @@ async def serve_tenant_workload(
     clean_site_id = site_identifier.split(".")[0].upper()
 
     now = time.time()
-    cached = _SITE_RESOLUTION_CACHE.get(clean_identifier) or _SITE_RESOLUTION_CACHE.get(clean_site_id)
+    cached = _SITE_RESOLUTION_CACHE.get(clean_identifier)
+    if not cached and clean_site_id:
+        cached = _SITE_RESOLUTION_CACHE.get(clean_site_id)
     site_dir = None
     target_id = None
     branding_meta = None
@@ -149,7 +389,22 @@ async def serve_tenant_workload(
         target_id = cached[0]
         cached_path = Path(cached[1])
         if cached_path.exists():
-            site_dir = cached_path
+            # Cache hits must observe suspensions immediately, including changes
+            # made by another API worker that cannot invalidate this process cache.
+            try:
+                async with AsyncSessionLocal() as status_session:
+                    status_res = await status_session.execute(
+                        select(Deployment.is_suspended, Deployment.status).where(Deployment.site_id == target_id).limit(1)
+                    )
+                    status_row = status_res.first()
+                if not status_row or status_row[0] or str(status_row[1] or "").lower() in ("suspended", "stopped"):
+                    _SITE_RESOLUTION_CACHE.pop(clean_identifier, None)
+                    return HTMLResponse("<!doctype html><title>Site Suspended</title><h1>Site Temporarily Suspended</h1>", status_code=403)
+                site_dir = cached_path
+            except Exception:
+                from app.core.config import settings
+                if settings.ENVIRONMENT == "production":
+                    return HTMLResponse("Hosting status is temporarily unavailable.", status_code=503)
 
     # If still not found or not cached, check DB for matching site_id, subdomain, or verified custom_domain
     if not site_dir:
@@ -158,16 +413,18 @@ async def serve_tenant_workload(
         deployment = None
         try:
             async with AsyncSessionLocal() as session:
-                stmt = select(Deployment).where(
-                    (Deployment.site_id == clean_site_id) |
-                    (Deployment.subdomain == clean_identifier) |
-                    (Deployment.subdomain == f"{clean_identifier}.aisitestudio.com") |
-                    (select(Domain.id).where(
+                host_conditions = [Deployment.subdomain == clean_identifier]
+                if is_platform_subdomain:
+                    host_conditions.append(Deployment.subdomain == platform_prefix)
+                if clean_site_id:
+                    host_conditions.append(Deployment.site_id == clean_site_id)
+                host_conditions.append(select(Domain.id).where(
                         Domain.deployment_id == Deployment.id,
                         Domain.domain.in_({clean_identifier, domain_lookup}),
                         Domain.verification_status == "verified",
+                        ((Domain.domain_type != "purchased") | (Domain.registrar_status.in_(["active", "completed", "registered"]))),
                     ).exists())
-                ).limit(1)
+                stmt = select(Deployment).where(*host_conditions).limit(1)
                 res = await session.execute(stmt)
                 deployment = res.scalar_one_or_none()
                 if deployment and (
@@ -297,7 +554,8 @@ async def serve_tenant_workload(
                 pass
 
         _SITE_RESOLUTION_CACHE[clean_identifier] = (target_id, str(site_dir), now, trial_exp_timestamp, branding_meta)
-        _SITE_RESOLUTION_CACHE[clean_site_id] = (target_id, str(site_dir), now, trial_exp_timestamp, branding_meta)
+        if clean_site_id:
+            _SITE_RESOLUTION_CACHE[clean_site_id] = (target_id, str(site_dir), now, trial_exp_timestamp, branding_meta)
 
     client_ip = request.client.host if request and request.client else ""
 
@@ -374,16 +632,19 @@ async def serve_tenant_workload(
     ? ""
     : (window.location.origin.indexOf("aisitestudio.com") !== -1 ? window.location.origin : "http://localhost:8000");
   var endpoint = origin + "/api/v1/deployments/telemetry/" + siteId;
+  var contactEndpoint = "/api/v1/deployments/live/" + encodeURIComponent(siteId) + "/contact";
+  window.__STUDIO_CONTACT_ENDPOINT__ = contactEndpoint;
+  var formLoadedAt = Date.now() / 1000;
 
   function sendLog(level, message, meta) {{
     try {{
       var payload = JSON.stringify({{
         level: level || "INFO",
         message: String(message),
-        url: window.location.href,
+        url: window.location.pathname,
         pathname: window.location.pathname,
         timestamp: new Date().toISOString(),
-        meta: meta || null
+        meta: null
       }});
 
       // Use text/plain blob to ensure it is a simple CORS request and never triggers an OPTIONS preflight
@@ -413,6 +674,130 @@ async def serve_tenant_workload(
     var msg = reason ? (reason.stack || reason.message || String(reason)) : "Promise rejected";
     sendLog("ERROR", "❌ [UNHANDLED REJECTION] " + msg);
   }});
+
+  // Universal Contact & Inquiry Form Dispatcher across ALL deployed templates
+  function showFormFeedback(form, ok, msg) {{
+    var box = form.querySelector("[data-studio-form-status]");
+    if (!box) {{
+      box = document.createElement("div");
+      box.setAttribute("data-studio-form-status", "true");
+      box.style.cssText = "margin-top:12px;padding:10px 14px;border-radius:8px;font-size:13px;font-weight:600;line-height:1.45;";
+      form.appendChild(box);
+    }}
+    box.style.background = ok ? "rgba(16,185,129,0.14)" : "rgba(239,68,68,0.14)";
+    box.style.border = ok ? "1px solid rgba(16,185,129,0.4)" : "1px solid rgba(239,68,68,0.4)";
+    box.style.color = ok ? "#047857" : "#b91c1c";
+    box.textContent = msg;
+  }}
+
+  function pickFieldValue(form, patterns, fallbackSelectors) {{
+    var inputs = form.querySelectorAll("input, textarea, select");
+    for (var i = 0; i < inputs.length; i++) {{
+      var el = inputs[i];
+      if (el.disabled || el.type === "hidden" || el.type === "submit" || el.type === "button") continue;
+      var hint = ((el.name || "") + " " + (el.id || "") + " " + (el.placeholder || "") + " " + (el.getAttribute("aria-label") || "")).toLowerCase();
+      for (var p = 0; p < patterns.length; p++) {{
+        if (hint.indexOf(patterns[p]) !== -1) {{
+          var v = (el.value || "").trim();
+          if (v) return v;
+        }}
+      }}
+    }}
+    if (fallbackSelectors) {{
+      var fb = form.querySelector(fallbackSelectors);
+      if (fb && (fb.value || "").trim()) return fb.value.trim();
+    }}
+    return "";
+  }}
+
+  document.addEventListener("submit", function(evt) {{
+    var form = evt.target;
+    if (!form || form.tagName !== "FORM") return;
+    if (form.hasAttribute("data-studio-ignore-mail")) return;
+    if ((form.getAttribute("role") || "").toLowerCase() === "search") return;
+    if (form.querySelector('input[type="password"], input[type="search"]')) return;
+
+    var rawAction = (form.getAttribute("action") || "").trim();
+    var lowerAction = rawAction.toLowerCase();
+    var isExternalCustomBackend = rawAction &&
+      lowerAction !== "#" &&
+      lowerAction.indexOf("mailto:") !== 0 &&
+      lowerAction.indexOf("formsubmit.co") === -1 &&
+      lowerAction.indexOf("javascript:") !== 0 &&
+      (lowerAction.indexOf("/api/") === 0 || (lowerAction.indexOf("http") === 0 && !form.hasAttribute("data-studio-contact-form")));
+    if (isExternalCustomBackend) return;
+
+    var emailVal = pickFieldValue(form, ["email", "e-mail"], 'input[type="email"]');
+    if (!emailVal) return;
+
+    evt.preventDefault();
+    if (evt.stopImmediatePropagation) evt.stopImmediatePropagation();
+
+    var nameVal = pickFieldValue(form, ["full_name", "fullname", "name", "your_name", "sender"], 'input[type="text"]');
+    var phoneVal = pickFieldValue(form, ["phone", "mobile", "tel", "whatsapp"], 'input[type="tel"]');
+    var subjectVal = pickFieldValue(form, ["subject", "topic", "service", "reason"], "");
+    var messageVal = pickFieldValue(form, ["message", "msg", "inquiry", "enquiry", "details", "comments", "notes"], "textarea");
+    var honeypotEl = form.querySelector('input[name="website"]');
+    var honeypotVal = honeypotEl ? (honeypotEl.value || "") : "";
+
+    if (!messageVal) {{
+      messageVal = subjectVal ? ("Inquiry regarding: " + subjectVal) : "Newsletter subscription / contact request.";
+    }}
+
+    var extraMeta = {{}};
+    form.querySelectorAll("input, select, textarea").forEach(function(el) {{
+      if (!el.name || el.type === "hidden" || el.type === "submit" || el.type === "button") return;
+      var n = el.name.toLowerCase();
+      if (["name", "full_name", "fullname", "email", "phone", "mobile", "tel", "subject", "message", "msg", "website"].indexOf(n) !== -1) return;
+      var val = (el.value || "").trim();
+      if (val) extraMeta[el.name] = val;
+    }});
+
+    var submitBtn = form.querySelector('button[type="submit"], input[type="submit"], button:not([type])');
+    var origText = submitBtn ? (submitBtn.tagName === "INPUT" ? submitBtn.value : submitBtn.textContent) : "";
+    if (submitBtn) {{
+      submitBtn.disabled = true;
+      if (submitBtn.tagName === "INPUT") submitBtn.value = "Sending...";
+      else submitBtn.textContent = "Sending...";
+    }}
+
+    fetch(contactEndpoint, {{
+      method: "POST",
+      headers: {{ "Content-Type": "application/json" }},
+      body: JSON.stringify({{
+        name: nameVal || "Website Visitor",
+        email: emailVal,
+        phone: phoneVal || null,
+        subject: subjectVal || "Website Contact Form",
+        message: messageVal,
+        website: honeypotVal,
+        form_loaded_at: formLoadedAt,
+        metadata: Object.keys(extraMeta).length ? extraMeta : null
+      }})
+    }})
+      .then(function(res) {{ return res.json().then(function(d) {{ return {{ ok: res.ok, data: d }}; }}); }})
+      .then(function(result) {{
+        if (result.ok && result.data && result.data.success) {{
+          showFormFeedback(form, true, result.data.message || "Message sent successfully!");
+          form.reset();
+          sendLog("INFO", "Contact form message delivered.");
+        }} else {{
+          var errText = (result.data && (result.data.detail || result.data.message)) || "Could not send message. Please try again.";
+          showFormFeedback(form, false, errText);
+          sendLog("WARN", "⚠️ [CONTACT FORM REJECTED] " + errText);
+        }}
+      }})
+      .catch(function() {{
+        showFormFeedback(form, false, "Network error sending message. Please try again.");
+      }})
+      .finally(function() {{
+        if (submitBtn) {{
+          submitBtn.disabled = false;
+          if (submitBtn.tagName === "INPUT") submitBtn.value = origText;
+          else submitBtn.textContent = origText;
+        }}
+      }});
+  }}, true);
 
   // Boot signal
   sendLog("INFO", "🚀 [CLIENT BOOT] Live website running at " + (window.location.pathname || "/"));

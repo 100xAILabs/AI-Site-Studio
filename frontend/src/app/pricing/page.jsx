@@ -154,8 +154,8 @@ export default function PricingPage() {
                     <ul className="tier-features-list">
                       {plan.features.map((feat, fIdx) => (
                         <li key={fIdx} className="tier-feature-item">
-                          {feat.icon === "gemini" ? (
-                            <Coins className="tier-feature-icon gemini" />
+                          {feat.icon === "ai" || feat.icon === "gemini" ? (
+                            <Coins className="tier-feature-icon ai" />
                           ) : (
                             <Check className="tier-feature-icon check" />
                           )}

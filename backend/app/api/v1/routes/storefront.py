@@ -67,13 +67,20 @@ class NotificationSettingsInput(BaseModel):
 
 
 async def resolve_store(identifier: str, db: AsyncSession) -> Deployment:
+    from app.models.deployment import Domain
     value = identifier.strip().lower().rstrip(".")
+    domain_lookup = value.removeprefix("www.")
     subdomain_name = value.removesuffix(".aisitestudio.com")
     result = await db.execute(select(Deployment).where(
         (Deployment.site_id == value.upper()) |
         (Deployment.subdomain == value) |
         (Deployment.subdomain == subdomain_name) |
-        (Deployment.custom_domain == value)
+        (select(Domain.id).where(
+            Domain.deployment_id == Deployment.id,
+            Domain.domain.in_({value, domain_lookup}),
+            Domain.verification_status == "verified",
+            ((Domain.domain_type != "purchased") | (Domain.registrar_status.in_(["active", "completed", "registered"]))),
+        ).exists())
     ).limit(1))
     deployment = result.scalar_one_or_none()
     if not deployment or deployment.is_suspended or deployment.status not in {"live", "active"}:

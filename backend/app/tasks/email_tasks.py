@@ -24,7 +24,7 @@ def send_license_delivery(self, to_email: str, license_key: str, template_name: 
     """
     if not settings.SMTP_USER or not settings.SMTP_PASSWORD:
         # Graceful fallback for local development — no SMTP configured
-        print(f"📧 [EMAIL STUB] License {license_key} for '{template_name}' → {to_email}")
+        logger.info("License delivery skipped because SMTP is not configured; recipient and key omitted from logs.")
         return True
 
     subject = f"Your License Key for {template_name} — AI Site Studio"

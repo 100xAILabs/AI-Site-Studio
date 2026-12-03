@@ -3,6 +3,8 @@ Celery Task Queue Configuration.
 """
 
 from celery import Celery
+from celery.signals import after_setup_logger, after_setup_task_logger
+import logging
 from app.core.config import settings
 
 celery_app = Celery(
@@ -19,6 +21,20 @@ celery_app = Celery(
         "app.tasks.deployment_tasks",
     ],
 )
+
+
+def _attach_pii_redaction(logger=None, **_kwargs):
+    from app.core.logging_filter import PIIRedactionFilter
+    target = logger or logging.getLogger()
+    if not any(isinstance(existing, PIIRedactionFilter) for existing in target.filters):
+        target.addFilter(PIIRedactionFilter())
+    for handler in target.handlers:
+        if not any(isinstance(existing, PIIRedactionFilter) for existing in handler.filters):
+            handler.addFilter(PIIRedactionFilter())
+
+
+after_setup_logger.connect(_attach_pii_redaction)
+after_setup_task_logger.connect(_attach_pii_redaction)
 
 # Optional configuration settings
 celery_app.conf.update(

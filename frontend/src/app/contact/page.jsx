@@ -1,8 +1,10 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import Navbar from "@/components/layout/Navbar";
 import Link from "@/components/Link";
 import { useAppUser } from "@/lib/auth";
-import { Mail, MessageSquare, MapPin, Sparkles, Send, CheckCircle2, UserCheck, HelpCircle } from "lucide-react";
+import { api } from "@/lib/api";
+import { toast } from "sonner";
+import { Mail, MessageSquare, MapPin, Sparkles, Send, CheckCircle2, UserCheck, HelpCircle, Loader2, AlertCircle } from "lucide-react";
 import "../Page.css";
 import "./Page.css";
 
@@ -25,7 +27,12 @@ export default function ContactPage() {
   const [email, setEmail] = useState("");
   const [queryCategory, setQueryCategory] = useState("general");
   const [message, setMessage] = useState("");
+  const [website, setWebsite] = useState("");
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState("");
   const [isSubmitted, setIsSubmitted] = useState(false);
+  const [customerConfirmationSent, setCustomerConfirmationSent] = useState(false);
+  const formLoadedAt = useRef(Date.now() / 1000);
 
   useEffect(() => {
     if (user) {
@@ -36,23 +43,53 @@ export default function ContactPage() {
     }
   }, [user]);
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!message.trim()) return;
+    setSubmitError("");
+    const trimmedMsg = message.trim();
+    if (!email.trim() || !trimmedMsg) {
+      const errMsg = "Please provide your email address and message.";
+      setSubmitError(errMsg);
+      toast.error(errMsg);
+      return;
+    }
+    if (trimmedMsg.length < 3) {
+      const errMsg = "Please enter a slightly longer message (at least 3 characters).";
+      setSubmitError(errMsg);
+      toast.error(errMsg);
+      return;
+    }
 
     const selectedQueryObj = QUERY_OPTIONS.find(q => q.value === queryCategory);
     const queryLabel = selectedQueryObj ? selectedQueryObj.label : "General Inquiry";
-    
-    // Construct email subject and body for direct mailto launch
-    const subject = encodeURIComponent(`[Site Studio Support] ${queryLabel} from ${firstName} ${lastName}`);
-    const body = encodeURIComponent(
-      `Hello Support Team,\n\n${message}\n\n---\nSender Details:\nName: ${firstName} ${lastName}\nRegistered Email: ${email}\nQuery Type: ${queryLabel}`
-    );
+    const fullName = `${firstName} ${lastName}`.trim() || email.split("@")[0];
 
-    // Launch email client
-    window.location.href = `mailto:${CONTACT_RECIPIENT_EMAIL}?subject=${subject}&body=${body}`;
-
-    setIsSubmitted(true);
+    setIsSubmitting(true);
+    try {
+      const res = await api.post("/email/contact", {
+        name: fullName,
+        email: email.trim(),
+        subject: `[Site Studio Support] ${queryLabel}`,
+        message: trimmedMsg,
+        site_name: "AI Site Studio",
+        recipient_email: CONTACT_RECIPIENT_EMAIL,
+        metadata: {
+          query_category: queryLabel,
+          user_role: user?.role || "Visitor",
+        },
+        website,
+        form_loaded_at: formLoadedAt.current,
+      });
+      setCustomerConfirmationSent(Boolean(res?.customer_confirmation_sent));
+      setIsSubmitted(true);
+      toast.success(`Message sent! Confirmation emailed to ${email.trim()}.`);
+    } catch (err) {
+      const errMsg = err?.message || "Failed to send message. Please try again shortly.";
+      setSubmitError(errMsg);
+      toast.error(errMsg);
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const footerLinks = [
@@ -153,16 +190,24 @@ export default function ContactPage() {
                 <div className="contact-success-banner">
                   <div className="flex items-center gap-2">
                     <CheckCircle2 className="w-5 h-5 text-emerald-500" />
-                    <h4 className="font-bold text-sm text-foreground">Message Ready & Dispatched!</h4>
+                    <h4 className="font-bold text-sm text-foreground">Message Sent Successfully!</h4>
                   </div>
                   <p className="text-xs text-muted-foreground leading-relaxed">
-                    Your inquiry has been formatted and linked directly to <strong>{CONTACT_RECIPIENT_EMAIL}</strong>. We will reply to your email (<strong>{email}</strong>) as soon as possible.
+                    Your inquiry has been delivered to <strong>{CONTACT_RECIPIENT_EMAIL}</strong>
+                    {customerConfirmationSent ? (
+                      <> and a confirmation email has been sent to <strong>{email}</strong>.</>
+                    ) : (
+                      <>. We will reply to <strong>{email}</strong> as soon as possible.</>
+                    )}
                   </p>
                   <button
                     type="button"
                     onClick={() => {
                       setIsSubmitted(false);
+                      setSubmitError("");
+                      setCustomerConfirmationSent(false);
                       setMessage("");
+                      formLoadedAt.current = Date.now() / 1000;
                     }}
                     className="self-start text-xs font-bold text-primary hover:underline mt-1"
                   >
@@ -171,6 +216,22 @@ export default function ContactPage() {
                 </div>
               ) : (
                 <form className="contact-form" onSubmit={handleSubmit}>
+                  <input
+                    type="text"
+                    name="website"
+                    value={website}
+                    onChange={(e) => setWebsite(e.target.value)}
+                    tabIndex={-1}
+                    autoComplete="off"
+                    aria-hidden="true"
+                    style={{ display: "none" }}
+                  />
+                  {submitError && (
+                    <div className="flex items-center gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-400">
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                      <span>{submitError}</span>
+                    </div>
+                  )}
                   {/* If user is logged in, show user verification badge */}
                   {isSignedIn && user ? (
                     <div className="contact-user-badge">
@@ -259,8 +320,12 @@ export default function ContactPage() {
                     ></textarea>
                   </div>
 
-                  <button type="submit" className="contact-submit-btn">
-                    Send Message <Send className="w-4 h-4" />
+                  <button type="submit" disabled={isSubmitting} className="contact-submit-btn">
+                    {isSubmitting ? (
+                      <>Sending... <Loader2 className="w-4 h-4 animate-spin" /></>
+                    ) : (
+                      <>Send Message <Send className="w-4 h-4" /></>
+                    )}
                   </button>
                 </form>
               )}

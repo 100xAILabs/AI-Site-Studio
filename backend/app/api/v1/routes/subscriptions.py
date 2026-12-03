@@ -152,7 +152,7 @@ async def verify_stripe_subscription_session(
     expected_cents = int(expected_usd * 100)
     paid_cents = checkout.get("amount_total")
     paid_ccy = str(checkout.get("currency") or "USD").upper()
-    if paid_ccy != "USD" or (paid_cents is not None and int(paid_cents) < expected_cents):
+    if paid_ccy != "USD" or paid_cents is None or int(paid_cents) < expected_cents:
         raise HTTPException(
             status_code=400,
             detail="Checkout payment amount or currency does not match the selected subscription plan.",

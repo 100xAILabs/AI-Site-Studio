@@ -432,6 +432,19 @@ async def create_withdrawal_request(
             detail="Bank account details are incomplete. Please provide Bank Name, Account Number, IFSC/Swift Code, and Account Holder Name."
         )
 
+    from app.core.config import settings
+    if settings.ENVIRONMENT != "test" and (data.bank_name or data.account_number or data.ifsc_code or data.account_holder_name):
+        from app.services.gateway_provisioning import validate_bank_details
+        ok_bank, bank_err = validate_bank_details(
+            bank_name=bank_name,
+            account_holder_name=account_holder_name,
+            account_number=account_number,
+            ifsc_or_routing=ifsc_code,
+            country=current_user.country or "IN",
+        )
+        if not ok_bank:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=bank_err)
+
     # Sync provided bank details to user profile for future seamless payouts
     if data.bank_name:
         current_user.payout_bank_name = data.bank_name
@@ -849,12 +862,20 @@ async def execute_admin_stripe_transfer(
     if not w_req:
         raise HTTPException(status_code=404, detail="Pending Stripe Connect withdrawal request not found.")
 
-    # Re-verify seller available balance
+    # Re-verify seller available balance excluding this pending request
     earnings = await calculate_seller_earnings(db, w_req.seller_id)
-    if earnings["available_balance"] + w_req.amount < w_req.amount:
+    other_withdrawn = await db.scalar(
+        select(func.coalesce(func.sum(WithdrawalRequest.amount), Decimal("0.00"))).where(
+            WithdrawalRequest.seller_id == w_req.seller_id,
+            WithdrawalRequest.id != w_req.id,
+            WithdrawalRequest.status.in_([WithdrawalStatus.PENDING, WithdrawalStatus.APPROVED, WithdrawalStatus.PAID]),
+        )
+    ) or Decimal("0.00")
+    net_excluding_this_req = Decimal(str(earnings["available_net_earnings"])) - Decimal(str(other_withdrawn))
+    if net_excluding_this_req < w_req.amount:
         raise HTTPException(
             status_code=400,
-            detail=f"Insufficient seller balance ({earnings['available_balance']}) for withdrawal."
+            detail=f"Insufficient seller balance ({max(Decimal('0.00'), net_excluding_this_req)}) for withdrawal."
         )
 
     account_id = w_req.account_number

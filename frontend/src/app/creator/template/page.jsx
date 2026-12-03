@@ -6,6 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import { api, API_URL } from "@/lib/api";
 import { useCartStore } from "@/store";
 import CreatorStorefrontNavbar from "@/components/layout/CreatorStorefrontNavbar";
+import StorefrontUnavailableState from "@/components/creator/StorefrontUnavailableState";
 import {
   ArrowLeft,
   ArrowRight,
@@ -26,6 +27,8 @@ import {
   CheckCircle2,
   Mail,
   Rocket,
+  Loader2,
+  AlertCircle,
 } from "lucide-react";
 import "./template.css";
 
@@ -43,7 +46,11 @@ export default function CreatorTemplateDetailsPage() {
   const { items, addItem } = useCartStore();
 
   // 1. Fetch Creator Storefront Info
-  const { data: storefront } = useQuery({
+  const {
+    data: storefront,
+    isLoading: sfLoading,
+    isError: sfError,
+  } = useQuery({
     queryKey: ["creatorStorefrontTplPage", creatorSlug],
     queryFn: async () => {
       if (!creatorSlug) return null;
@@ -51,7 +58,8 @@ export default function CreatorTemplateDetailsPage() {
       return res;
     },
     enabled: Boolean(creatorSlug),
-    staleTime: 60 * 1000,
+    staleTime: 10 * 1000,
+    retry: false,
   });
 
   // 2. Fetch Template Details
@@ -127,6 +135,18 @@ export default function CreatorTemplateDetailsPage() {
 
   // Dedicated creator live demo page
   const creatorDemoUrl = `/creator/${encodeURIComponent(creatorSlug)}/demo/${encodeURIComponent(template?.slug || templateSlug)}`;
+
+  if (sfLoading) {
+    return (
+      <div className="cr-tpl-page flex items-center justify-center min-h-screen">
+        <Loader2 className="w-8 h-8 animate-spin text-[#f94406]" />
+      </div>
+    );
+  }
+
+  if (creatorSlug && (sfError || !storefront || !storefront.has_creator_store)) {
+    return <StorefrontUnavailableState slug={creatorSlug} />;
+  }
 
   return (
     <div className="cr-tpl-page">

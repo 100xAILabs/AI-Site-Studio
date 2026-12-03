@@ -259,8 +259,7 @@ def generate_runtime_js(
         template_title: TEMPLATE_TITLE,
         violation_type: reason,
         domain: window.location.hostname || "local-file",
-        origin: window.location.href || "",
-        details: "Watermark removed or hidden: " + reason,
+        details: "Watermark integrity check: " + reason,
         timestamp: new Date().toISOString()
       }});
       var targetEndpoint = base + "/api/v1/telemetry/tamper-alert";

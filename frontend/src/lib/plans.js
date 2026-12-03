@@ -24,10 +24,10 @@ export const PLANS = {
     maxAutoHealRepairs: 0,
     tokenDiscountPercent: 0,
     canRetailTemplates: false,
-    versionsRetained: 1,
-    backupRetentionDays: 1,
+    versionsRetained: 3,
+    backupRetentionDays: 0,
     features: [
-      { text: "1 Free AI Website Generation included (Test full generation free)", highlight: true, icon: "gemini" },
+      { text: "1 Free AI Website Generation included (Test full generation free)", highlight: true, icon: "ai" },
       { text: "1 Free Trial Deployment for 7 days on *.site-studio.live subdomain", highlight: true },
       { text: "One free trial per template per account, permanently", highlight: false },
       { text: "No custom domain connection (Subdomain only)", highlight: false, negative: true },
@@ -62,7 +62,7 @@ export const PLANS = {
     versionsRetained: 10,
     backupRetentionDays: 7,
     features: [
-      { text: "150 Gemini AI Credits / billing month included", highlight: true, icon: "gemini" },
+      { text: "150 Site Studio AI Credits / billing month included", highlight: true, icon: "ai" },
       { text: "1 Active Hosted Website included in plan (No separate hosting charge)", highlight: true },
       { text: "Connect your Custom Domain to your included hosted site", highlight: true },
       { text: "Up to 3 active deployment project slots (additional sites $12/mo)", highlight: true },
@@ -86,7 +86,7 @@ export const PLANS = {
     annualPrice: 500,
     annualEffectiveMonthly: 41.67,
     tokensIncluded: 1000,
-    deploymentsIncluded: 50, // Fair use project slots
+    deploymentsIncluded: 999, // Fair use project slots
     deploymentTrialDays: null,
     includedHostedSites: 3,
     customDomainAllowed: true,
@@ -97,8 +97,8 @@ export const PLANS = {
     versionsRetained: 30,
     backupRetentionDays: 30,
     features: [
-      { text: "Exclusive Marketplace Retailer License: Sell & retail your AI-generated websites directly to global buyers", highlight: true, icon: "gemini" },
-      { text: "1,000 Gemini AI Credits / billing month included", highlight: true, icon: "gemini" },
+      { text: "Exclusive Marketplace Retailer License: Sell & retail your AI-generated websites directly to global buyers", highlight: true, icon: "ai" },
+      { text: "1,000 Site Studio AI Credits / billing month included", highlight: true, icon: "ai" },
       { text: "3 Active Hosted Websites included in plan (No separate hosting charges)", highlight: true },
       { text: "Custom Domain connections for up to 3 included hosted sites", highlight: true },
       { text: "1 Free Custom Domain credit up to $15 for 1st year (Annual billing)", highlight: true },

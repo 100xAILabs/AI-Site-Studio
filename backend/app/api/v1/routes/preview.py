@@ -13,6 +13,8 @@ import asyncio
 import zipfile
 import logging
 import weakref
+import hashlib
+import hmac
 from pathlib import Path
 from typing import Optional, List, Dict, Any
 from datetime import datetime, timedelta, timezone
@@ -20,7 +22,7 @@ from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
 
-from fastapi import APIRouter, Depends, HTTPException, Body, Response, Request, UploadFile, File, Form, Query
+from fastapi import APIRouter, Depends, HTTPException, Body, Response, Request, UploadFile, File, Form, Query, Header
 from sqlalchemy import select, or_, and_
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -42,6 +44,13 @@ router = APIRouter()
 
 ShortStr = Annotated[str, StringConstraints(max_length=200)]
 LongStr = Annotated[str, StringConstraints(max_length=4000)]
+
+
+def _preview_session_access_token(session_id: uuid.UUID, expires_at: datetime) -> str:
+    normalized_expiry = expires_at.replace(tzinfo=timezone.utc) if expires_at.tzinfo is None else expires_at.astimezone(timezone.utc)
+    expiry = normalized_expiry.isoformat()
+    message = f"preview-session:{session_id}:{expiry}".encode("utf-8")
+    return hmac.new(settings.SECRET_KEY.encode("utf-8"), message, hashlib.sha256).hexdigest()
 
 _DENY_DIRS = {"src", "node_modules", "backend", "server", "api", ".git"}
 _DENY_EXT = (".jsx", ".tsx", ".ts", ".vue", ".svelte", ".py", ".map", ".md", ".lock", ".env")
@@ -72,6 +81,32 @@ def _is_raw_source_path(rel: str) -> bool:
     )
 
 
+async def _can_customize_template(db: AsyncSession, current_user: User, template: Template) -> bool:
+    """Keep published customization available while protecting unpublished templates."""
+    root_template = template
+    if getattr(template, "forked_from_template_id", None):
+        root_template = await db.get(Template, template.forked_from_template_id)
+        if not root_template:
+            return False
+    status_value = getattr(root_template.status, "value", str(root_template.status)).lower()
+    if status_value == TemplateStatus.PUBLISHED.value:
+        return True
+    role = getattr(current_user.role, "value", current_user.role)
+    if str(role).lower() in {"admin", "super_admin"} or root_template.seller_id == current_user.id:
+        return True
+    purchase = await db.execute(
+        select(Order.id)
+        .join(OrderItem, OrderItem.order_id == Order.id)
+        .where(
+            Order.user_id == current_user.id,
+            Order.status == OrderStatus.COMPLETED,
+            OrderItem.template_id == root_template.id,
+        )
+        .limit(1)
+    )
+    return purchase.scalar_one_or_none() is not None
+
+
 class PreviewRequest(BaseModel):
     template_id: str | uuid.UUID
     business_name: ShortStr
@@ -89,6 +124,7 @@ class PreviewRequest(BaseModel):
 
 class PreviewResponse(BaseModel):
     session_id: uuid.UUID
+    access_token: Optional[str] = None
     preview_image_url: Optional[str] = None
     business_data: dict
     generated_content: Optional[dict] = None
@@ -679,6 +715,7 @@ async def create_preview(
 
     return PreviewResponse(
         session_id=session.id,
+        access_token=_preview_session_access_token(session.id, session.expires_at),
         preview_image_url=preview_url,
         business_data=business_data,
         generated_content=generated_content,
@@ -689,9 +726,10 @@ async def create_preview(
 @router.get("/{session_id}", response_model=PreviewResponse)
 async def get_preview_session(
     session_id: str | uuid.UUID,
+    access_token: Optional[str] = Header(default=None, alias="X-Preview-Capability", min_length=64, max_length=64),
     db: AsyncSession = Depends(get_db),
 ):
-    """Retrieve an existing preview session by ID."""
+    """Retrieve a preview session using the short-lived bearer capability returned at creation."""
     try:
         session_uuid = uuid.UUID(str(session_id))
     except ValueError:
@@ -707,9 +745,16 @@ async def get_preview_session(
     if not session:
         raise HTTPException(status_code=404, detail="Preview session not found")
 
-    from datetime import datetime, timezone
-    if session.expires_at and session.expires_at < datetime.now(timezone.utc):
+    expires_at = session.expires_at
+    if expires_at and expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if expires_at and expires_at < datetime.now(timezone.utc):
         raise HTTPException(status_code=410, detail="Preview session has expired")
+    if not access_token or not expires_at:
+        raise HTTPException(status_code=403, detail="A valid preview-session capability is required.")
+    expected_token = _preview_session_access_token(session.id, expires_at)
+    if not hmac.compare_digest(access_token, expected_token):
+        raise HTTPException(status_code=403, detail="A valid preview-session capability is required.")
 
     return PreviewResponse(
         session_id=session.id,
@@ -756,9 +801,6 @@ async def list_live_preview_assets(
 
     has_purchased = False
     if current_user and template:
-        target_ids = [template.id]
-        if getattr(template, "forked_from_template_id", None):
-            target_ids.append(template.forked_from_template_id)
         from app.models.order import Order, OrderItem, OrderStatus
         po_res = await db.execute(
             select(OrderItem.id)
@@ -766,14 +808,26 @@ async def list_live_preview_assets(
             .where(
                 Order.user_id == current_user.id,
                 Order.status == OrderStatus.COMPLETED,
-                OrderItem.template_id.in_(target_ids)
+                OrderItem.template_id == template.id
             )
             .limit(1)
         )
         has_purchased = po_res.scalar_one_or_none() is not None
 
-    # Live demo assets are accessible for interactive demonstration
-    is_authorized = True
+    root_template = template
+    if getattr(template, "forked_from_template_id", None):
+        root_template = await db.get(Template, template.forked_from_template_id) or template
+    template_status = getattr(template.status, "value", str(template.status)).lower()
+    is_authorized = bool(
+        template_status == TemplateStatus.PUBLISHED.value
+        or cap_clean is not None
+        or is_admin
+        or has_purchased
+        or (current_user and str(current_user.id) == str(root_template.seller_id))
+        or (current_user and not getattr(template, "forked_from_template_id", None) and is_owner)
+    )
+    if not is_authorized:
+        raise HTTPException(status_code=403, detail="A valid preview capability is required for unpublished templates.")
 
     slug = template.slug if (template and template.slug) else raw_id
 
@@ -1079,35 +1133,14 @@ async def restore_live_preview_asset(
     elif not original_bytes and backup_file.exists() and backup_file.stat().st_size > 0:
         original_bytes = backup_file.read_bytes()
 
-    # Fallback 1: Search other asset backup folders
-    if not original_bytes:
-        try:
-            all_backups_root = Path(tempfile.gettempdir()) / "ai_site_studio" / "asset_backups"
-            for cand in all_backups_root.rglob(Path(target_rel_path).name):
-                if cand.is_file() and cand.stat().st_size > 0:
-                    original_bytes = cand.read_bytes()
-                    break
-        except Exception:
-            pass
-
     # Fallback 2: Check master/parent marketplace template
     if not original_bytes:
         try:
-            slug_base = template.slug.split("-custom-")[0].split("-draft-")[0]
-            m_res = await db.execute(
-                select(Template).where(
-                    Template.is_marketplace == True,
-                    or_(
-                        Template.slug == slug_base,
-                        Template.slug.like(f"{slug_base}%"),
-                    )
-                )
-            )
-            master_tmpl = m_res.scalars().first()
+            master_tmpl = await db.get(Template, template.forked_from_template_id) if template.forked_from_template_id else None
             if master_tmpl:
                 master_preview = Path(tempfile.gettempdir()) / "ai_site_studio" / "live_previews" / str(master_tmpl.id)
                 cand_file = (master_preview / target_rel_path).resolve()
-                if cand_file.exists():
+                if cand_file.is_file() and cand_file.is_relative_to(master_preview.resolve()):
                     original_bytes = cand_file.read_bytes()
                 elif master_tmpl.download_assets and master_tmpl.download_assets.get("zip"):
                     m_zip_url = master_tmpl.download_assets.get("zip")
@@ -1118,30 +1151,21 @@ async def restore_live_preview_asset(
                         m_sf = f_res.scalar_one_or_none()
                         if m_sf and m_sf.data:
                             with zipfile.ZipFile(io.BytesIO(m_sf.data), "r") as z_in:
-                                for item in z_in.namelist():
-                                    if (
-                                        item == target_rel_path
-                                        or item.replace("\\", "/") == target_rel_path
-                                        or item.endswith("/" + target_rel_path)
-                                        or os.path.basename(item) == os.path.basename(target_rel_path)
-                                    ):
-                                        original_bytes = z_in.read(item)
-                                        break
+                                normalized_names = {
+                                    item.filename.replace("\\", "/"): item.filename
+                                    for item in z_in.infolist()
+                                    if not item.is_dir()
+                                }
+                                matches = [
+                                    original for normalized, original in normalized_names.items()
+                                    if normalized == target_rel_path or normalized.endswith("/" + target_rel_path)
+                                ]
+                                if len(matches) == 1:
+                                    original_bytes = z_in.read(matches[0])
         except Exception as master_err:
             logger.warning("Could not resolve original asset from master template: %s", master_err)
 
-    # Fallback 3: check sibling live preview directories on disk
-    if not original_bytes:
-        try:
-            all_previews_root = Path(tempfile.gettempdir()) / "ai_site_studio" / "live_previews"
-            for cand in all_previews_root.rglob(Path(target_rel_path).name):
-                if cand.is_file() and str(template.id) not in str(cand):
-                    original_bytes = cand.read_bytes()
-                    break
-        except Exception:
-            pass
-
-    # Fallback 4: check local_project_manager before_edit
+    # Fallback 3: check this template's local before-edit archive only.
     if not original_bytes:
         project_dir = local_project_manager._resolve_project_dir(slug)
         before_file = project_dir / "before_edit" / target_rel_path
@@ -1186,14 +1210,21 @@ async def restore_live_preview_asset(
                     new_zip_buffer = io.BytesIO()
                     with zipfile.ZipFile(io.BytesIO(sf.data), "r") as z_in:
                         with zipfile.ZipFile(new_zip_buffer, "w", zipfile.ZIP_DEFLATED) as z_out:
+                            normalized_names = {
+                                item.filename.replace("\\", "/"): item.filename
+                                for item in z_in.infolist()
+                                if not item.is_dir()
+                            }
+                            matches = [
+                                original for normalized, original in normalized_names.items()
+                                if normalized == target_rel_path or normalized.endswith("/" + target_rel_path)
+                            ]
+                            if len(matches) > 1:
+                                raise ValueError("Asset path is ambiguous in the template archive.")
+                            matching_entry = matches[0] if matches else None
                             for item in z_in.infolist():
                                 item_bytes = z_in.read(item.filename)
-                                if (
-                                    item.filename == target_rel_path
-                                    or item.filename.replace("\\", "/") == target_rel_path
-                                    or item.filename.endswith("/" + target_rel_path)
-                                    or os.path.basename(item.filename) == os.path.basename(target_rel_path)
-                                ):
+                                if item.filename == matching_entry:
                                     item_bytes = original_bytes
                                 z_out.writestr(item, item_bytes)
                     sf.data = new_zip_buffer.getvalue()
@@ -1407,9 +1438,6 @@ async def get_live_preview_extracted_data(
 
     has_purchased = False
     if current_user and template:
-        target_ids = [template.id]
-        if getattr(template, "forked_from_template_id", None):
-            target_ids.append(template.forked_from_template_id)
         from app.models.order import Order, OrderItem, OrderStatus
         po_res = await db.execute(
             select(OrderItem.id)
@@ -1417,14 +1445,26 @@ async def get_live_preview_extracted_data(
             .where(
                 Order.user_id == current_user.id,
                 Order.status == OrderStatus.COMPLETED,
-                OrderItem.template_id.in_(target_ids)
+                OrderItem.template_id == template.id
             )
             .limit(1)
         )
         has_purchased = po_res.scalar_one_or_none() is not None
 
-    # Live demo assets are accessible for interactive demonstration
-    is_authorized = True
+    root_template = template
+    if getattr(template, "forked_from_template_id", None):
+        root_template = await db.get(Template, template.forked_from_template_id) or template
+    template_status = getattr(template.status, "value", str(template.status)).lower()
+    is_authorized = bool(
+        template_status == TemplateStatus.PUBLISHED.value
+        or cap_clean is not None
+        or is_admin
+        or has_purchased
+        or (current_user and str(current_user.id) == str(root_template.seller_id))
+        or (current_user and not getattr(template, "forked_from_template_id", None) and is_owner)
+    )
+    if not is_authorized:
+        raise HTTPException(status_code=403, detail="A valid preview capability is required for unpublished templates.")
         
     title = (template.title if template else None) or "Web Template"
     clean_brand = title.split("—")[0].split("-")[0].split("|")[0].strip()
@@ -2652,6 +2692,9 @@ async def fork_live_preview_draft(
     if not template:
         raise HTTPException(status_code=404, detail="Template not found")
 
+    if not await _can_customize_template(db, current_user, template):
+        raise HTTPException(status_code=404, detail="Template not found")
+
     # If the user is already viewing an owned DRAFT, keep working on it
     if current_user and template.status == TemplateStatus.DRAFT and template.seller_id == current_user.id:
         return {
@@ -2734,7 +2777,8 @@ async def fork_live_preview_draft(
     dst_preview = os.path.join(tempfile.gettempdir(), "ai_site_studio", "live_previews", str(new_template.id))
     if os.path.isdir(src_preview) and not os.path.exists(dst_preview):
         try:
-            shutil.copytree(src_preview, dst_preview, ignore=shutil.ignore_patterns("node_modules", ".git"))
+            from app.core.safe_copy import copytree_without_symlinks
+            copytree_without_symlinks(src_preview, dst_preview, ignore=shutil.ignore_patterns("node_modules", ".git"))
         except Exception:
             pass
 
@@ -2794,7 +2838,8 @@ async def list_preview_project_files(
         lp_dir = local_project_manager.get_local_project_dir(template.slug or template.id, version="latest")
         if lp_dir and os.path.isdir(str(lp_dir)):
             os.makedirs(preview_dir, exist_ok=True)
-            shutil.copytree(str(lp_dir), preview_dir, dirs_exist_ok=True, ignore=shutil.ignore_patterns("node_modules", ".git"))
+            from app.core.safe_copy import copytree_without_symlinks
+            copytree_without_symlinks(str(lp_dir), preview_dir, dirs_exist_ok=True, ignore=shutil.ignore_patterns("node_modules", ".git"))
         else:
             download_assets = template.download_assets or {}
             zip_url = download_assets.get("zip")
@@ -3080,7 +3125,7 @@ async def save_preview_file(
 
         new_zip_bytes = in_mem.getvalue()
         new_stored_file = StoredFile(
-            storage_key=f"templates/{uuid.uuid4().hex}/customized.zip",
+            storage_key=f"templates/{template.id}/{uuid.uuid4().hex}/customized.zip",
             original_filename=f"code_edit_{clean_p.replace('/', '_')}.zip",
             content_type="application/zip",
             size=len(new_zip_bytes),
@@ -3130,6 +3175,9 @@ async def edit_live_preview_manual(
     template_repo = TemplateRepository(db)
     template = await template_repo.get_by_id(template_id)
     if not template:
+        raise HTTPException(status_code=404, detail="Template not found")
+
+    if not await _can_customize_template(db, current_user, template):
         raise HTTPException(status_code=404, detail="Template not found")
 
     # Enforce token limit: 0 tokens deducted for debounced background auto-save, 2 credits for explicit normal save
@@ -3849,7 +3897,7 @@ Here are the codebase files:
     
     # 5. Save the updated ZIP back to the database as an isolated StoredFile
     new_stored_file = StoredFile(
-        storage_key=f"templates/{uuid.uuid4().hex}/customized.zip",
+        storage_key=f"templates/{template.id}/{uuid.uuid4().hex}/customized.zip",
         original_filename=f"customized_{stored_file.original_filename or 'template.zip'}",
         content_type=stored_file.content_type or "application/zip",
         size=len(new_zip_bytes),
@@ -3972,7 +4020,7 @@ Here are the codebase files:
                     pass
     except Exception as save_err:
         logger.warning(f"Could not persist manual edit to local_project_manager: {save_err}")
-            
+
     # Commit session changes
     await db.commit()
 
@@ -4129,6 +4177,41 @@ async def apply_live_preview_theme_color(
     hover_hex = f"#{r_hover:02x}{g_hover:02x}{b_hover:02x}".upper()
     border_subtle = f"rgba({r}, {g}, {b}, 0.25)"
 
+    luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0
+    is_black_or_dark_theme = luminance < 0.08
+    is_very_light_accent = luminance > 0.72
+    btn_text_color = "#111111" if is_very_light_accent else "#FFFFFF"
+
+    monochrome_theme_vars = ""
+    monochrome_surface_css = ""
+    if is_black_or_dark_theme:
+        btn_text_color = "#09090B"
+        monochrome_theme_vars = (
+            "  --color-bg-primary: #09090B !important;\n"
+            "  --color-bg-secondary: #141417 !important;\n"
+            "  --color-bg-glass: rgba(9, 9, 11, 0.88) !important;\n"
+            "  --bg-primary: #09090B !important;\n"
+            "  --bg-secondary: #141417 !important;\n"
+            "  --background: #09090B !important;\n"
+            "  --surface: #141417 !important;\n"
+            "  --color-text-primary: #FFFFFF !important;\n"
+            "  --color-text-muted: #D4D4D8 !important;\n"
+            "  --text-primary: #FFFFFF !important;\n"
+            "  --text-muted: #D4D4D8 !important;\n"
+            "  --color-border: rgba(255, 255, 255, 0.16) !important;\n"
+        )
+        monochrome_surface_css = (
+            "html, body { background-color: #09090B !important; color: #FFFFFF !important; }\n"
+            "header, .site-header, .navbar { background-color: rgba(9, 9, 11, 0.9) !important; border-color: rgba(255, 255, 255, 0.14) !important; }\n"
+            "section, main, footer, .site-footer { background-color: #09090B !important; color: #FFFFFF !important; }\n"
+            ".card, .offering-card, .service-card, .feature-card, .showcase-card, .testimonial-card, .contact-card, article { background-color: #141417 !important; color: #FFFFFF !important; border-color: rgba(255, 255, 255, 0.16) !important; }\n"
+            "h1, h2, h3, h4, h5, h6, .brand-logo, .section-title { color: #FFFFFF !important; }\n"
+            "p, .nav-link, .offering-desc, .section-subtitle { color: #D4D4D8 !important; }\n"
+            ".btn-primary, .nav-cta, .hero-cta, .primary-btn, a.btn-primary, button.btn-primary { background: #FFFFFF !important; background-color: #FFFFFF !important; background-image: none !important; color: #09090B !important; border-color: #FFFFFF !important; }\n"
+            ".btn-primary:hover, .nav-cta:hover, .hero-cta:hover, .primary-btn:hover { background: #E4E4E7 !important; background-color: #E4E4E7 !important; color: #09090B !important; }\n"
+            ".btn-secondary { background: transparent !important; color: #FFFFFF !important; border-color: rgba(255, 255, 255, 0.35) !important; }\n"
+        )
+
     is_new_clone = False
     updated_files = []
 
@@ -4136,6 +4219,7 @@ async def apply_live_preview_theme_color(
     override_rule = (
         f"/* [STUDIO_APPLIED_THEME_COLOR] */\n"
         f":root, :root[data-theme='light'], :root[data-theme='dark'], html, body {{\n"
+        f"{monochrome_theme_vars}"
         f"  --c-primary: {hex_formatted} !important;\n"
         f"  --c-primary-hover: {hover_hex} !important;\n"
         f"  --color-primary: {hex_formatted} !important;\n"
@@ -4167,12 +4251,13 @@ async def apply_live_preview_theme_color(
         f"  --glow-vio: rgba({r_hover}, {g_hover}, {b_hover}, 0.2) !important;\n"
         f"  --border2: rgba({r}, {g}, {b}, 0.3) !important;\n"
         f"}}\n"
+        f"{monochrome_surface_css}"
         f".btn-primary, .nav-cta, .hero-cta, .btn, .button, .primary-btn, a.btn-primary, button.btn-primary, [data-theme-color='true'], [class*='btn-primary'], [class*='nav-cta'] {{\n"
         f"  background: linear-gradient(135deg, {hex_formatted} 0%, {hover_hex} 100%) !important;\n"
         f"  background-color: {hex_formatted} !important;\n"
         f"  background-image: linear-gradient(135deg, {hex_formatted} 0%, {hover_hex} 100%) !important;\n"
         f"  border-color: {hex_formatted} !important;\n"
-        f"  color: #ffffff !important;\n"
+        f"  color: {btn_text_color} !important;\n"
         f"  box-shadow: 0 4px 18px rgba({r}, {g}, {b}, 0.35) !important;\n"
         f"}}\n"
         f".btn-primary:hover, .nav-cta:hover, .hero-cta:hover, .primary-btn:hover {{\n"
@@ -4180,24 +4265,24 @@ async def apply_live_preview_theme_color(
         f"  background-color: {hover_hex} !important;\n"
         f"  background-image: linear-gradient(135deg, {hover_hex} 0%, {hex_formatted} 100%) !important;\n"
         f"  border-color: {hover_hex} !important;\n"
-        f"  color: #ffffff !important;\n"
+        f"  color: {btn_text_color} !important;\n"
         f"}}\n"
         f".nav-logo, h1 .accent, .accent, .accent-text, [class*='accent-text'], .gradient-text, .text-gradient, a.brand-logo span, .hero-subtitle span {{\n"
         f"  background: linear-gradient(135deg, {hex_formatted} 0%, {hover_hex} 100%) !important;\n"
         f"  background-clip: text !important;\n"
         f"  -webkit-background-clip: text !important;\n"
-        f"  -webkit-text-fill-color: transparent !important;\n"
+        f"  -webkit-text-fill-color: {'#FFFFFF' if is_black_or_dark_theme else 'transparent'} !important;\n"
         f"}}\n"
         f".text-primary, [class*='text-primary'], .nav-links a:hover, .brand-text, .gold-text {{\n"
-        f"  color: {hex_formatted} !important;\n"
+        f"  color: {'#FFFFFF' if is_black_or_dark_theme else hex_formatted} !important;\n"
         f"}}\n"
         f".pulse, .status-dot {{\n"
-        f"  background: {hex_formatted} !important;\n"
+        f"  background: {'#FFFFFF' if is_black_or_dark_theme else hex_formatted} !important;\n"
         f"  box-shadow: 0 0 0 0 rgba({r}, {g}, {b}, 0.5) !important;\n"
         f"}}\n"
         f"#crosshair, .tape-stripe {{ border-color: {hex_formatted} !important; }}\n"
         f"#crosshair::before, #crosshair::after {{ background: {hex_formatted} !important; }}\n"
-        f"::selection {{ background: {hex_formatted} !important; color: #ffffff !important; }}\n"
+        f"::selection {{ background: {hex_formatted} !important; color: {btn_text_color} !important; }}\n"
         f"/* [/STUDIO_APPLIED_THEME_COLOR] */\n"
     )
 
@@ -4641,7 +4726,7 @@ async def edit_live_preview_find_replace(
     new_zip_url = await storage.upload_file(
         db=db,
         file_content=new_zip_bytes,
-        folder="templates/customized",
+        folder=f"templates/{template.id}/customized",
         original_filename=stored_file.original_filename or "template.zip",
         content_type="application/zip",
     )
@@ -4653,6 +4738,20 @@ async def edit_live_preview_find_replace(
     preview_dir = os.path.join(tempfile.gettempdir(), "ai_site_studio", "live_previews", str(template_id))
     shutil.rmtree(preview_dir, ignore_errors=True)
     
+    # Also sync updated ZIP to local_project_manager (latest/) so disk projects stay updated
+    try:
+        from app.core.local_project_manager import local_project_manager
+        local_project_manager.unpack_zip_bytes_to_local(
+            template_id=template.id,
+            slug=template.slug or str(template.id),
+            zip_bytes=new_zip_bytes,
+            title=template.title,
+            is_initial=False,
+            instruction=f"Find/replace: {request.find_text[:80]}",
+        )
+    except Exception:
+        pass
+
     # Commit session changes
     await db.commit()
     
@@ -4799,11 +4898,12 @@ async def edit_live_preview_ai(
     if not files_dict:
         raise HTTPException(status_code=400, detail="Could not locate code files in template archive")
 
-    # Filter out minified vendor libraries for AI prompt to prevent token overflow & hallucination
+    # Filter out minified vendor libraries and studio boilerplate for AI prompt to prevent token overflow
     VENDOR_SKIP = (
         ".min.", "bootstrap", "fontawesome", "font-awesome", "ionicons", "jquery",
         "swiper", "magnific-popup", "pushy", "normalize.css", "animate.css",
-        "fonts.googleapis", "fonts.gstatic", ".map", "package-lock.json"
+        "fonts.googleapis", "fonts.gstatic", ".map", "package-lock.json",
+        "site-studio-core.css", "site-studio-runtime.js", "watermark-license.html"
     )
     prompt_files = {}
     for name, content in files_dict.items():
@@ -4976,7 +5076,7 @@ Here are the codebase files:
 
     # 4. Save the updated ZIP back to the database as an isolated StoredFile
     new_stored_file = StoredFile(
-        storage_key=f"templates/{uuid.uuid4().hex}/customized_ai.zip",
+        storage_key=f"templates/{template.id}/{uuid.uuid4().hex}/customized_ai.zip",
         original_filename=f"customized_{stored_file.original_filename or 'template.zip'}",
         content_type=stored_file.content_type or "application/zip",
         size=len(new_zip_bytes),
@@ -5007,6 +5107,20 @@ Here are the codebase files:
             print(f"[AI Edit] Directly wrote updated file to disk: {target_disk_path}")
         except Exception as e:
             print(f"[AI Edit] Notice writing to disk: {e}")
+
+    # Also sync updated ZIP to local_project_manager (latest/) so disk projects stay updated
+    try:
+        from app.core.local_project_manager import local_project_manager
+        local_project_manager.unpack_zip_bytes_to_local(
+            template_id=template.id,
+            slug=template.slug or str(template.id),
+            zip_bytes=new_zip_bytes,
+            title=template.title,
+            is_initial=False,
+            instruction=request.prompt,
+        )
+    except Exception:
+        pass
 
     # Commit session changes
     await db.commit()
@@ -5048,20 +5162,44 @@ async def start_demo_session(
     current_user: Optional[User] = Depends(get_current_user_optional),
     db: AsyncSession = Depends(get_db),
 ):
-    """Create a five-minute live preview session for a published template."""
+    """Create a live preview session for a published template or an authorized user's Studio draft."""
     from app.core.security import make_preview_token
 
     template = await TemplateRepository(db).get_by_id_or_slug(payload.template_id)
     if not template:
         raise HTTPException(status_code=404, detail="Template not found")
 
-    if template.status != TemplateStatus.PUBLISHED:
+    current_role = getattr(current_user, "role", None) if current_user else None
+    current_role_value = getattr(current_role, "value", current_role)
+    is_admin = str(current_role_value or "").lower() in ("admin", "super_admin")
+    is_owner = bool(current_user and template.seller_id and str(template.seller_id) == str(current_user.id))
+
+    has_purchased = False
+    if current_user:
+        target_ids = [template.id]
+        if getattr(template, "forked_from_template_id", None):
+            target_ids.append(template.forked_from_template_id)
+        po_res = await db.execute(
+            select(OrderItem.id)
+            .join(Order, OrderItem.order_id == Order.id)
+            .where(
+                Order.user_id == current_user.id,
+                Order.status == OrderStatus.COMPLETED,
+                OrderItem.template_id.in_(target_ids),
+            )
+            .limit(1)
+        )
+        has_purchased = po_res.scalar_one_or_none() is not None
+
+    if template.status != TemplateStatus.PUBLISHED and not (is_owner or is_admin or has_purchased):
         raise HTTPException(status_code=404, detail="This template is not available for public demos")
 
-    duration_seconds = 300
+    is_unlimited = bool(is_owner or is_admin or has_purchased)
+    duration_seconds = 3600 if is_unlimited else 300
     session_token = uuid.uuid4().hex
     expires_at = int((datetime.now(timezone.utc) + timedelta(seconds=duration_seconds)).timestamp())
-    preview_capability = make_preview_token(str(template.id), clean=False, ttl=duration_seconds)
+    is_clean_demo = bool(getattr(template, "is_free", False) or is_unlimited)
+    preview_capability = make_preview_token(str(template.id), clean=is_clean_demo, ttl=duration_seconds)
     remaining_seconds = max(0, expires_at - int(datetime.now(timezone.utc).timestamp()))
     _demo_session_expirations[session_token] = expires_at
     _keep_demo_expiry_task(session_token, asyncio.create_task(_stop_demo_after_expiry(session_token, remaining_seconds)))
@@ -5077,6 +5215,7 @@ async def start_demo_session(
         "status": "success",
         "session_token": session_token,
         "remaining_seconds": remaining_seconds,
+        "unlimited": is_unlimited,
         "template_id": str(template.id),
         "preview_url": f"{preview_base}/api/v1/preview/live/{template.id}~{preview_capability}/",
     }
@@ -5274,7 +5413,7 @@ async def ai_debug_template_code(
         replacement_url = await storage.upload_file(
             db=db,
             file_content=in_mem.getvalue(),
-            folder="templates/debugged",
+            folder=f"templates/{template.id}/debugged",
             original_filename=stored_file.original_filename or "template.zip",
             content_type="application/zip",
         )
@@ -5335,6 +5474,10 @@ async def serve_live_preview(
     current_role_value = getattr(current_role, "value", current_role)
     is_admin = str(current_role_value or "").lower() in ("admin", "super_admin")
     is_owner = bool(current_user and template.seller_id and str(current_user.id) == str(template.seller_id))
+    root_template = template
+    if getattr(template, "forked_from_template_id", None):
+        root_template = await db.get(Template, template.forked_from_template_id) or template
+    is_root_owner = bool(current_user and root_template.seller_id and str(current_user.id) == str(root_template.seller_id))
     has_active_pro_entitlement = bool(current_user and getattr(current_user, "is_pro_subscriber", False))
 
     has_purchased = False
@@ -5354,14 +5497,18 @@ async def serve_live_preview(
         )
         has_purchased = po_res.scalar_one_or_none() is not None
 
-    # Published demos are public. Unpublished work requires a scoped capability,
-    # the creator/admin, or a completed purchase; a subscription alone must not
-    # expose another creator's private draft.
-    template_status = getattr(template.status, "value", str(template.status)).lower()
-    is_published = template_status == TemplateStatus.PUBLISHED.value
+    # Published roots stay customizable. A user's fork must not inherit private
+    # access to an unpublished root merely because they own the fork.
+    root_status = getattr(root_template.status, "value", str(root_template.status)).lower()
+    is_published = root_status == TemplateStatus.PUBLISHED.value
     has_preview_capability = cap_clean is not None
     is_authorized = bool(
-        is_published or has_preview_capability or is_owner or is_admin or has_purchased
+        is_published
+        or has_preview_capability
+        or is_root_owner
+        or is_admin
+        or has_purchased
+        or (not getattr(template, "forked_from_template_id", None) and is_owner)
     )
     if not is_authorized:
         raise HTTPException(
@@ -5406,7 +5553,7 @@ async def serve_live_preview(
     target_slug = template.slug if (template and template.slug) else str(template_id)
     purchase_url = f"{settings.FRONTEND_URL}/marketplace/{target_slug}?buy=1"
 
-    is_clean = bool(template.is_free) or (cap_clean is True) or is_owner or is_admin or has_active_pro_entitlement or has_purchased
+    is_clean = bool(root_template.is_free) or (cap_clean is True) or is_root_owner or is_admin or has_active_pro_entitlement or has_purchased
     if is_clean:
         watermark_payload = ""
     else:
@@ -5806,11 +5953,11 @@ async def serve_live_preview(
                 if z_url:
                     uuid_m = re.search(r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})", str(z_url))
                     if uuid_m:
-                        from app.models import StoredFile
-                        sf_res = await db.execute(select(StoredFile).where(StoredFile.id == uuid.UUID(uuid_m.group(1))))
-                        stored_f = sf_res.scalar_one_or_none()
-                        if stored_f and stored_f.data and zipfile.is_zipfile(io.BytesIO(stored_f.data)):
-                            with zipfile.ZipFile(io.BytesIO(stored_f.data), "r") as zf:
+                        from app.core.storage import storage
+                        stored_data_tuple = await storage.get_file(db, uuid.UUID(uuid_m.group(1)))
+                        zip_raw = stored_data_tuple[0] if stored_data_tuple else None
+                        if zip_raw and zipfile.is_zipfile(io.BytesIO(zip_raw)):
+                            with zipfile.ZipFile(io.BytesIO(zip_raw), "r") as zf:
                                 for zn in zf.namelist():
                                     zn_lower = zn.lower()
                                     if any(d in zn_lower.split("/") for d in ["node_modules", "dist", "build", ".output", "__macosx"]):
@@ -7686,19 +7833,6 @@ async def serve_live_preview(
                 raise HTTPException(status_code=404, detail="Requested file not found in template")
             full_path = str(candidate_path)
             
-            # Fallback for nested layouts if not found directly
-            if not os.path.exists(full_path):
-                subdirs = [d for d in os.listdir(serve_root) if os.path.isdir(os.path.join(serve_root, d)) and d not in ["__MACOSX"]]
-                if len(subdirs) == 1:
-                    nested_root = (preview_root / subdirs[0]).resolve()
-                    nested_path = (nested_root / candidate_path.relative_to(preview_root)).resolve()
-                    try:
-                        nested_path.relative_to(preview_root)
-                    except ValueError:
-                        raise HTTPException(status_code=404, detail="Requested file not found in template")
-                    if os.path.exists(nested_path):
-                        full_path = str(nested_path)
-    
         is_page_component_request = bool(re.search(r'\.(?:jsx|tsx|vue|svelte)$', filepath or "", re.I))
         if not is_page_component_request and filepath and re.search(r'\.(?:js|ts)$', filepath, re.I):
             # Only treat as a page component if the file does NOT exist as a static asset on disk
@@ -7753,25 +7887,26 @@ async def serve_live_preview(
                     if found_match:
                         break
 
-                # 3b. Recursive search by relative path suffix or filename match across all roots
-                if not found_match and target_base:
+                # 3b. Recover only a unique relative-path suffix inside roots already
+                # bound to this template. Basename-only matching can cross projects.
+                if not found_match and clean_target:
+                    matches = []
                     for sr in search_roots:
+                        root_path = Path(sr).resolve()
                         try:
-                            for root, dirs, files in os.walk(sr):
+                            for root, dirs, files in os.walk(root_path):
                                 dirs[:] = [d for d in dirs if d not in ["node_modules", ".git", "__MACOSX"]]
-                                for f in files:
-                                    f_lower = f.lower()
-                                    full_f = os.path.join(root, f)
-                                    rel_f = os.path.relpath(full_f, sr).replace("\\", "/").lower()
-                                    if rel_f.endswith(clean_target.lower()) or f_lower == target_base:
-                                        found_match = full_f
-                                        break
-                                if found_match:
-                                    break
+                                for filename in files:
+                                    full_f = (Path(root) / filename).resolve()
+                                    if not full_f.is_relative_to(root_path):
+                                        continue
+                                    rel_f = full_f.relative_to(root_path).as_posix().lower()
+                                    if rel_f == clean_target.lower() or rel_f.endswith("/" + clean_target.lower()):
+                                        matches.append(str(full_f))
                         except Exception:
-                            pass
-                        if found_match:
-                            break
+                            continue
+                    if len(set(matches)) == 1:
+                        found_match = matches[0]
 
                 # 3c. Direct ZIP Archive Fallback: If still not on disk, extract it directly from the template StoredFile zip!
                 if not found_match and is_asset_request:
@@ -9084,7 +9219,7 @@ async def serve_live_preview(
     """.replace("__PURCHASE_URL__", purchase_url)
 
                 # Inject watermark overlay on all template previews unless explicitly marked clean via root purchase or free template
-                is_clean = bool(template.is_free) or (cap_clean is True) or is_owner or is_admin or has_active_pro_entitlement or has_purchased
+                is_clean = bool(root_template.is_free) or (cap_clean is True) or is_root_owner or is_admin or has_active_pro_entitlement or has_purchased
 
                 if not is_clean:
                     if "</body>" in html_content:
@@ -9207,6 +9342,11 @@ async def serve_live_preview(
         preview_headers["Access-Control-Allow-Origin"] = "*"
         preview_headers["Access-Control-Allow-Methods"] = "GET, HEAD, OPTIONS"
         preview_headers["Access-Control-Allow-Headers"] = "*"
+        if mime_type == "image/svg+xml":
+            preview_headers.update({
+                "Content-Security-Policy": "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox",
+                "Cross-Origin-Resource-Policy": "same-site",
+            })
         return Response(content=content, media_type=mime_type, headers=preview_headers)
     except Exception as e:
         logger.exception(f"🚨 Preview generation error for template {template_id}: {e}")
@@ -9251,12 +9391,17 @@ async def get_dynamic_thumbnail(
     # 2. If local project exists, generate snapshot using real photo, real skills & real content
     if local_project_manager.get_local_project_dir(clean_id, version="latest"):
         svg = screenshot_service.generate_for_project(clean_id)
-        return Response(content=svg, media_type="image/svg+xml")
+        svg_headers = {
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox",
+            "Cross-Origin-Resource-Policy": "same-site",
+        }
+        return Response(content=svg, media_type="image/svg+xml", headers=svg_headers)
 
     # 3. Check cached thumbnail file on disk
     thumb_path = Path(_THUMBNAILS_DIR) / f"{clean_id}.svg"
     if thumb_path.exists():
-        return FileResponse(str(thumb_path), media_type="image/svg+xml")
+        return FileResponse(str(thumb_path), media_type="image/svg+xml", headers=svg_headers)
 
     title = tmpl.title if tmpl else "Modern Website Template"
     fw = str(tmpl.framework) if tmpl and tmpl.framework else "HTML"
@@ -9270,7 +9415,7 @@ async def get_dynamic_thumbnail(
             f.write(svg)
     except Exception:
         pass
-    return Response(content=svg, media_type="image/svg+xml")
+    return Response(content=svg, media_type="image/svg+xml", headers=svg_headers)
 
 
 

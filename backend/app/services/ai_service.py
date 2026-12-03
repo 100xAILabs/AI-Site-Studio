@@ -992,26 +992,21 @@ class AIService:
                     safe_print(f"   [FAIL] Gemini attempt failed: {e}")
 
         # No random/fallback templates allowed when AI calls fail.
-        # Report the exact error so the customer knows why it failed instead of receiving a random template.
-        if primary_choice == "gemini":
-            gemini_model = self.get_model_for_feature(feature_name, provider="gemini")
-            if not self._gemini_api_keys():
-                error_details = f"Gemini was selected for '{feature_name}', but no Gemini API key is configured."
-            else:
-                error_details = f"Gemini model '{gemini_model}' failed for '{feature_name}'. Check the API key, model access, free-tier quota, and whether the configured local Ollama fallback is available."
-        elif primary_choice in ("cline", "ollama"):
-            local_model = getattr(settings, "OLLAMA_MODEL_CODE", "qwen2.5-coder:7b") if primary_choice == "cline" else getattr(settings, "OLLAMA_MODEL", "qwen2.5:latest")
-            error_details = f"Local Ollama model '{local_model}' failed for '{feature_name}'. Check that Ollama is running and that the model is installed."
-        else:
-            attempted = "; ".join(provider_outcomes)
-            error_details = (
-                f"No configured provider succeeded for '{feature_name}'. {attempted}"
-                if attempted else f"AI Provider '{primary_choice}' failed for '{feature_name}'. Check its credentials and quota."
-            )
+        # Report a clean user-facing error without exposing internal provider/local model names.
+        logger.warning(
+            "All AI providers failed for feature '%s' (primary=%s): %s",
+            feature_name,
+            primary_choice,
+            "; ".join(provider_outcomes),
+        )
+        error_details = (
+            f"Site Studio AI could not complete '{feature_name}' right now. "
+            "Please try again in a moment."
+        )
         if primary_choice == "kimi":
             error_details = (
-                f"Kimi (Moonshot) model '{getattr(settings, 'KIMI_MODEL', 'moonshot-v1-32k')}' encountered an error or insufficient account balance. "
-                "Please verify your account and recharge credits at https://platform.moonshot.cn/console/billing."
+                "Site Studio AI could not complete the request due to billing or service limits. "
+                "Please verify your account credits and try again."
             )
         raise RuntimeError(f"AI Generation Failed: {error_details}")
 
@@ -1488,13 +1483,13 @@ Return ONLY valid JSON. Do not include markdown code block notation (```json) or
         preferred_provider = "gemini"
         if model_name:
             m_lower = model_name.lower()
-            if "gpt" in m_lower or "openai" in m_lower:
+            if "conversion" in m_lower or "gpt" in m_lower or "openai" in m_lower:
                 preferred_provider = "openai"
             elif "ollama" in m_lower or "local" in m_lower:
                 preferred_provider = "ollama"
             elif "kimi" in m_lower or "moonshot" in m_lower:
                 preferred_provider = "kimi"
-            elif "gemini" in m_lower or "google" in m_lower:
+            elif "studio" in m_lower or "gemini" in m_lower or "google" in m_lower:
                 preferred_provider = "gemini"
 
         files_summary = []

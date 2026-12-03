@@ -24,7 +24,7 @@ const TEMPLATE_TILES = [
 ];
 
 const SMART_FILL_TILES = [
-  { id: "copy", label: "Smart Copy", sub: "Gemini Fill", pos: "tl", icon: Sparkles },
+  { id: "copy", label: "Smart Copy", sub: "AI Smart Fill", pos: "tl", icon: Sparkles },
   { id: "tokens", label: "Theme Tokens", sub: "Brand Colors", pos: "tr", icon: SlidersHorizontal },
   { id: "layouts", label: "Page Layouts", sub: "Visual Edit", pos: "bl", icon: LayoutTemplate },
   { id: "preview", label: "Live Preview", sub: "Real-Time Sync", pos: "br", icon: Eye },
@@ -61,7 +61,7 @@ const STEPS = [
     id: "sprout",
     stage: "Sprout",
     title: "Personalize with Smart Fill",
-    desc: "Gemini writes your copy and applies brand colors while you watch the preview.",
+    desc: "Site Studio AI writes your copy and applies brand colors while you watch the preview.",
   },
   {
     id: "canopy",

@@ -21,6 +21,27 @@ from datetime import datetime, timezone
 router = APIRouter()
 
 
+def _template_asset_matches_file(template, file_id: uuid.UUID) -> bool:
+    """Match only an exact stored-file UUID from a server-managed template reference."""
+    if getattr(template, "source_file_id", None) == file_id:
+        return True
+    assets = getattr(template, "download_assets", None) or {}
+    if not isinstance(assets, dict):
+        return False
+    return any(storage._parse_file_id(value) == file_id for value in assets.values() if isinstance(value, str))
+
+
+def _stored_file_is_template_asset(stored_file, template) -> bool:
+    """Require template package blobs to be stored beneath their owning template key."""
+    if getattr(template, "source_file_id", None) == stored_file.id:
+        return True
+    if not _template_asset_matches_file(template, stored_file.id):
+        return False
+    key = str(getattr(stored_file, "storage_key", "") or "").replace("\\", "/")
+    template_id = str(getattr(template, "id", ""))
+    return key.startswith((f"templates/{template_id}/", f"templates/{template_id}_"))
+
+
 @router.get("/{file_id}")
 async def get_stored_file(
     file_id: str,
@@ -89,16 +110,14 @@ async def get_stored_file(
                         from app.models.order import Order, OrderItem, OrderStatus
                         from sqlalchemy import select, or_
 
-                        # 2a. Check if seller created/uploaded this template (excluding forks from creator bypass - F-13)
+                        # 2a. Check immutable source references and package keys bound to seller-owned templates.
                         tmpl_res = await db.execute(
                             select(Template).where(
-                                Template.seller_id == current_user.id,
-                                Template.forked_from_template_id.is_(None)
+                                Template.seller_id == current_user.id
                             )
                         )
                         for t in tmpl_res.scalars().all():
-                            d_assets = t.download_assets or {}
-                            if getattr(t, "source_project_id", None) == file_uuid or str(file_uuid) in str(list(d_assets.values())):
+                            if _stored_file_is_template_asset(stored_file, t):
                                 authorized = True
                                 break
 
@@ -143,8 +162,7 @@ async def get_stored_file(
                                 )
                             )
                             for t in user_purchased_templates.scalars().all():
-                                d_assets = t.download_assets or {}
-                                if t.source_file_id == file_uuid or str(file_uuid) in str(list(d_assets.values())):
+                                if _stored_file_is_template_asset(stored_file, t):
                                     authorized = True
                                     break
                     except Exception as auth_err:
@@ -224,8 +242,7 @@ async def get_stored_file(
                 if not matched_template:
                     all_tmpls = await db.execute(select(Template))
                     for t in all_tmpls.scalars().all():
-                        d_assets = t.download_assets or {}
-                        if str(file_uuid) in str(list(d_assets.values())):
+                        if _stored_file_is_template_asset(stored_file, t):
                             matched_template = t
                             break
 
@@ -236,12 +253,15 @@ async def get_stored_file(
                 # If current_user is present, check their completed order item and purchase timestamp
                 matched_order = None
                 if matched_template and current_user:
+                    entitlement_template_ids = [matched_template.id]
+                    if getattr(matched_template, "forked_from_template_id", None):
+                        entitlement_template_ids.append(matched_template.forked_from_template_id)
                     oi_stmt = (
                         select(Order, OrderItem)
                         .join(OrderItem, OrderItem.order_id == Order.id)
                         .where(
                             Order.user_id == current_user.id,
-                            OrderItem.template_id == matched_template.id,
+                            OrderItem.template_id.in_(entitlement_template_ids),
                             Order.status.in_([OrderStatus.COMPLETED, OrderStatus.PROCESSING])
                         )
                         .order_by(Order.created_at.desc())

@@ -34,14 +34,8 @@ router = APIRouter(tags=["Email & Contact System"])
 
 
 def _get_client_ip(request: Request) -> str:
-    """Extracts client IP considering standard reverse proxies."""
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    real_ip = request.headers.get("x-real-ip")
-    if real_ip:
-        return real_ip.strip()
-    return request.client.host if request.client else "127.0.0.1"
+    from app.core.request_utils import get_client_ip
+    return get_client_ip(request)
 
 
 @router.post(
@@ -68,7 +62,7 @@ async def submit_contact_form(payload: ContactSubmissionRequest, request: Reques
         )
 
     # 2. Sliding Window Rate Limiting
-    if not global_contact_rate_limiter.is_allowed(client_ip):
+    if not await global_contact_rate_limiter.is_allowed_shared(f"contact:{client_ip}"):
         logger.warning(f"Rate limit exceeded for contact form from IP {client_ip}")
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -82,7 +76,6 @@ async def submit_contact_form(payload: ContactSubmissionRequest, request: Reques
         subject=payload.subject or "Website Inquiry",
         message=payload.message,
         sender_phone=payload.phone,
-        recipient_email=payload.recipient_email,
         site_name=payload.site_name or "AI Site Studio Website",
         metadata=payload.metadata,
     )
@@ -127,7 +120,7 @@ async def subscribe_newsletter(payload: NewsletterSubscriptionRequest, request: 
         )
 
     # 2. Rate Limiting
-    if not global_contact_rate_limiter.is_allowed(f"newsletter:{client_ip}"):
+    if not await global_contact_rate_limiter.is_allowed_shared(f"newsletter:{client_ip}"):
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Too many subscription attempts. Please wait a moment.",
@@ -138,6 +131,13 @@ async def subscribe_newsletter(payload: NewsletterSubscriptionRequest, request: 
         subscriber_email=payload.email,
         site_name=payload.site_name or "AI Site Studio",
     )
+
+    if not res.success:
+        logger.error(f"Failed to send newsletter confirmation: {res.error}")
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Newsletter email dispatch failed through provider '{res.provider}': {res.error}",
+        )
 
     return NewsletterSubscriptionResponse(
         success=True,
@@ -154,7 +154,7 @@ async def subscribe_newsletter(payload: NewsletterSubscriptionRequest, request: 
     summary="Verify Email Provider Configuration",
     description="Checks which email providers (Resend, Brevo, SMTP) are configured and ready.",
 )
-async def verify_email_config():
+async def verify_email_config(_admin=Depends(require_admin)):
     adapter = email_engine.get_adapter()
     active_details = adapter.verify_config()
     active_name = active_details.get("provider", "mock")
@@ -170,18 +170,12 @@ async def verify_email_config():
         providers={
             "resend": {
                 "configured": resend_configured,
-                "from": settings.RESEND_FROM,
             },
             "brevo": {
                 "configured": brevo_configured,
-                "from": getattr(settings, "SMTP_FROM", "noreply@aisitestudio.com"),
             },
             "smtp": {
                 "configured": smtp_configured,
-                "host": settings.SMTP_HOST,
-                "port": settings.SMTP_PORT,
-                "user": settings.SMTP_USER[:3] + "***" if settings.SMTP_USER else "",
-                "use_tls": settings.SMTP_USE_TLS,
             },
             "mock": {
                 "configured": True,

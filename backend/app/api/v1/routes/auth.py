@@ -19,7 +19,7 @@ from authlib.integrations.starlette_client import OAuth, OAuthError
 from pydantic import BaseModel
 from app.core.config import settings
 from app.core.database import get_db
-from app.core.dependencies import get_current_user
+from app.core.dependencies import get_current_user, require_seller_or_admin
 from app.core.security import create_access_token, create_refresh_token, authenticate_token, decode_token
 from app.models.user import User
 from app.repositories.user_repo import UserRepository
@@ -165,7 +165,7 @@ async def send_otp_email(to_email: str, otp: str) -> bool:
     if getattr(settings, "BREVO_API_KEY", ""):
         try:
             import httpx
-            sender_email = settings.SMTP_FROM or settings.SMTP_USER or "navinbharath917@gmail.com"
+            sender_email = settings.SMTP_FROM or settings.SMTP_USER or "noreply@aisitestudio.com"
             headers = {
                 "api-key": settings.BREVO_API_KEY,
                 "Content-Type": "application/json",
@@ -316,9 +316,25 @@ async def enforce_login_rate_limit(request: Request, email: str) -> None:
         attempts.append(now)
         _login_attempts[key] = attempts
 
+async def _get_required_redis():
+    """Fail with a controlled service error when OTP state cannot be kept safely."""
+    try:
+        redis_client = await get_redis()
+        if redis_client is None:
+            raise RuntimeError("Redis is not configured")
+        await redis_client.ping()
+        return redis_client
+    except Exception as exc:
+        logger.warning("OTP service unavailable: Redis check failed (%s)", type(exc).__name__)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Verification is temporarily unavailable. Please try again shortly.",
+        ) from exc
+
+
 async def generate_otp(email: str, purpose: str) -> tuple[str, bool]:
     email_key = email.lower().strip()
-    redis_client = await get_redis()
+    redis_client = await _get_required_redis()
     
     # 1a. Daily send cap: max 10 OTP requests per email per 24 hours to prevent quota exhaustion
     daily_key = f"otp:daily:{purpose}:{email_key}"
@@ -817,6 +833,7 @@ async def register(
     """Register a new user with email and password."""
     data = await request.json()
     email = data.get("email")
+    email = email.strip().lower() if isinstance(email, str) else ""
     password = data.get("password")
     role = data.get("role", "buyer")
     
@@ -1033,7 +1050,7 @@ async def verify_otp(
     email = request_data.email.strip().lower()
     otp = request_data.otp.strip()
     
-    redis_client = await get_redis()
+    redis_client = await _get_required_redis()
     db_key = f"otp:code:verify_email:{email}"
     attempts_key = f"otp:attempts:verify_email:{email}"
 
@@ -1205,7 +1222,7 @@ async def reset_password(
     otp = request_data.otp.strip()
     new_password = request_data.new_password
     
-    redis_client = await get_redis()
+    redis_client = await _get_required_redis()
     db_key = f"otp:code:reset_password:{email}"
     attempts_key = f"otp:attempts:reset_password:{email}"
 
@@ -1503,7 +1520,7 @@ async def update_me(
 @router.put("/payout-account", response_model=UserResponse)
 async def update_payout_account(
     data: PayoutSetupRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_seller_or_admin),
     db: AsyncSession = Depends(get_db)
 ) -> UserResponse:
     """Setup or update the seller's payout bank account details."""
@@ -1619,6 +1636,54 @@ async def export_my_data(
         select(models.TamperAlert).where(models.TamperAlert.buyer_email == current_user.email)
     )
     tamper_alerts = tamper_alerts_res.scalars().all()
+
+    commerce_store_data = {"customers": [], "orders": []}
+    from app.core.commerce_database import CommerceSessionLocal
+    if CommerceSessionLocal is not None:
+        from app.models.commerce import CommerceCustomer, CommerceOrder, CommerceOrderItem
+        async with CommerceSessionLocal() as commerce_db:
+            customers = (await commerce_db.execute(
+                select(CommerceCustomer).where(func.lower(CommerceCustomer.email) == current_user.email.lower())
+            )).scalars().all()
+            customer_ids = [customer.id for customer in customers]
+            commerce_store_data["customers"] = [
+                {
+                    "id": str(customer.id),
+                    "site_id": customer.site_id,
+                    "full_name": customer.full_name,
+                    "email": customer.email,
+                    "phone": customer.phone,
+                    "created_at": json_safe(customer.created_at),
+                }
+                for customer in customers
+            ]
+            if customer_ids:
+                commerce_orders = (await commerce_db.execute(
+                    select(CommerceOrder)
+                    .options(selectinload(CommerceOrder.items))
+                    .where(CommerceOrder.customer_id.in_(customer_ids))
+                )).scalars().all()
+                commerce_store_data["orders"] = [
+                    {
+                        "id": str(order.id),
+                        "site_id": order.site_id,
+                        "status": order.status,
+                        "payment_status": order.payment_status,
+                        "total": json_safe(order.total),
+                        "currency": order.currency,
+                        "created_at": json_safe(order.created_at),
+                        "items": [
+                            {
+                                "product_id": str(item.product_id),
+                                "product_name": item.product_name,
+                                "quantity": item.quantity,
+                                "unit_price": json_safe(item.unit_price),
+                            }
+                            for item in order.items
+                        ],
+                    }
+                    for order in commerce_orders
+                ]
 
     linked_activity = {}
     model_names = (
@@ -1736,6 +1801,7 @@ async def export_my_data(
             "events": [serialize_row(item) for item in build_events_res.scalars().all()],
         },
         "activity": linked_activity,
+        "commerce_store_data": commerce_store_data,
         "export_note": "Credential values such as passwords, bearer tokens, and provider secrets are omitted or redacted.",
     }
 
@@ -1881,6 +1947,34 @@ async def delete_my_account(
             withdrawal.account_number = None
             withdrawal.ifsc_code = None
             withdrawal.account_holder_name = None
+
+    # Commerce customer data lives in a separate database. Revoke its sessions
+    # and pseudonymize customer records while retaining merchant order history.
+    from app.core.commerce_database import CommerceSessionLocal
+    if CommerceSessionLocal is not None:
+        from app.models.commerce import CommerceCustomer, CommerceSession
+        from sqlalchemy import delete, func
+        try:
+            async with CommerceSessionLocal() as commerce_db:
+                customers = (await commerce_db.execute(
+                    select(CommerceCustomer).where(func.lower(CommerceCustomer.email) == original_email.lower())
+                )).scalars().all()
+                customer_ids = [customer.id for customer in customers]
+                if customer_ids:
+                    await commerce_db.execute(delete(CommerceSession).where(CommerceSession.customer_id.in_(customer_ids)))
+                    from app.core.security import hash_password
+                    for customer in customers:
+                        customer.full_name = "Deleted Customer"
+                        customer.email = f"deleted+{customer.id.hex}@privacy.local"
+                        customer.phone = ""
+                        customer.password_hash = hash_password(uuid.uuid4().hex + uuid.uuid4().hex)
+                await commerce_db.commit()
+        except Exception as commerce_error:
+            logger.exception("Commerce account erasure failed; account closure was not committed")
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Account closure is temporarily unavailable. Please retry shortly.",
+            ) from commerce_error
 
     await db.flush()
     await db.commit()

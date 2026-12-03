@@ -138,7 +138,7 @@ async def verify_domain_dns_ownership(domain: str, expected_token: str) -> Dict[
     all_txts = set(sub_txts + apex_txts)
 
     for txt in all_txts:
-        if expected_token in txt or txt.strip() == expected_token.strip():
+        if txt.strip().strip('"') == expected_token.strip():
             return {
                 "verified": True,
                 "method": "txt_challenge",

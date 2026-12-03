@@ -2,6 +2,7 @@
 
 import json
 import logging
+import asyncio
 
 import stripe
 from fastapi import HTTPException
@@ -92,7 +93,11 @@ async def fulfill_domain_checkout(session: dict, db: AsyncSession) -> None:
         # Refund the customer if GoDaddy rejected the registration before accepting it.
         try:
             stripe.api_key = settings.STRIPE_SECRET_KEY
-            stripe.Refund.create(payment_intent=payment_intent, idempotency_key=f"domain-refund-{domain.id}")
+            await asyncio.to_thread(
+                stripe.Refund.create,
+                payment_intent=payment_intent,
+                idempotency_key=f"domain-refund-{domain.id}",
+            )
             domain.registrar_status = "refunded_registration_failed"
         except Exception:
             logger.exception("Automatic refund failed for domain purchase %s", domain.id)
@@ -146,6 +151,11 @@ async def refresh_domain_registration(domain: Domain, db: AsyncSession) -> Domai
             deployment.live_url = f"{'https' if tls_enabled else 'http'}://{domain.domain}/"
         domain.verification_status = "verified"
         domain.ssl_status = "managed" if settings.CUSTOM_DOMAIN_TLS_ENABLED else "pending"
+        try:
+            from app.api.v1.routes.site_router import invalidate_site_cache
+            invalidate_site_cache(domain=domain.domain)
+        except Exception:
+            pass
         expires_at = registration.get("expiresAt")
         if expires_at:
             from datetime import datetime
@@ -156,12 +166,13 @@ async def refresh_domain_registration(domain: Domain, db: AsyncSession) -> Domai
         if domain.stripe_checkout_session_id:
             try:
                 stripe.api_key = settings.STRIPE_SECRET_KEY
-                checkout = stripe.checkout.Session.retrieve(domain.stripe_checkout_session_id)
+                checkout = await asyncio.to_thread(stripe.checkout.Session.retrieve, domain.stripe_checkout_session_id)
                 payment_intent = checkout.get("payment_intent")
                 if isinstance(payment_intent, dict):
                     payment_intent = payment_intent.get("id")
                 if payment_intent:
-                    stripe.Refund.create(
+                    await asyncio.to_thread(
+                        stripe.Refund.create,
                         payment_intent=payment_intent,
                         idempotency_key=f"domain-provider-failure-refund-{domain.id}",
                     )

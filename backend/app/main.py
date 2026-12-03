@@ -256,8 +256,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
 
 
-    import asyncio
-
     asyncio.create_task(_warm_catalog_bg())
 
 
@@ -543,6 +541,7 @@ def create_application() -> FastAPI:
                 .where(
                     Domain.domain == base_domain,
                     Domain.verification_status == "verified",
+                    ((Domain.domain_type != "purchased") | (Domain.registrar_status.in_(["active", "completed", "registered"]))),
                     Deployment.provider == "local",
                 )
                 .limit(1)
@@ -652,15 +651,20 @@ def create_application() -> FastAPI:
         from pathlib import Path
         from fastapi.responses import FileResponse, Response
         from app.services.screenshot_service import ScreenshotService, _THUMBNAILS_DIR
+        svg_security_headers = {
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox",
+            "Cross-Origin-Resource-Policy": "same-site",
+        }
 
         clean_filename = os.path.basename(filename)
         file_path = _THUMBNAILS_DIR / clean_filename
         if file_path.is_file():
-            return FileResponse(file_path, media_type="image/svg+xml")
+            return FileResponse(file_path, media_type="image/svg+xml", headers=svg_security_headers)
 
         alt_path = Path("static") / "thumbnails" / clean_filename
         if alt_path.is_file():
-            return FileResponse(alt_path, media_type="image/svg+xml")
+            return FileResponse(alt_path, media_type="image/svg+xml", headers=svg_security_headers)
 
         clean_id = clean_filename.replace(".svg", "").replace(".png", "")
         svg_content = ScreenshotService.generate_for_project(clean_id)
@@ -671,7 +675,7 @@ def create_application() -> FastAPI:
         except Exception:
             pass
 
-        return Response(content=svg_content, media_type="image/svg+xml")
+        return Response(content=svg_content, media_type="image/svg+xml", headers=svg_security_headers)
 
     os.makedirs("static/thumbnails", exist_ok=True)
 

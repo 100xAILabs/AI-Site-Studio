@@ -9,6 +9,7 @@ import io
 import re
 import base64
 import logging
+from xml.sax.saxutils import escape as xml_escape
 from pathlib import Path
 from typing import Optional, Dict, Any, List
 
@@ -40,11 +41,20 @@ class ScreenshotService:
         Creates an ultra-crisp, scalable SVG website mockup with browser chrome,
         navigation bar, hero section, CTA buttons, and real owner photo & skills.
         """
-        clean_title = (title or "Modern Website Template").replace("<", "&lt;").replace(">", "&gt;").replace("&", "&amp;")
-        clean_fw = (framework or "HTML").upper()
-        clean_cat = (category or "Modern Website").replace("<", "&lt;").replace(">", "&gt;")
-        subdomain = re.sub(r'[^a-zA-Z0-9-]', '', title.lower().replace(" ", "-"))[:20] or "demo"
-        site_url = f"https://{subdomain}.{domain}"
+        clean_title = xml_escape(str(title or "Modern Website Template"))
+        clean_fw = xml_escape(str(framework or "HTML").upper())
+        clean_cat = xml_escape(str(category or "Modern Website"))
+        safe_color = lambda value: value if re.fullmatch(r"#[0-9a-fA-F]{6}", str(value or "")) else "#4f46e5"
+        brand_color = safe_color(brand_color)
+        accent_color = safe_color(accent_color)
+        raw_title = str(title or "Modern Website Template")
+        subdomain = re.sub(r'[^a-zA-Z0-9-]', '', raw_title.lower().replace(" ", "-"))[:20] or "demo"
+        safe_domain = str(domain or "aisitestudio.com").lower().rstrip(".")
+        if not re.fullmatch(r"[a-z0-9.-]{1,253}", safe_domain):
+            safe_domain = "aisitestudio.com"
+        site_url = f"https://{subdomain}.{safe_domain}"
+        if not re.fullmatch(r"data:image/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+", photo_data_uri or ""):
+            photo_data_uri = ""
 
         # Color mapping for frameworks
         fw_colors = {
@@ -62,11 +72,11 @@ class ScreenshotService:
             f"Professional portfolio featuring {', '.join(skills[:3])}. {experience}"
             if skills else "Modern responsive layout crafted for high-impact presence and fast loading."
         )
-        display_sub = display_sub.replace("<", "&lt;").replace(">", "&gt;").replace("&", "&amp;")[:120]
+        display_sub = xml_escape(str(display_sub))[:120]
 
         # Right Hero Graphic: Real Photo vs Vector Illustration
         if photo_data_uri:
-            photo_name = role or clean_title.split(" - ")[0][:24]
+            photo_name = xml_escape(str(role or clean_title.split(" - ")[0][:24]))
             right_graphic_svg = f"""
     <!-- Real Owner Photo Card -->
     <clipPath id="hero-photo-clip">
@@ -105,9 +115,9 @@ class ScreenshotService:
         card3_desc1 = f"Experience: {experience[:32]}" if experience else "Pre-configured with clean asset trees,"
         card3_desc2 = "Automated deployments and testing." if experience else "valid semantics, and custom domains."
 
-        card1_title = card1_title.replace("<", "&lt;").replace(">", "&gt;").replace("&", "&amp;")[:26]
-        card2_title = card2_title.replace("<", "&lt;").replace(">", "&gt;").replace("&", "&amp;")[:26]
-        card3_title = card3_title.replace("<", "&lt;").replace(">", "&gt;").replace("&", "&amp;")[:26]
+        card1_title = xml_escape(card1_title)[:26]
+        card2_title = xml_escape(card2_title)[:26]
+        card3_title = xml_escape(card3_title)[:26]
 
         svg = f"""<svg width="1200" height="750" viewBox="0 0 1200 750" fill="none" xmlns="http://www.w3.org/2000/svg">
   <defs>

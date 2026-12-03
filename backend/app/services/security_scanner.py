@@ -8,6 +8,8 @@ import re
 import os
 import json
 import shutil
+import stat
+import ntpath
 import zipfile
 import logging
 from pathlib import Path
@@ -211,6 +213,11 @@ class SecurityScanner:
 
     def _sanitize_extract_zip_stream(self, source, extract_dir: Path) -> List[str]:
         purged_files = []
+        extract_root = Path(extract_dir).resolve()
+        max_entries = 5000
+        max_member_bytes = 50 * 1024 * 1024
+        max_total_bytes = 250 * 1024 * 1024
+        total_bytes = 0
         _SKIP_DIRS = {
             "node_modules", ".git", ".venv", "venv", "__pycache__",
             ".cache", "vendor", ".tox", ".eggs", "*.egg-info",
@@ -218,15 +225,40 @@ class SecurityScanner:
 
         source.seek(0)
         with zipfile.ZipFile(source, "r") as zf:
-            for member in zf.infolist():
-                filename = member.filename
+            members = zf.infolist()
+            if len(members) > max_entries:
+                raise ValueError("Archive contains too many entries to scan safely.")
+            for member in members:
+                filename = member.filename.replace("\\", "/")
                 is_directory = member.is_dir() or filename.endswith("/") or filename.endswith("\\")
 
-                # Skip Zip Slip / Path Traversal
-                if ".." in filename or filename.startswith("/") or filename.startswith("\\") or (len(filename) > 1 and filename[1] == ":"):
+                mode = member.external_attr >> 16
+                is_symlink = stat.S_ISLNK(mode)
+                drive, _ = ntpath.splitdrive(filename)
+                path_parts = filename.rstrip("/").split("/")
+                if (
+                    is_symlink
+                    or drive
+                    or not filename.rstrip("/")
+                    or filename.startswith("/")
+                    or any(part in ("", ".", "..") for part in path_parts)
+                ):
                     logger.warning(f"⚠️ Security: Skipped Zip Slip path traversal file: {filename}")
                     purged_files.append(filename)
                     continue
+
+                if not is_directory:
+                    if member.file_size > max_member_bytes or total_bytes + member.file_size > max_total_bytes:
+                        logger.warning("Security: Skipped archive entry exceeding scan extraction limits: %s", filename)
+                        purged_files.append(filename)
+                        continue
+                    if member.compress_size == 0 and member.file_size > 0:
+                        purged_files.append(filename)
+                        continue
+                    if member.compress_size and member.file_size / member.compress_size > 1000:
+                        purged_files.append(filename)
+                        continue
+                    total_bytes += member.file_size
 
                 # Auto-sanitize dangerous binary extensions
                 if not is_directory:
@@ -242,11 +274,11 @@ class SecurityScanner:
                     continue
 
                 # Safe file extraction
-                clean_p = os.path.normpath(filename).replace("..", "")
-                if clean_p.startswith("/") or clean_p.startswith("\\"):
-                    clean_p = clean_p[1:]
-
-                target_path = extract_dir / clean_p
+                clean_p = "/".join(filename.split("/"))
+                target_path = (extract_root / clean_p).resolve()
+                if not target_path.is_relative_to(extract_root):
+                    purged_files.append(filename)
+                    continue
                 if is_directory:
                     target_path.mkdir(parents=True, exist_ok=True)
                 else:

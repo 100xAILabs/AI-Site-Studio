@@ -26,6 +26,7 @@ import shutil
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
+from app.core.safe_copy import copytree_without_symlinks
 from typing import Any, Optional
 from uuid import UUID
 
@@ -297,12 +298,12 @@ class LocalProjectManager:
             src_to_copy = source_latest if (source_latest.exists() and source_latest.is_dir()) else source_dir
             if target_latest.exists():
                 shutil.rmtree(target_latest, ignore_errors=True)
-            shutil.copytree(src_to_copy, target_latest, dirs_exist_ok=True, ignore=shutil.ignore_patterns("node_modules", ".git"))
+            copytree_without_symlinks(src_to_copy, target_latest, dirs_exist_ok=True, ignore=shutil.ignore_patterns("node_modules", ".git"))
 
             src_before_copy = source_before if (source_before.exists() and source_before.is_dir()) else src_to_copy
             if target_before.exists():
                 shutil.rmtree(target_before, ignore_errors=True)
-            shutil.copytree(src_before_copy, target_before, dirs_exist_ok=True, ignore=shutil.ignore_patterns("node_modules", ".git"))
+            copytree_without_symlinks(src_before_copy, target_before, dirs_exist_ok=True, ignore=shutil.ignore_patterns("node_modules", ".git"))
 
         meta = {
             "template_id": str(target_template_id),
@@ -643,7 +644,7 @@ class LocalProjectManager:
                 try:
                     if latest_dir.exists():
                         shutil.rmtree(latest_dir, ignore_errors=True)
-                    shutil.copytree(before_edit_dir, latest_dir)
+                    copytree_without_symlinks(before_edit_dir, latest_dir)
                     result["restored_from_before_edit"] = True
                     logger.info("[LocalProjectManager] Restored latest/ from before_edit/ for %s", clean_id)
                 except Exception as e:

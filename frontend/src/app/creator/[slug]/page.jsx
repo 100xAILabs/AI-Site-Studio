@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo, useEffect } from "react";
+import { useState, useMemo, useEffect, useRef } from "react";
 import { useParams, Link, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -54,6 +54,7 @@ import {
 } from "lucide-react";
 import TemplateCard from "@/components/marketplace/TemplateCard";
 import CreatorStorefrontNavbar from "@/components/layout/CreatorStorefrontNavbar";
+import StorefrontUnavailableState from "@/components/creator/StorefrontUnavailableState";
 import { api } from "@/lib/api";
 import { toast } from "sonner";
 import { useAppUser } from "@/lib/auth";
@@ -140,9 +141,19 @@ export default function CreatorStorefrontPage() {
     purpose: "Template Customization",
     subject: "",
     message: "",
+    website: "",
   });
   const [contactSubmitting, setContactSubmitting] = useState(false);
   const [contactSubmitted, setContactSubmitted] = useState(false);
+  const [contactError, setContactError] = useState("");
+  const [customerConfirmationSent, setCustomerConfirmationSent] = useState(false);
+  const contactFormLoadedAt = useRef(Date.now() / 1000);
+
+  useEffect(() => {
+    if (activeTab === "contact") {
+      contactFormLoadedAt.current = Date.now() / 1000;
+    }
+  }, [activeTab]);
 
   // Fetch Storefront Data
   const {
@@ -158,7 +169,8 @@ export default function CreatorStorefrontPage() {
       return res;
     },
     enabled: Boolean(slug),
-    staleTime: 60 * 1000,
+    staleTime: 10 * 1000,
+    retry: false,
   });
 
   // Dynamic Browser Title in Creator's Brand Name
@@ -306,21 +318,54 @@ export default function CreatorStorefrontPage() {
 
   const handleContactSubmit = async (e) => {
     e.preventDefault();
+    setContactError("");
     if (!contactForm.name.trim() || !contactForm.email.trim() || !contactForm.message.trim()) {
-      toast.error("Please fill in your name, email, and message.");
+      const msg = "Please fill in your name, email, and message.";
+      setContactError(msg);
+      toast.error(msg);
       return;
     }
+    if (contactForm.message.trim().length < 3) {
+      const msg = "Please enter a slightly longer message (at least 3 characters).";
+      setContactError(msg);
+      toast.error(msg);
+      return;
+    }
+
     setContactSubmitting(true);
-    await new Promise((resolve) => setTimeout(resolve, 800));
-    setContactSubmitting(false);
-    setContactSubmitted(true);
-    toast.success(`Inquiry sent to ${storefront.brand_name}! They will reply to ${contactForm.email}.`);
+    try {
+      const res = await api.post(`/creator/storefront/${encodeURIComponent(slug)}/contact`, {
+        name: contactForm.name.trim(),
+        email: contactForm.email.trim(),
+        purpose: contactForm.purpose,
+        subject: contactForm.subject.trim() || contactForm.purpose,
+        message: contactForm.message.trim(),
+        website: contactForm.website,
+        form_loaded_at: contactFormLoadedAt.current,
+      });
+      setCustomerConfirmationSent(Boolean(res?.customer_confirmation_sent));
+      setContactSubmitted(true);
+      toast.success(
+        res?.message || `Inquiry emailed to ${storefront.brand_name}! Confirmation sent to ${contactForm.email}.`
+      );
+    } catch (err) {
+      const errMsg = err?.message || "Could not send inquiry email right now. Please try again.";
+      setContactError(errMsg);
+      toast.error(errMsg);
+    } finally {
+      setContactSubmitting(false);
+    }
   };
 
   const isOwner =
     isSignedIn &&
-    (user?.creator_store_slug === slug ||
-      (user?.username && user.username.toLowerCase() === slug.toLowerCase()));
+    Boolean(
+      (user?.creator_store_slug &&
+        user.creator_store_slug.toLowerCase() === slug.toLowerCase()) ||
+        (!user?.creator_store_slug &&
+          user?.username &&
+          user.username.toLowerCase() === slug.toLowerCase())
+    );
 
   const { data: creatorCustomersData } = useQuery({
     queryKey: ["creatorCustomers", storefront?.id],
@@ -351,28 +396,7 @@ export default function CreatorStorefrontPage() {
   }
 
   if (isError || !storefront || !storefront.has_creator_store) {
-    return (
-      <div className="storefront-page">
-        <div className="storefront-not-found">
-          <div className="sf-nf-icon">
-            <Store className="w-12 h-12 text-zinc-500" />
-          </div>
-          <h2>Creator Storefront Not Found</h2>
-          <p>
-            The creator storefront <code>/creator/{slug}</code> does not exist on this domain or has
-            not completed setup yet.
-          </p>
-          <div className="sf-nf-actions">
-            <Link to="/marketplace" className="sf-btn-primary">
-              Explore Global Marketplace
-            </Link>
-            <Link to="/creator/setup" className="sf-btn-secondary">
-              Launch Your Storefront
-            </Link>
-          </div>
-        </div>
-      </div>
-    );
+    return <StorefrontUnavailableState slug={slug} />;
   }
 
   return (
@@ -979,7 +1003,12 @@ export default function CreatorStorefrontPage() {
                     </div>
                     <h3>Inquiry Dispatched Successfully!</h3>
                     <p>
-                      Thank you for reaching out to <strong>{storefront.brand_name}</strong>. Your message regarding &ldquo;{contactForm.purpose}&rdquo; has been delivered.
+                      Thank you for reaching out to <strong>{storefront.brand_name}</strong>. Your message regarding &ldquo;{contactForm.purpose}&rdquo; has been emailed to their support inbox
+                      {customerConfirmationSent ? (
+                        <> and a confirmation receipt has been sent to <strong>{contactForm.email}</strong>.</>
+                      ) : (
+                        "."
+                      )}
                     </p>
                     <div className="sf-success-details">
                       <div className="sf-success-row">
@@ -995,12 +1024,16 @@ export default function CreatorStorefrontPage() {
                       type="button"
                       onClick={() => {
                         setContactSubmitted(false);
+                        setContactError("");
+                        setCustomerConfirmationSent(false);
+                        contactFormLoadedAt.current = Date.now() / 1000;
                         setContactForm({
                           name: "",
                           email: "",
                           purpose: "Template Customization",
                           subject: "",
                           message: "",
+                          website: "",
                         });
                       }}
                       className="sf-btn-secondary mt-6"
@@ -1014,6 +1047,24 @@ export default function CreatorStorefrontPage() {
                     <p className="sf-form-subtitle">
                       Fill out this form and {storefront.brand_name} will receive your message directly at their support inbox.
                     </p>
+
+                    <input
+                      type="text"
+                      name="website"
+                      value={contactForm.website}
+                      onChange={(e) => setContactForm({ ...contactForm, website: e.target.value })}
+                      tabIndex={-1}
+                      autoComplete="off"
+                      aria-hidden="true"
+                      style={{ display: "none" }}
+                    />
+
+                    {contactError && (
+                      <div className="mb-4 flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700">
+                        <AlertCircle className="w-4 h-4 shrink-0" />
+                        <span>{contactError}</span>
+                      </div>
+                    )}
 
                     <div className="sf-form-grid-2">
                       <div className="sf-form-group">

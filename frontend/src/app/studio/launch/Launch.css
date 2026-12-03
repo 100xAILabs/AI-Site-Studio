@@ -254,6 +254,12 @@
   transform: translateY(0);
 }
 
+.launch-btn-buy:disabled {
+  opacity: 0.7;
+  cursor: wait;
+  transform: none;
+}
+
 /* 2. Deploy Button */
 .launch-btn-deploy {
   width: 100%;

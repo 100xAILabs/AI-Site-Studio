@@ -297,3 +297,122 @@ async def test_razorpay_route_403_falls_back_to_platform_checkout(
     assert pay_row is not None
     assert pay_row.settlement_mode == "platform"
 
+
+@pytest.mark.asyncio
+async def test_creator_slug_change_deactivates_old_link(admin_client: AsyncClient, db: AsyncSession):
+    """Updating a creator storefront slug immediately deactivates the previous URL."""
+    base_payload = {
+        "brand_name": "Studio Rename Test",
+        "creator_name": "Alex Admin",
+        "store_slug": "old-store-link",
+        "tagline": "Original brand link",
+        "payout_method": "razorpay",
+        "payout_razorpay_vpa": "rename@okhdfcbank",
+        "storefront_distribution": "both",
+    }
+
+    res_create = await admin_client.put("/api/v1/creator/profile", json=base_payload)
+    assert res_create.status_code == 200
+    assert res_create.json()["creator_store_slug"] == "old-store-link"
+
+    old_live = await admin_client.get("/api/v1/creator/storefront/old-store-link")
+    assert old_live.status_code == 200
+    assert old_live.json()["store_slug"] == "old-store-link"
+
+    # Change storefront slug to a new slug
+    res_update = await admin_client.put(
+        "/api/v1/creator/profile",
+        json={**base_payload, "store_slug": "new-store-link"},
+    )
+    assert res_update.status_code == 200
+    assert res_update.json()["creator_store_slug"] == "new-store-link"
+    assert res_update.json()["storefront_url"] == "/creator/new-store-link"
+
+    # New storefront link works
+    new_live = await admin_client.get("/api/v1/creator/storefront/new-store-link")
+    assert new_live.status_code == 200
+    assert new_live.json()["store_slug"] == "new-store-link"
+
+    # Old storefront link is automatically deactivated (404)
+    old_dead = await admin_client.get("/api/v1/creator/storefront/old-store-link")
+    assert old_dead.status_code == 404
+
+    # Old slug is also released back to the availability check
+    avail = await admin_client.get("/api/v1/creator/check-slug?slug=old-store-link")
+    assert avail.status_code == 200
+    assert avail.json()["available"] is True
+
+
+@pytest.mark.asyncio
+async def test_creator_storefront_contact_sends_dual_email(admin_client: AsyncClient, client: AsyncClient):
+    """Submitting the storefront contact form delivers mail to the creator support email and auto-replies to sender."""
+    import time
+    from app.services.email_engine import email_engine, ConsoleMockEmailAdapter
+
+    setup_res = await admin_client.put(
+        "/api/v1/creator/profile",
+        json={
+            "brand_name": "Bahubali Studio",
+            "creator_name": "Bahubali Creator",
+            "store_slug": "bahubali-test",
+            "support_email": "creator-support@bahubali.dev",
+            "payout_method": "stripe",
+            "storefront_distribution": "both",
+        },
+    )
+    assert setup_res.status_code == 200
+
+    res = await client.post(
+        "/api/v1/creator/storefront/bahubali-test/contact",
+        json={
+            "name": "Navin",
+            "email": "nunnias671@gmail.com",
+            "purpose": "Template Customization",
+            "subject": "Custom hero section",
+            "message": "Need help customizing the hero layout on your storefront template.",
+            "website": "",
+            "form_loaded_at": time.time() - 2.5,
+        },
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["success"] is True
+    assert data["status"] == "sent"
+    assert data["customer_confirmation_sent"] is True
+
+    adapter = email_engine.get_adapter()
+    assert isinstance(adapter, ConsoleMockEmailAdapter)
+    creator_msgs = [m for m in adapter.sent_messages if "creator-support@bahubali.dev" in m.to]
+    assert len(creator_msgs) >= 1
+    assert creator_msgs[-1].reply_to == "nunnias671@gmail.com"
+    assert "Bahubali Studio Storefront" in creator_msgs[-1].subject
+
+    buyer_msgs = [m for m in adapter.sent_messages if "nunnias671@gmail.com" in m.to]
+    assert len(buyer_msgs) >= 1
+    assert buyer_msgs[-1].reply_to == "creator-support@bahubali.dev"
+
+
+@pytest.mark.asyncio
+async def test_creator_storefront_contact_honeypot_and_not_found(client: AsyncClient):
+    res_spam = await client.post(
+        "/api/v1/creator/storefront/bahubali-test/contact",
+        json={
+            "name": "Spam Bot",
+            "email": "bot@spam.io",
+            "message": "Buy followers cheap now!",
+            "website": "https://spam.example",
+        },
+    )
+    assert res_spam.status_code == 400
+
+    res_missing = await client.post(
+        "/api/v1/creator/storefront/nonexistent-store-xyz/contact",
+        json={
+            "name": "Real User",
+            "email": "real@user.dev",
+            "message": "Hello, is anyone there?",
+        },
+    )
+    assert res_missing.status_code == 404
+
+

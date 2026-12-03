@@ -70,14 +70,17 @@ header + main > section:first-of-type img {
 }
 
 /* 2. Scroll Reveal Animations */
-.studio-reveal {
+.studio-reveal,
+.reveal {
   opacity: 0;
   transform: translateY(28px);
   transition: opacity 0.85s var(--studio-ease-out), transform 0.85s var(--studio-ease-out);
   will-change: opacity, transform;
 }
 
-.studio-reveal.is-revealed {
+.studio-reveal.is-revealed,
+.reveal.is-revealed,
+.reveal.visible {
   opacity: 1 !important;
   transform: translateY(0) !important;
 }
@@ -110,20 +113,20 @@ header + main > section:first-of-type img {
 .delay-500 { transition-delay: 0.5s !important; }
 
 /* 3. Modern Interactive Card & Showcase Micro-Interactions */
-.card, article, .feature, .service-card, .project-card, .pricing-card, .testimonial-card, .portfolio-card {
+.card, article, .feature, .service-card, .offering-card, .feature-card, .project-card, .pricing-card, .testimonial-card, .portfolio-card, .metric-item, .hero-card-stack, .showcase-card {
   transition: transform 0.35s var(--studio-ease-out), box-shadow 0.35s var(--studio-ease-out), border-color 0.35s var(--studio-ease-out) !important;
 }
 
-.card:hover, article:hover, .feature:hover, .service-card:hover, .project-card:hover, .pricing-card:hover, .testimonial-card:hover, .portfolio-card:hover {
+.card:hover, article:hover, .feature:hover, .service-card:hover, .offering-card:hover, .feature-card:hover, .project-card:hover, .pricing-card:hover, .testimonial-card:hover, .portfolio-card:hover, .metric-item:hover, .showcase-card:hover {
   transform: translateY(-6px) scale(1.008) !important;
   box-shadow: 0 20px 35px -10px rgba(0, 0, 0, 0.15), 0 0 22px rgba(99, 102, 241, 0.12) !important;
 }
 
 /* Card image zoom effect on hover */
-.card:hover img, article:hover img, .project-card:hover img, .portfolio-card:hover img, .feature:hover img {
+.card:hover img, article:hover img, .project-card:hover img, .portfolio-card:hover img, .feature:hover img, .offering-card:hover img, .showcase-card:hover img {
   transform: scale(1.04);
 }
-.card img, article img, .project-card img, .portfolio-card img, .feature img {
+.card img, article img, .project-card img, .portfolio-card img, .feature img, .offering-card img, .showcase-card img {
   transition: transform 0.5s var(--studio-ease-out) !important;
 }
 
@@ -210,24 +213,30 @@ MOTION_SCRIPT = """<script id="studio-motion-script">
       '.product-grid > *',
       '.team-grid > *',
       '.services-grid > *',
+      '[class*="-grid"] > *',
       '.card',
       'article',
       '.feature',
+      '.offering-card',
+      '.service-card',
+      '.feature-card',
+      '.showcase-card',
       '.project-card',
       '.pricing-card',
       '.testimonial',
+      '.testimonial-card',
       '.faq-item'
     ];
 
     var targets = document.querySelectorAll(targetSelectors.join(', '));
     targets.forEach(function(el) {
       if (el.closest('header, nav, #drawerOverlay, [class*="drawer"], [class*="modal"], [id*="modal"]')) return;
-      if (!el.classList.contains('studio-reveal') && !el.classList.contains('is-revealed')) {
+      if (!el.classList.contains('studio-reveal') && !el.classList.contains('reveal') && !el.classList.contains('is-revealed')) {
         el.classList.add('studio-reveal');
         var parent = el.parentElement;
         if (parent && (parent.classList.contains('grid') || parent.classList.contains('cards') || parent.classList.contains('card-grid') || parent.classList.contains('product-grid') || parent.children.length > 1)) {
           var childIndex = Array.prototype.indexOf.call(parent.children, el);
-          if (childIndex > 0 && childIndex < 6) {
+          if (childIndex > 0 && childIndex < 8) {
             el.style.transitionDelay = (childIndex * 0.08) + 's';
           }
         }
@@ -239,6 +248,7 @@ MOTION_SCRIPT = """<script id="studio-motion-script">
         entries.forEach(function(entry) {
           if (entry.isIntersecting) {
             entry.target.classList.add('is-revealed');
+            entry.target.classList.add('visible');
             observer.unobserve(entry.target);
           }
         });
@@ -248,17 +258,19 @@ MOTION_SCRIPT = """<script id="studio-motion-script">
         threshold: 0.06
       });
 
-      document.querySelectorAll('.studio-reveal, .studio-reveal-left, .studio-reveal-right').forEach(function(el) {
+      document.querySelectorAll('.studio-reveal, .studio-reveal-left, .studio-reveal-right, .reveal').forEach(function(el) {
         var rect = el.getBoundingClientRect();
         if (rect.top < window.innerHeight && rect.bottom > 0) {
           el.classList.add('is-revealed');
+          el.classList.add('visible');
         } else {
           revealObserver.observe(el);
         }
       });
     } else {
-      document.querySelectorAll('.studio-reveal, .studio-reveal-left, .studio-reveal-right').forEach(function(el) {
+      document.querySelectorAll('.studio-reveal, .studio-reveal-left, .studio-reveal-right, .reveal').forEach(function(el) {
         el.classList.add('is-revealed');
+        el.classList.add('visible');
       });
     }
 

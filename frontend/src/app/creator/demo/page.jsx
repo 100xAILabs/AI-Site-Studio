@@ -5,6 +5,7 @@ import { Link, useParams, useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { useCartStore } from "@/store";
+import StorefrontUnavailableState from "@/components/creator/StorefrontUnavailableState";
 import {
   ArrowLeft,
   Monitor,
@@ -16,11 +17,12 @@ import {
   ShieldCheck,
   ExternalLink,
   ShoppingCart,
+  Loader2,
 } from "lucide-react";
 import "./demo.css";
 
 const DEMO_DURATION_SECONDS = 300;
-const API_BASE = (import.meta.env.VITE_API_URL ?? "http://localhost:8000/api/v1").replace(/\/$/, "");
+import { API_BASE } from "@/lib/apiBase";
 
 function stopDemoSession(sessionToken) {
   if (!sessionToken || typeof window === "undefined") return;
@@ -57,7 +59,11 @@ export default function CreatorDemoPage() {
   const addItem = useCartStore((s) => s.addItem);
 
   // 1. Fetch Creator Storefront Data
-  const { data: storefront } = useQuery({
+  const {
+    data: storefront,
+    isLoading: sfLoading,
+    isError: sfError,
+  } = useQuery({
     queryKey: ["creatorStorefrontDemo", creatorSlug],
     queryFn: async () => {
       if (!creatorSlug) return null;
@@ -65,7 +71,8 @@ export default function CreatorDemoPage() {
       return res;
     },
     enabled: Boolean(creatorSlug),
-    staleTime: 60 * 1000,
+    staleTime: 10 * 1000,
+    retry: false,
   });
 
   // 2. Fetch Template Details
@@ -76,7 +83,7 @@ export default function CreatorDemoPage() {
       const res = await api.get(`/templates/${encodeURIComponent(templateSlug)}`);
       return res;
     },
-    enabled: Boolean(templateSlug),
+    enabled: Boolean(templateSlug && (!creatorSlug || storefront?.has_creator_store)),
     staleTime: 60 * 1000,
   });
 
@@ -88,13 +95,15 @@ export default function CreatorDemoPage() {
     : null;
   const targetId = template?.slug || template?.id || templateSlug;
 
-  // Start the backend demo session so every supported framework uses the same live runner.
+  // Start the backend demo session only when the storefront link itself is active.
   useEffect(() => {
     let active = true;
     setLivePreviewUrl("");
     setPreviewError("");
     setIsLoading(true);
-    if (!targetId || isDemoExpired) return () => { active = false; };
+    if (!targetId || isDemoExpired || (creatorSlug && !storefront?.has_creator_store)) {
+      return () => { active = false; };
+    }
     api.post("/preview/demo/session/start", { template_id: targetId }, token || undefined)
       .then((result) => {
         if (active && result?.preview_url) {
@@ -117,7 +126,7 @@ export default function CreatorDemoPage() {
         }
       });
     return () => { active = false; };
-  }, [targetId, token, sessionAttempt, isDemoExpired]);
+  }, [targetId, token, sessionAttempt, isDemoExpired, creatorSlug, storefront?.has_creator_store]);
 
   useEffect(() => {
     if (!sessionToken) return undefined;
@@ -173,6 +182,18 @@ export default function CreatorDemoPage() {
   };
 
   const backUrl = `/creator/${creatorSlug}/template/${templateSlug}`;
+
+  if (sfLoading) {
+    return (
+      <div className="cr-demo-page flex items-center justify-center min-h-screen">
+        <Loader2 className="w-8 h-8 animate-spin text-[#f94406]" />
+      </div>
+    );
+  }
+
+  if (creatorSlug && (sfError || !storefront || !storefront.has_creator_store)) {
+    return <StorefrontUnavailableState slug={creatorSlug} />;
+  }
 
   return (
     <div className="cr-demo-page">
