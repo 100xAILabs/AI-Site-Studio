@@ -135,6 +135,7 @@ async def setup_db():
     if commerce_engine is not None:
         async with commerce_engine.begin() as c_conn:
             await c_conn.run_sync(CommerceBase.metadata.drop_all)
+        await commerce_engine.dispose()
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
 

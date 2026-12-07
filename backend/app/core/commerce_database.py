@@ -4,6 +4,7 @@ from typing import AsyncGenerator
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase
+from sqlalchemy.pool import NullPool
 
 from app.core.config import settings
 
@@ -15,10 +16,12 @@ class CommerceBase(DeclarativeBase):
 commerce_engine = None
 CommerceSessionLocal = None
 if settings.COMMERCE_DATABASE_URL:
+    _engine_kwargs = {"pool_pre_ping": True, "pool_recycle": 120}
+    if str(getattr(settings, "ENVIRONMENT", "")).lower() == "test":
+        _engine_kwargs = {"poolclass": NullPool}
     commerce_engine = create_async_engine(
         settings.COMMERCE_DATABASE_URL,
-        pool_pre_ping=True,
-        pool_recycle=120,
+        **_engine_kwargs,
     )
     CommerceSessionLocal = async_sessionmaker(
         commerce_engine, class_=AsyncSession, expire_on_commit=False,
