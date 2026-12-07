@@ -557,3 +557,36 @@ async def test_admin_stripe_transfer_blocks_after_refund_and_buyer_blocked_from_
     exec_res = await admin_client.post(f"/api/v1/payouts/admin/withdrawals/{w_req.id}/stripe-transfer")
     assert exec_res.status_code == 400
     assert "Insufficient seller balance" in exec_res.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_purchase_plan_verify_razorpay_upgrades_user_without_datetime_error(
+    auth_client: AsyncClient, db: AsyncSession, monkeypatch
+):
+    """POST /payment/purchase-plan followed by /payment/verify must fulfill Extreme plan cleanly."""
+    from app.models.user import User
+
+    monkeypatch.setattr(settings, "ALLOW_MOCK_PAYMENTS", True)
+    init_res = await auth_client.post(
+        "/api/v1/payment/purchase-plan",
+        json={"plan_id": "extreme", "billing_cycle": "annual", "gateway": "razorpay"},
+    )
+    assert init_res.status_code == 200, init_res.text
+    init_data = init_res.json()
+
+    verify_res = await auth_client.post(
+        "/api/v1/payment/verify",
+        json={
+            "order_id": init_data["order_id"],
+            "gateway": "razorpay",
+            "gateway_order_id": init_data["gateway_order_id"],
+            "gateway_payment_id": "pay_mock_plan_123",
+            "gateway_signature": "mock_sig",
+        },
+    )
+    assert verify_res.status_code == 200, verify_res.text
+    assert verify_res.json()["success"] is True
+
+    me = (await auth_client.get("/api/v1/auth/me")).json()
+    assert me["subscription_tier"] == "extreme"
+    assert me["ai_credits"] == 500

@@ -419,6 +419,28 @@ export default function StudioPage() {
     setError("");
     try {
       const token = await getToken();
+      let effectiveBuildPrompt = (buildPrompt || "").trim();
+      if (effectiveBuildPrompt.length < 100) {
+        setLoadingBuildPrompt(true);
+        try {
+          const result = await api.post("/studio/prompt", {
+            prompt,
+            category: selectedCategory?.name || "Website",
+            genre: genre.trim() || selectedCategory?.name || "Website",
+            page_structure: plan?.architecture_type || effectivePageStructure,
+            plan,
+            answers,
+            image_urls: [],
+            image_assets: uploadedAssets,
+            stack: stack || "html-css-js",
+          }, token);
+          effectiveBuildPrompt = (result.build_prompt || "").trim();
+          setBuildPrompt(effectiveBuildPrompt);
+        } finally {
+          setLoadingBuildPrompt(false);
+        }
+      }
+
       const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(categoryId || ""));
       const matchedDbCat = categories.find((c) => c.slug === selectedCategory?.slug || c.name?.toLowerCase() === (selectedCategory?.name || "").toLowerCase());
       const effectiveCatId = isUuid ? categoryId : (matchedDbCat?.id || categories[0]?.id || null);
@@ -428,7 +450,7 @@ export default function StudioPage() {
         categoryId: effectiveCatId,
         categoryName: effectiveCatName,
         genre: genre.trim() || effectiveCatName || "Website",
-        buildPrompt,
+        buildPrompt: effectiveBuildPrompt,
         plan,
         answers,
         uploadedAssets,
@@ -1352,51 +1374,27 @@ export default function StudioPage() {
                   <section className="studio-card">
                     <div className="studio-brief-head">
                       <div className="studio-section-heading">
-                        <span className="studio-section-icon"><FileText size={18} /></span>
+                        <span className="studio-section-icon"><WandSparkles size={18} /></span>
                         <div>
-                          <h3>Generate your build prompt</h3>
-                          <p>Review and edit what the agents will build</p>
+                          <h3>Ready to generate your website</h3>
+                          <p>Your pages, colors, answers, and assets are locked in</p>
                         </div>
                       </div>
-                      {buildPrompt && <span className="studio-pill is-ready"><CheckCircle2 size={13} /> Ready to build</span>}
+                      <span className="studio-pill is-ready"><CheckCircle2 size={13} /> Ready to build</span>
                     </div>
-                    <p className="studio-hint">This brief combines your original request, selected pages, and answers. You can edit it before building.</p>
+                    <p className="studio-hint">Click below to prepare your build specification and launch the AI agents immediately.</p>
 
-                    {!buildPrompt ? (
-                      <div className="studio-brief-empty">
-                        <FileText size={26} />
-                        <div>
-                          <strong>Your build brief is ready to prepare</strong>
-                          <span>Generate a complete, editable set of instructions for the website.</span>
-                        </div>
-                        <button type="button" onClick={createBuildPrompt} disabled={loadingBuildPrompt} className="studio-btn is-dark">
-                          {loadingBuildPrompt ? <LoaderCircle size={16} className="animate-spin" /> : <WandSparkles size={16} />}
-                          {loadingBuildPrompt ? "Preparing brief…" : "Generate build brief"}
-                        </button>
+                    <div className="studio-brief-empty">
+                      <Sparkles size={26} />
+                      <div>
+                        <strong>{selectedPageCount} {selectedPageCount === 1 ? "page" : "pages"} · {stackLabel}</strong>
+                        <span>
+                          {uploadedAssets.length > 0
+                            ? `${uploadedAssets.length} custom ${uploadedAssets.length === 1 ? "image" : "images"} attached`
+                            : "Curated stock photography will be matched automatically"}
+                        </span>
                       </div>
-                    ) : (
-                      <>
-                        <div className="studio-editor-meta">
-                          <span><i className="studio-dot is-ok" /> Editable instructions</span>
-                          <span>{buildPrompt.length.toLocaleString()} / 60,000 characters</span>
-                        </div>
-                        <textarea
-                          value={buildPrompt}
-                          maxLength={60000}
-                          onChange={(e) => setBuildPrompt(e.target.value)}
-                          rows={20}
-                          aria-label="Editable website build brief"
-                          className="studio-brief-textarea"
-                        />
-                        <div className="studio-refresh-row">
-                          <span>Changed your answers? Refresh the brief to sync it.</span>
-                          <button type="button" onClick={createBuildPrompt} disabled={loadingBuildPrompt} className="studio-btn is-ghost is-small">
-                            {loadingBuildPrompt ? <LoaderCircle size={14} className="animate-spin" /> : <WandSparkles size={14} />}
-                            {loadingBuildPrompt ? "Refreshing…" : "Refresh from answers"}
-                          </button>
-                        </div>
-                      </>
-                    )}
+                    </div>
 
                     {error && (
                       <div role="alert" className="studio-alert is-error">
@@ -1410,12 +1408,12 @@ export default function StudioPage() {
                     )}
 
                     <div className="studio-build-action">
-                      <button type="button" onClick={startGeneration} disabled={!buildPrompt || buildPrompt.trim().length < 50} className="studio-btn is-primary is-large">
-                        <WandSparkles size={18} />
-                        <span>Build my website</span>
-                        <ArrowRight size={17} />
+                      <button type="button" onClick={startGeneration} disabled={loadingBuildPrompt} className="studio-btn is-primary is-large">
+                        {loadingBuildPrompt ? <LoaderCircle size={18} className="animate-spin" /> : <WandSparkles size={18} />}
+                        <span>{loadingBuildPrompt ? "Preparing & starting build…" : "Build my website"}</span>
+                        {!loadingBuildPrompt && <ArrowRight size={17} />}
                       </button>
-                      <p>Your agents will build, review, and package the project. You’ll then continue to the Launch Hub.</p>
+                      <p>Your agents will build, review, and package the project automatically.</p>
                     </div>
                   </section>
                 </div>

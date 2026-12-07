@@ -8,7 +8,7 @@ import hmac
 import logging
 import re
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Optional, Any
 
@@ -1150,7 +1150,6 @@ async def _fulfill_order_licenses(db: AsyncSession, order: Order, user_email: Op
 
         from app.models.template import Template
         from app.models.marketplace import CreatorEarning, MarketplaceSetting, EarningStatus
-        from datetime import datetime, timezone, timedelta
 
         tmpls_res = await db.execute(select(Template).where(Template.id.in_(t_ids)))
         tmpls_by_id = {t.id: t for t in tmpls_res.scalars().all()}
@@ -1291,9 +1290,10 @@ async def _fulfill_order_licenses(db: AsyncSession, order: Order, user_email: Op
             sub = await ent_svc.get_or_create_user_subscription(target_user)
             sub.plan_id = plan_id
             sub.billing_cycle = billing_cycle
+            pay_gw = await db.scalar(select(Payment.gateway).where(Payment.order_id == order.id).limit(1))
             sub.payment_provider = (
-                order.payment.gateway.value if order.payment and hasattr(order.payment.gateway, "value")
-                else "razorpay"
+                pay_gw.value if pay_gw and hasattr(pay_gw, "value")
+                else (str(pay_gw) if pay_gw else "razorpay")
             )
             sub.status = "active"
             sub.is_trial = False

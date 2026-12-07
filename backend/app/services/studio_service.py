@@ -2052,7 +2052,16 @@ Return JSON only: {{\"aesthetic_direction\":\"dark_luxe\" or \"clean_saas\",\"pr
             if page_structure == "single_page" else
             "MULTI-PAGE APPLICATION: Implement every approved page as a real page/route and make all navigation links resolve to it."
         )
-        request = f"""You are the Planning Agent. Create the complete, editable project prompt that will be shown to the user and then passed directly to code-generation agents.
+        user_ds = plan.get("design_system") if isinstance(plan.get("design_system"), dict) else {}
+        ds_summary = ", ".join(
+            f"{k}: {user_ds[k]}"
+            for k in ("primary", "accent", "surface", "background", "text", "aesthetic_direction")
+            if user_ds.get(k)
+        )
+        request = f"""You are the Planning Agent. Create the complete, structured "Act as a..." project prompt that will be passed directly to code-generation agents.
+Start the generated prompt with a clear role directive such as:
+"Act as a principal web architect, senior UI/UX designer, and production {stack} engineer. Your task is to design and build..."
+
 Original request: <brief>{prompt[:100000]}</brief>
 {_identity_fidelity_note(prompt, answers)}
 Category/site type: {category} / {genre}
@@ -2062,6 +2071,7 @@ Chosen architecture: {page_structure}
 Approved sitemap and sections: {json.dumps(plan.get('pages', []), ensure_ascii=False)[:7000]}
 Owner answers: {json.dumps(answers, ensure_ascii=False)[:7000]}
 Visual direction: {str(plan.get('design_direction') or '')[:2500]}
+Approved color palette: {ds_summary or 'Use the approved visual direction'}
 Owner-uploaded images and roles: {json.dumps(image_assets[:16], ensure_ascii=False)[:6000]}
 Other image URLs: {json.dumps(image_urls[:16], ensure_ascii=False)[:4000]}
 {profile_guidance}
@@ -2176,6 +2186,18 @@ Make the site distinctive, polished, responsive, and visibly animated with a coh
             explicit_display_name = _owner_display_name(prompt, answers)
 
             yield status("design", "running", "Building the shared visual system and motion rules.")
+            user_ds = plan.get("design_system") if isinstance(plan.get("design_system"), dict) else {}
+            palette_pairs = [
+                f"{k}: {user_ds[k]}"
+                for k in ("primary", "accent", "surface", "background", "text", "aesthetic_direction")
+                if user_ds.get(k)
+            ]
+            palette_mandate = (
+                "USER-APPROVED COLOR PALETTE (MANDATORY — USE THESE EXACT HEX COLORS FOR CSS VARIABLES, BACKGROUNDS, SURFACES, BUTTONS, AND ACCENTS; DO NOT SUBSTITUTE OTHER COLORS): "
+                + ", ".join(palette_pairs)
+                if palette_pairs
+                else ""
+            )
             design_sitemap = [
                 {key: page.get(key) for key in ("name", "filename", "purpose", "sections") if page.get(key)}
                 for page in plan.get("pages", [])[:8]
@@ -2184,6 +2206,7 @@ Make the site distinctive, polished, responsive, and visibly animated with a coh
             design_prompt = f"""You are the UI Designer Agent. Create a distinctive, coherent design system for this brief.
 Brief highlights: {prompt[:2500]}
 Approved visual direction: {str(plan.get('design_direction') or '')[:2500]}
+{palette_mandate}
 {profile_guidance}
 Sitemap: {json.dumps(design_sitemap, ensure_ascii=False)[:3500]}
 Owner details relevant to visual design: {json.dumps(answers, ensure_ascii=False)[:1500]}
@@ -2656,6 +2679,7 @@ User-approved build prompt: <approved_prompt>{build_brief[:12000]}</approved_pro
 Full sitemap for consistent navigation: {json.dumps(compact_sitemap, ensure_ascii=False)[:2000]}
 {multipage_nav_mandate}
 {canonical_header_instruction}
+{palette_mandate}
 UI Designer system: {design[:2000]}
 {user_image_guidance}
 {page_image_guidance}
@@ -2784,11 +2808,15 @@ Existing incomplete document (continue after its final character):
 Plan: {json.dumps(plan, ensure_ascii=False)[:4000]}
 Pages: {json.dumps({k: (v if len(v) <= 5000 else f"{v[:3000]}\n<!-- ... [interior sections omitted; {len(v)} chars total] ... -->\n{v[-1500:]}") for k, v in pages.items()}, ensure_ascii=False)[:16000]}
 Return JSON: {{\"summary\":\"...\",\"repair_pages\":[\"filename\"],\"findings\":[{{\"severity\":\"critical|warning|info\",\"page\":\"filename\",\"finding\":\"...\"}}]}}"""
-            seo = _parse_json(await ai_service._generate_content(
-                seo_prompt, response_mime_type="application/json", feature_name="seo_agent",
-                preferred_provider="groq", provider_order_override=ANALYSIS_PROVIDER_ORDER,
-                request_timeout_seconds=60.0, max_local_model_attempts=1,
-            ))
+            try:
+                seo = _parse_json(await ai_service._generate_content(
+                    seo_prompt, response_mime_type="application/json", feature_name="seo_agent",
+                    preferred_provider="groq", provider_order_override=ANALYSIS_PROVIDER_ORDER,
+                    request_timeout_seconds=60.0, max_local_model_attempts=1,
+                ))
+            except Exception as exc:
+                logger.warning("SEO agent review skipped due to AI error: %s", exc)
+                seo = {"summary": "SEO and accessibility review skipped; preserved generated pages.", "repair_pages": [], "findings": []}
             yield status("seo", "completed", str(seo.get("summary") or "SEO and accessibility review complete.")[:250])
 
             seo_repair_names = ([n for n in seo.get("repair_pages", []) if n in pages][:3]
@@ -2799,14 +2827,17 @@ Return JSON: {{\"summary\":\"...\",\"repair_pages\":[\"filename\"],\"findings\":
                 issues = [f for f in seo.get("findings", []) if isinstance(f, dict) and f.get("page") == filename]
                 yield {"type": "page", "status": "repairing", "filename": filename, "name": filename[:-5].replace("-", " ").title()}
                 repair_prompt = f"You are the Frontend Dev Agent applying the SEO & A11y Agent's review. Repair only these issues while preserving ALL user-uploaded <img> assets, exact owner slogan/services/email, and CSS/JS animations. Return the complete corrected HTML document only.\n{owner_answers_global}\n{image_context[:4000]}\nIssues: {json.dumps(issues, ensure_ascii=False)[:3000]}\nHTML:\n{pages[filename][:28000]}"
-                repaired = _clean_html(await ai_service._generate_content(
-                    repair_prompt + "\n" + STUDIO_CLINERULES, response_mime_type="text/plain",
-                    feature_name="website_frontend_generation", preferred_provider="gemini",
-                    provider_order_override=CODE_PROVIDER_ORDER,
-                    request_timeout_seconds=60.0, max_local_model_attempts=2,
-                ))
-                if "</html>" in repaired.lower() and len(repaired) >= 600:
-                    pages[filename] = repaired
+                try:
+                    repaired = _clean_html(await ai_service._generate_content(
+                        repair_prompt + "\n" + STUDIO_CLINERULES, response_mime_type="text/plain",
+                        feature_name="website_frontend_generation", preferred_provider="gemini",
+                        provider_order_override=CODE_PROVIDER_ORDER,
+                        request_timeout_seconds=150.0, max_local_model_attempts=2,
+                    ))
+                    if "</html>" in repaired.lower() and len(repaired) >= 600:
+                        pages[filename] = repaired
+                except Exception as exc:
+                    logger.warning("SEO repair skipped for %s due to AI error: %s", filename, exc)
 
             is_framework = is_fullstack or bool(backend_files) or bool(react_files)
             fw_report = {}
@@ -2839,11 +2870,15 @@ Return JSON: {{\"summary\":\"...\",\"repair_pages\":[\"filename\"],\"findings\":
             audit_prompt = f"""You are the Testing & Audit Agent. Inspect the generated HTML for broken internal links, missing page-specific content, dead controls, invalid HTML structure, unsafe claims, and missing responsive/accessibility support. Verify index.html is a real homepage for the user's brief, never an About, Contact, or product-listing interior page. Flag browser-default/un-styled HTML, repetitive copy/cards, broken or Google search-result image URLs, and page layouts that ignore the design system. Return JSON only with keys passed (boolean), summary, findings (array of {{severity,page,finding}}), and repair_pages (array of filenames). Do not ask for or invent backend behavior.
 Input previews may be truncated in the middle for token efficiency; do not flag a page as incomplete purely because of middle truncation if the structure begins and ends properly with valid tags.
 Files: {json.dumps({k: (v if len(v) <= 6000 else f"{v[:3800]}\n<!-- ... [interior sections omitted for token efficiency; {len(v)} chars total] ... -->\n{v[-1800:]}") for k, v in pages.items()}, ensure_ascii=False)[:20000]}"""
-            audit = _parse_json(await ai_service._generate_content(
-                audit_prompt, response_mime_type="application/json", feature_name="testing_agent",
-                preferred_provider="groq", provider_order_override=ANALYSIS_PROVIDER_ORDER,
-                request_timeout_seconds=60.0, max_local_model_attempts=1,
-            ))
+            try:
+                audit = _parse_json(await ai_service._generate_content(
+                    audit_prompt, response_mime_type="application/json", feature_name="testing_agent",
+                    preferred_provider="groq", provider_order_override=ANALYSIS_PROVIDER_ORDER,
+                    request_timeout_seconds=60.0, max_local_model_attempts=1,
+                ))
+            except Exception as exc:
+                logger.warning("Testing agent review skipped due to AI error: %s", exc)
+                audit = {"passed": True, "summary": "Automated AI audit skipped; deterministic checks applied.", "findings": [], "repair_pages": []}
             repair_names = [n for n in audit.get("repair_pages", []) if n in pages]
             if not repair_names:
                 repair_names = list(dict.fromkeys(f.get("page") for f in audit.get("findings", []) if isinstance(f, dict) and f.get("severity") in {"critical", "warning"} and f.get("page") in pages))
@@ -2863,14 +2898,17 @@ Files: {json.dumps({k: (v if len(v) <= 6000 else f"{v[:3800]}\n<!-- ... [interio
                 if not re.search(r"<style\b|rel=[\"']stylesheet[\"']", pages[filename], re.IGNORECASE):
                     page_issues.append({"severity": "critical", "finding": "The page has no stylesheet. Add a complete, responsive visual design with intentional layout, typography, spacing and component styles."})
                 repair_prompt = f"You are the Frontend Dev Agent. Repair only the listed audit issues in this complete HTML file while preserving ALL user-uploaded <img> assets, exact owner slogan/services/email, and animations. Return the full corrected HTML document only. Original brief: {prompt[:100000]}.\n{owner_answers_global}\n{image_context[:4000]}\nApproved page plan: {json.dumps(next((p for p in page_list if p.get('filename') == filename), {}), ensure_ascii=False)[:1500]}. Sitemap: {json.dumps(page_list, ensure_ascii=False)[:2500]}. Issues: {json.dumps(page_issues, ensure_ascii=False)[:3000]}\nHTML:\n{pages[filename][:28000]}"
-                repaired = _clean_html(await ai_service._generate_content(
-                    repair_prompt + "\n" + STUDIO_CLINERULES, response_mime_type="text/plain",
-                    feature_name="website_frontend_generation", preferred_provider="gemini",
-                    provider_order_override=CODE_PROVIDER_ORDER,
-                    request_timeout_seconds=60.0, max_local_model_attempts=2,
-                ))
-                if "</html>" in repaired.lower() and len(repaired) >= 600:
-                    pages[filename] = repaired
+                try:
+                    repaired = _clean_html(await ai_service._generate_content(
+                        repair_prompt + "\n" + STUDIO_CLINERULES, response_mime_type="text/plain",
+                        feature_name="website_frontend_generation", preferred_provider="gemini",
+                        provider_order_override=CODE_PROVIDER_ORDER,
+                        request_timeout_seconds=150.0, max_local_model_attempts=2,
+                    ))
+                    if "</html>" in repaired.lower() and len(repaired) >= 600:
+                        pages[filename] = repaired
+                except Exception as exc:
+                    logger.warning("Audit repair skipped for %s due to AI error: %s", filename, exc)
 
             if "index.html" in pages and _wrong_homepage(pages["index.html"]):
                 logger.warning("Testing Agent noted homepage structure may resemble an interior page; proceeding with generated version.")
@@ -2919,14 +2957,17 @@ Issues: {json.dumps(issues, ensure_ascii=False)}
 HTML:
 {pages[filename][:24000]}
 {STUDIO_CLINERULES}"""
-                repaired = _clean_html(await ai_service._generate_content(
-                    reference_repair_prompt, response_mime_type="text/plain",
-                    feature_name="website_frontend_generation", preferred_provider="gemini",
-                    provider_order_override=CODE_PROVIDER_ORDER,
-                    request_timeout_seconds=60.0, max_local_model_attempts=2,
-                ))
-                if "</html>" in repaired.lower() and len(repaired) >= 600:
-                    pages[filename] = repaired
+                try:
+                    repaired = _clean_html(await ai_service._generate_content(
+                        reference_repair_prompt, response_mime_type="text/plain",
+                        feature_name="website_frontend_generation", preferred_provider="gemini",
+                        provider_order_override=CODE_PROVIDER_ORDER,
+                        request_timeout_seconds=150.0, max_local_model_attempts=2,
+                    ))
+                    if "</html>" in repaired.lower() and len(repaired) >= 600:
+                        pages[filename] = repaired
+                except Exception as exc:
+                    logger.warning("Reference repair skipped for %s due to AI error: %s", filename, exc)
 
             # ── Deterministic SEO and Open Graph Injection across all pages ──
             og_img = (stock_assets[0]["url"] if stock_assets else "")

@@ -602,8 +602,9 @@ class AIService:
                                 payload["model"] = alt_groq
                                 continue
                             if response.status_code == 413 or "tpm" in str(err_msg).lower():
-                                alt_groq = "openai/gpt-oss-20b" if "120b" in str(payload.get("model", "")) else "openai/gpt-oss-120b"
-                                safe_print(f"   ⚠️ [AI Service] Groq {payload.get('model')} hit token/TPM limit; falling back to high-capacity Groq model ({alt_groq})...")
+                                current_model = str(payload.get("model", ""))
+                                alt_groq = "llama-3.3-70b-versatile" if current_model != "llama-3.3-70b-versatile" else "openai/gpt-oss-20b"
+                                safe_print(f"   ⚠️ [AI Service] Groq {current_model} hit token/TPM limit; falling back to high-capacity Groq model ({alt_groq})...")
                                 payload["model"] = alt_groq
                                 continue
                             retry_match = re.search(r"try again in\s+([0-9]+(?:\.[0-9]+)?)\s*s", str(err_msg), re.IGNORECASE)
