@@ -1,4 +1,4 @@
-# AI Site Studio
+#  Site Studio
 
 > **AI-powered Website Template Marketplace** — Browse, preview with your own business info, customize via AI, purchase, and deploy professional website templates.
 
