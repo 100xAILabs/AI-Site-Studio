@@ -88,16 +88,71 @@ async def _refund_deployment_credits(db: AsyncSession, user: User, reservation) 
         logger.exception("Failed to refund deployment action credits for user %s", user.id)
 
 
-def _enqueue_deployment_pipeline(deployment_id: uuid.UUID, version_str: str) -> None:
-    """Persist long-running deployment work in Celery for worker recovery."""
+_IN_PROCESS_DEPLOY_TASKS: set = set()
+
+
+async def _run_deployment_in_process(deployment_id: uuid.UUID, version_str: str) -> None:
+    """Execute the real deployment pipeline in-process when no Celery worker is running."""
+    import asyncio
+    from sqlalchemy import update
+    from app.core.database import AsyncSessionLocal
+    from app.models.deployment import DeploymentLog
+
+    now = datetime.now(timezone.utc)
+    async with AsyncSessionLocal() as bg_db:
+        claim = await bg_db.execute(
+            update(Deployment)
+            .where(
+                Deployment.id == deployment_id,
+                Deployment.status == "queued",
+                Deployment.current_version == version_str,
+            )
+            .values(status="building", updated_at=now)
+        )
+        if claim.rowcount != 1:
+            await bg_db.rollback()
+            return
+        await bg_db.commit()
+
     try:
+        await DeploymentService.run_deployment_pipeline(deployment_id, version_str)
+    except Exception as exc:
+        logger.exception("In-process deployment pipeline failed for %s", deployment_id)
+        try:
+            async with AsyncSessionLocal() as err_db:
+                dep = await err_db.get(Deployment, deployment_id)
+                if dep and dep.status in ("queued", "building", "deploying"):
+                    dep.status = "failed"
+                    dep.logs = (dep.logs or "") + f"\n[{datetime.now(timezone.utc).strftime('%H:%M:%S')}] [ERROR] Deployment failed: {exc}\n"
+                    err_db.add(DeploymentLog(deployment_id=deployment_id, level="ERROR", message=f"Deployment failed: {exc}"))
+                    await err_db.commit()
+        except Exception:
+            logger.exception("Could not record failure state for deployment %s", deployment_id)
+
+
+def _enqueue_deployment_pipeline(deployment_id: uuid.UUID, version_str: str) -> None:
+    """Enqueue deployment work in Celery when a worker is online, else run in-process."""
+    import asyncio
+
+    try:
+        from app.core.celery_app import celery_app
         from app.tasks.deployment_tasks import run_deployment_pipeline
 
-        run_deployment_pipeline.apply_async(args=[str(deployment_id), version_str])
+        workers = celery_app.control.ping(timeout=0.35)
+        if workers:
+            run_deployment_pipeline.apply_async(args=[str(deployment_id), version_str])
+            return
+        logger.info("No active Celery workers detected; running deployment %s in-process.", deployment_id)
     except Exception:
-        # The recovery sweep picks up the still-queued database row if Redis or
-        # the broker is temporarily unavailable during request handling.
-        logger.exception("Deployment %s remains queued because enqueue failed", deployment_id)
+        logger.warning("Celery broker unavailable; falling back to in-process deployment for %s.", deployment_id)
+
+    try:
+        loop = asyncio.get_running_loop()
+        task = loop.create_task(_run_deployment_in_process(deployment_id, version_str))
+        _IN_PROCESS_DEPLOY_TASKS.add(task)
+        task.add_done_callback(_IN_PROCESS_DEPLOY_TASKS.discard)
+    except RuntimeError:
+        logger.exception("No running asyncio loop to execute deployment %s in-process.", deployment_id)
 
 
 def _is_platform_admin(user: User) -> bool:
@@ -2150,8 +2205,11 @@ async def get_deployment_full_details(
     # Logs (most recent 100)
     sorted_logs = sorted(
         deployment.deployment_logs,
-        key=lambda l: l.timestamp if l.timestamp else datetime.min,
-        reverse=True
+        key=lambda l: (
+            l.timestamp.replace(tzinfo=timezone.utc) if (l.timestamp and l.timestamp.tzinfo is None)
+            else (l.timestamp or datetime.min.replace(tzinfo=timezone.utc))
+        ),
+        reverse=True,
     )[:100]
     recent_logs = [
         {
@@ -2162,6 +2220,14 @@ async def get_deployment_full_details(
         }
         for log in sorted_logs
     ]
+    if not recent_logs and deployment.logs:
+        for idx, raw_line in enumerate(reversed([ln for ln in deployment.logs.splitlines() if ln.strip()][:100])):
+            recent_logs.append({
+                "id": f"raw-{idx}",
+                "level": "ERROR" if "[ERROR]" in raw_line else ("WARN" if "[WARN]" in raw_line else ("SUCCESS" if "[SUCCESS]" in raw_line else "INFO")),
+                "message": raw_line,
+                "timestamp": (deployment.updated_at or deployment.created_at).isoformat() if (deployment.updated_at or deployment.created_at) else None,
+            })
 
     # Versions
     versions = [

@@ -105,7 +105,7 @@ All templates generated, developed, or audited must strictly adhere to the follo
 
 *   **Frontend**: `npm run dev` (run from `frontend/`)
 *   **Backend Run**: `uvicorn app.main:app --reload --port 8000` (run from `backend/`)
-*   **Run Migrations**: `alembic upgrade head` (run from `backend/`)
+*   **Bootstrap or Upgrade Database**: `python -m app.bootstrap_database` (run from `backend/`)
 *   **Seed DB**: `python scripts/seed.py` (run from `backend/`)
 *   **Run Tests**: `pytest` (run from `backend/`)
 

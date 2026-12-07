@@ -133,7 +133,7 @@ async def purge_stale_telemetry_logs_async() -> int:
                 (AnalyticsEvent, AnalyticsEvent.created_at < tamper_cutoff),
                 (AIHistory, AIHistory.created_at < tamper_cutoff),
                 (DeploymentLog, DeploymentLog.timestamp < tamper_cutoff),
-                (SiteIncident, (SiteIncident.created_at < now - timedelta(days=365)) & SiteIncident.status.in_(("resolved", "dismissed"))),
+                (SiteIncident, SiteIncident.created_at < now - timedelta(days=365)),
             )
             for model, predicate in purge_targets:
                 result = await db.execute(delete(model).where(predicate))

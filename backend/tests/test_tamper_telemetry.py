@@ -31,8 +31,8 @@ async def test_receive_tamper_alert_endpoint(client: AsyncClient, db: AsyncSessi
     res = await db.execute(select(TamperAlert).where(TamperAlert.template_id == "saas-starter-123"))
     alert = res.scalar_one_or_none()
     assert alert is not None
-    assert alert.buyer_email == "violator@example.com"
-    assert alert.license_key == "LIC-STD-9988"
+    assert alert.buyer_email is None
+    assert alert.license_key is None
     assert alert.domain == "unauthorized-domain.com"
     assert alert.violation_type == "badge_element_deleted"
 

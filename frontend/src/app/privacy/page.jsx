@@ -109,8 +109,8 @@ export default function PrivacyPolicyPage() {
               details; transaction records may remain where needed for financial
               records or legal obligations. Preview sessions expire after 24
               hours. Tamper alerts, analytics, AI request records, and deployment
-              logs are scheduled for deletion after 180 days. Resolved site
-              incidents and free-form Studio build prompts/events are cleared or
+              logs are scheduled for deletion after 180 days. Site incident
+              reports and free-form Studio build prompts/events are cleared or
               pseudonymized after one year. Some operational or financial records
               may be retained longer when required by law.
             </p>

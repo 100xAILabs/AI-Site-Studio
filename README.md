@@ -71,8 +71,8 @@ python -m venv .venv
 source .venv/bin/activate    # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 
-# Run migrations
-alembic upgrade head
+# Initialize a fresh database or upgrade an existing database
+python -m app.bootstrap_database
 
 # Seed database (100 templates)
 python scripts/seed.py
@@ -107,12 +107,16 @@ POSTGRES_DB=ai_site_studio
 
 Also configure production credentials and URLs in `backend/.env`, including a
 strong `SECRET_KEY`, payment webhook secrets, storage, and the isolated user
-workload executor. Then build and start the production profile:
+workload executor. If Studio demos or builds use Docker, configure
+`STUDIO_DOCKER_HOST` in the project-root `.env` to point to a dedicated,
+rootless Docker runtime on a private, authenticated network. Do not point it at
+the host Docker daemon. The API and worker containers do not receive the host
+Docker socket. Then build and start the production profile:
 
 ```bash
 docker compose up -d postgres redis
 docker compose --profile production build
-docker compose --profile production run --rm --no-deps api alembic upgrade head
+docker compose --profile production run --rm --no-deps api python -m app.bootstrap_database
 docker compose --profile production up -d
 ```
 

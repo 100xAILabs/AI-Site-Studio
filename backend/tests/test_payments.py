@@ -112,6 +112,7 @@ async def test_complete_payment_flow(auth_client: AsyncClient, db: AsyncSession,
     # Mismatched amount webhook should fail (send $25.00 for a $49+ order)
     with patch("stripe.Webhook.construct_event") as mock_construct:
         mock_construct.return_value = {
+            "id": "evt_test_underpaid_1",
             "type": "payment_intent.succeeded",
             "data": {
                 "object": {
@@ -126,7 +127,7 @@ async def test_complete_payment_flow(auth_client: AsyncClient, db: AsyncSession,
         }
         webhook_res = await auth_client.post(
             "/api/v1/payment/webhook/stripe",
-            content=b"dummy_payload",
+            content=b"{}",
             headers={"stripe-signature": "dummy_sig"}
         )
         assert webhook_res.status_code == 400
@@ -143,6 +144,7 @@ async def test_complete_payment_flow(auth_client: AsyncClient, db: AsyncSession,
     # Successful webhook confirmation — use the exact order total (includes tax)
     with patch("stripe.Webhook.construct_event") as mock_construct:
         mock_construct.return_value = {
+            "id": "evt_test_paid_2",
             "type": "payment_intent.succeeded",
             "data": {
                 "object": {
@@ -157,7 +159,7 @@ async def test_complete_payment_flow(auth_client: AsyncClient, db: AsyncSession,
         }
         webhook_res = await auth_client.post(
             "/api/v1/payment/webhook/stripe",
-            content=b"dummy_payload",
+            content=b"{}",
             headers={"stripe-signature": "dummy_sig"}
         )
         assert webhook_res.status_code == 200
@@ -227,7 +229,8 @@ async def test_indian_buyer_can_use_razorpay_for_usd_listing(auth_client: AsyncC
     assert payload["currency"] == "INR"
     assert payload["amount"] == 49 * 95 * 100
 
-    payment = await db.scalar(select(Payment).where(Payment.order_id == order_id))
+    import uuid
+    payment = await db.scalar(select(Payment).where(Payment.order_id == uuid.UUID(order_id)))
     assert payment is not None
     assert payment.gateway == PaymentGateway.RAZORPAY
     assert payment.currency == "INR"

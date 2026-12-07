@@ -42,6 +42,7 @@ jobs:
         with:
           python-version: '3.12'
           cache: 'pip'
+          cache-dependency-path: backend/requirements*.txt
 
       - name: Install backend dependencies
         run: |
@@ -54,6 +55,7 @@ jobs:
         run: createdb -h localhost -U postgres ai_site_studio_commerce_test
 
       - name: Run Backend Pytest Suite
+        working-directory: backend
         env:
           DATABASE_URL: postgresql+asyncpg://postgres:postgrespassword@localhost:5432/ai_site_studio_test
           COMMERCE_DATABASE_URL: postgresql+asyncpg://postgres:postgrespassword@localhost:5432/ai_site_studio_commerce_test
@@ -61,7 +63,7 @@ jobs:
           ENVIRONMENT: test
           SECRET_KEY: test-secret-key-for-continuous-integration-must-be-long-enough-32-chars
         run: |
-          pytest backend/tests -v
+          pytest tests -v
 
   frontend-build:
     runs-on: ubuntu-latest

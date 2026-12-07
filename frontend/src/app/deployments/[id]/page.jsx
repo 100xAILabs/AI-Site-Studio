@@ -703,6 +703,16 @@ export default function DeployedWebsiteDetailsPage() {
     }
   }, [deploymentId]);
 
+  useEffect(() => {
+    if (!deploymentId) return;
+    const status = String(siteData?.status || "").toLowerCase();
+    if (!["queued", "building", "deploying"].includes(status)) return;
+    const pollId = setInterval(() => {
+      fetchDeploymentDetails(true);
+    }, 2000);
+    return () => clearInterval(pollId);
+  }, [deploymentId, siteData?.status]);
+
   // Copy Live URL
   const handleCopyUrl = (url) => {
     if (!url) return;

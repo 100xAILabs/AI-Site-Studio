@@ -796,9 +796,8 @@ async def update_creator_profile(
     current_user.creator_store_slug = clean_slug
     current_user.creator_tagline = data.tagline.strip() if data.tagline else None
     current_user.creator_bio = data.bio.strip() if data.bio else None
-    current_user.creator_support_email = (
-        data.support_email.strip() if data.support_email else current_user.email
-    )
+    if data.support_email is not None:
+        current_user.creator_support_email = data.support_email.strip() or None
     current_user.creator_website = data.website.strip() if data.website else None
     current_user.creator_logo_url = data.logo_url.strip() if data.logo_url else current_user.avatar_url
     current_user.creator_banner_url = data.banner_url.strip() if data.banner_url else None

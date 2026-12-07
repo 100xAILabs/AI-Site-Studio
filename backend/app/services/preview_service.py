@@ -3,10 +3,16 @@ Preview service — generates watermarked preview images using Pillow.
 """
 
 import io
+import asyncio
+import http.client
+import ipaddress
+import socket
+import ssl
 import uuid
 import textwrap
 from datetime import datetime, timezone, timedelta
 from typing import Optional
+from urllib.parse import urlsplit, urlunsplit
 
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,6 +21,115 @@ from app.core.config import settings
 from app.core.storage import storage
 from app.models.preview_session import PreviewSession
 from app.repositories.template_repo import TemplateRepository
+
+
+_MAX_PREVIEW_IMAGE_BYTES = 10 * 1024 * 1024
+_PREVIEW_FETCH_TIMEOUT_SECONDS = 10
+
+
+def _resolve_public_ips(hostname: str, port: int) -> list[str]:
+    try:
+        results = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+    except socket.gaierror as exc:
+        raise ValueError("Could not resolve thumbnail hostname.") from exc
+
+    addresses = list(dict.fromkeys(result[4][0] for result in results))
+    if not addresses:
+        raise ValueError("Thumbnail hostname resolved to no addresses.")
+
+    for address in addresses:
+        parsed_address = ipaddress.ip_address(address)
+        if not parsed_address.is_global:
+            raise ValueError("SSRF blocked: thumbnail host resolved to a non-public address.")
+    return addresses
+
+
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, host: str, port: int, connect_ip: str):
+        super().__init__(host, port, timeout=_PREVIEW_FETCH_TIMEOUT_SECONDS)
+        self.connect_ip = connect_ip
+
+    def connect(self) -> None:
+        self.sock = socket.create_connection((self.connect_ip, self.port), self.timeout)
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, host: str, port: int, connect_ip: str):
+        super().__init__(host, port, timeout=_PREVIEW_FETCH_TIMEOUT_SECONDS, context=ssl.create_default_context())
+        self.connect_ip = connect_ip
+
+    def connect(self) -> None:
+        raw_socket = socket.create_connection((self.connect_ip, self.port), self.timeout)
+        try:
+            self.sock = self._context.wrap_socket(raw_socket, server_hostname=self.host)
+        except Exception:
+            raw_socket.close()
+            raise
+
+
+def _fetch_public_image(url: str) -> bytes:
+    if "\r" in url or "\n" in url:
+        raise ValueError("Invalid thumbnail URL.")
+
+    parsed = urlsplit(url)
+    scheme = parsed.scheme.lower()
+    if scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
+        raise ValueError("Invalid thumbnail URL.")
+
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("Invalid thumbnail URL port.") from exc
+    if port is None:
+        port = 443 if scheme == "https" else 80
+    if not 1 <= port <= 65535:
+        raise ValueError("Invalid thumbnail URL port.")
+
+    hostname = parsed.hostname.rstrip(".")
+    try:
+        hostname = hostname.encode("idna").decode("ascii")
+    except UnicodeError as exc:
+        raise ValueError("Invalid thumbnail hostname.") from exc
+
+    addresses = _resolve_public_ips(hostname, port)
+    request_target = urlunsplit(("", "", parsed.path or "/", parsed.query, ""))
+
+    last_error: Exception | None = None
+    for address in addresses:
+        connection = (
+            _PinnedHTTPSConnection(hostname, port, address)
+            if scheme == "https"
+            else _PinnedHTTPConnection(hostname, port, address)
+        )
+        try:
+            connection.request(
+                "GET",
+                request_target,
+                headers={
+                    "Accept": "image/*",
+                    "Accept-Encoding": "identity",
+                    "Connection": "close",
+                },
+            )
+            response = connection.getresponse()
+            if response.status != 200:
+                raise ValueError("Thumbnail server returned an unsuccessful response.")
+            content_type = (response.getheader("Content-Type") or "").split(";", 1)[0].strip().lower()
+            if not content_type.startswith("image/"):
+                raise ValueError("Thumbnail server did not return an image.")
+
+            image_bytes = response.read(_MAX_PREVIEW_IMAGE_BYTES + 1)
+            if len(image_bytes) > _MAX_PREVIEW_IMAGE_BYTES:
+                raise ValueError("Thumbnail image exceeds the allowed size.")
+            if not image_bytes:
+                raise ValueError("Thumbnail server returned an empty image.")
+            return image_bytes
+        except (OSError, http.client.HTTPException) as exc:
+            last_error = exc
+        finally:
+            connection.close()
+
+    raise ValueError("Could not fetch thumbnail from its validated public address.") from last_error
 
 
 class PreviewService:
@@ -115,35 +230,7 @@ class PreviewService:
         For Phase 1: applies watermark to the template thumbnail.
         Phase 2 will use headless browser screenshot of actual rendered template.
         """
-        import httpx
-        import socket
-        import ipaddress
-        import asyncio
-        from urllib.parse import urlparse
-
-        parsed = urlparse(template_thumbnail_url)
-        if parsed.scheme not in ("http", "https"):
-            raise ValueError(f"Invalid URL scheme: {parsed.scheme}")
-
-        hostname = parsed.hostname
-        if not hostname:
-            raise ValueError("Invalid URL hostname")
-
-        # Resolve DNS and block private / loopback IP addresses (anti-SSRF guard)
-        try:
-            addr_info = socket.getaddrinfo(hostname, parsed.port or (443 if parsed.scheme == "https" else 80))
-            for _, _, _, _, sockaddr in addr_info:
-                ip_str = sockaddr[0]
-                ip_obj = ipaddress.ip_address(ip_str)
-                if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved or ip_obj.is_multicast:
-                    raise ValueError(f"SSRF blocked: target IP {ip_str} is within a restricted network.")
-        except socket.gaierror as e_dns:
-            raise ValueError(f"Could not resolve thumbnail hostname: {e_dns}")
-
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.get(template_thumbnail_url)
-            resp.raise_for_status()
-            image_bytes = resp.content
+        image_bytes = await asyncio.to_thread(_fetch_public_image, template_thumbnail_url)
 
         # Apply watermark in thread worker without baking user email into public thumbnail
         watermarked = await asyncio.to_thread(self.apply_watermark, image_bytes, user_email=None)

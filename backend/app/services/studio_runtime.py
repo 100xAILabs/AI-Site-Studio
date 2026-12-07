@@ -53,13 +53,14 @@ class StudioRuntime:
             details = str(exc).lower()
             if isinstance(exc, PermissionError) or "permission denied" in details or "access is denied" in details:
                 message = (
-                    "Docker Engine denied access to this backend. Run the API with a Windows account allowed to use Docker Desktop, "
-                    "or run it through Docker Compose with the Docker socket accessible. No demo session was created."
+                    "The configured isolated Docker runtime denied access. Configure DOCKER_HOST and its credentials for a "
+                    "dedicated rootless runtime; host Docker sockets are intentionally not mounted into the API. No demo session was created."
                 )
             else:
                 message = (
-                    "Docker Engine is unavailable to this backend. Start Docker Desktop and make its engine accessible to the API, "
-                    "or configure a remote sandbox provider. No demo session was created."
+                    "The isolated Docker runtime is unavailable. Configure DOCKER_HOST for a dedicated rootless runtime or "
+                    "configure a remote sandbox provider. Host Docker sockets are intentionally not mounted into the API. "
+                    "No demo session was created."
                 )
             raise StudioRuntimeError(
                 message

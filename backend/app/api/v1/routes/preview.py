@@ -8850,6 +8850,7 @@ async def serve_live_preview(
           const exitEndpoint = '/api/v1/preview/demo/session/end?session_token=' + encodeURIComponent(sToken) + '&template_id=' + encodeURIComponent(tId);
 
           function sendExitBeacon(why) {{
+            if (!sToken) return;
             try {{
               const fullUrl = exitEndpoint + '&reason=' + encodeURIComponent(why || 'tab_closed');
               if (navigator.sendBeacon) {{

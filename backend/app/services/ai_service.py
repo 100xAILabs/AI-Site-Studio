@@ -197,7 +197,12 @@ def robust_json_loads(text: str) -> Any:
             except json.JSONDecodeError:
                 pass
 
-        logger.error(f"Failed to parse JSON even after repairs: {e}. Raw input: {text}")
+        logger.error(
+            "Failed to parse JSON after repairs (reason=%s, position=%s, input_chars=%s).",
+            e.msg,
+            e.pos,
+            len(text),
+        )
         raise e
 
 # Feature-specific model mapping based on user requirements.

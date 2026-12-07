@@ -2167,7 +2167,7 @@ Make the site distinctive, polished, responsive, and visibly animated with a coh
                 raise ValueError("A Studio build is already initializing for this account. Please wait a moment.")
             logger.info("Superseding previous build lock for user %s (lock age=%.1fs)", user_key, elapsed_lock)
         self._active_user_generations[user_key] = now_ts
-        print(f"🚀 [Studio Service] Starting generation for user {user_key} | prompt='{prompt[:50]}...' | stack={stack}", flush=True)
+        logger.info("Starting Studio generation (stack=%s, prompt_chars=%d).", stack, len(prompt))
         try:
             yield status("planning", "completed", "Using your reviewed build prompt directly as the source of truth.")
             identity_fidelity_note = _identity_fidelity_note(prompt, answers)

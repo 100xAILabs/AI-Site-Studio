@@ -24,7 +24,7 @@ from app.services.security_scanner import security_scanner
 from app.core.database import AsyncSessionLocal
 from app.models.deployment import Deployment, DeploymentLog, Domain
 from app.models.hosting_subscription import HostingSubscription
-from sqlalchemy import select, func
+from sqlalchemy import select, func, or_
 
 router = APIRouter(tags=["Tenant Workload Sites"])
 
@@ -413,6 +413,8 @@ async def serve_tenant_workload(
         deployment = None
         try:
             async with AsyncSessionLocal() as session:
+                is_platform_subdomain = clean_identifier.endswith((".site-studio.live", ".aisitestudio.com", ".site-studio.cloud"))
+                platform_prefix = clean_identifier.split(".")[0] if is_platform_subdomain else ""
                 host_conditions = [Deployment.subdomain == clean_identifier]
                 if is_platform_subdomain:
                     host_conditions.append(Deployment.subdomain == platform_prefix)
@@ -424,7 +426,7 @@ async def serve_tenant_workload(
                         Domain.verification_status == "verified",
                         ((Domain.domain_type != "purchased") | (Domain.registrar_status.in_(["active", "completed", "registered"]))),
                     ).exists())
-                stmt = select(Deployment).where(*host_conditions).limit(1)
+                stmt = select(Deployment).where(or_(*host_conditions)).limit(1)
                 res = await session.execute(stmt)
                 deployment = res.scalar_one_or_none()
                 if deployment and (
@@ -509,7 +511,9 @@ async def serve_tenant_workload(
                                 "</div></body></html>",
                                 status_code=402,
                             )
-        except Exception:
+        except Exception as site_res_err:
+            import logging
+            logging.getLogger(__name__).exception("site_router deployment resolution error for %s: %s", site_identifier, site_res_err)
             from app.core.config import settings
             if settings.ENVIRONMENT == "production":
                 return HTMLResponse("Hosting status is temporarily unavailable.", status_code=503)

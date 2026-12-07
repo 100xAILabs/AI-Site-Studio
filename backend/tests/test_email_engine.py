@@ -247,17 +247,20 @@ async def test_api_newsletter_subscription():
 
 
 @pytest.mark.asyncio
-async def test_api_verify_config():
+async def test_api_verify_config(admin_client: AsyncClient):
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        res = await ac.get("/api/v1/email/verify-config")
-        assert res.status_code == 200
-        data = res.json()
-        assert "active_provider" in data
-        assert "providers" in data
-        assert "resend" in data["providers"]
-        assert "brevo" in data["providers"]
-        assert "smtp" in data["providers"]
+        unauth_res = await ac.get("/api/v1/email/verify-config")
+        assert unauth_res.status_code == 401
+
+    res = await admin_client.get("/api/v1/email/verify-config")
+    assert res.status_code == 200
+    data = res.json()
+    assert "active_provider" in data
+    assert "providers" in data
+    assert "resend" in data["providers"]
+    assert "brevo" in data["providers"]
+    assert "smtp" in data["providers"]
 
 
 # ==============================================================================
@@ -334,9 +337,10 @@ async def test_motel_room_availability_inquiry_with_phone_and_custom_destination
         # Check mock sent messages to verify exact destination and content
         adapter = email_engine.get_adapter()
         assert isinstance(adapter, ConsoleMockEmailAdapter)
-        matching = [m for m in adapter.sent_messages if "reservations@sunrisemotel.com" in m.to]
+        matching = [m for m in adapter.sent_messages if "[Sunrise Bay Motel] New Inquiry:" in m.subject]
         assert len(matching) >= 1
         admin_email = matching[-1]
+        assert "reservations@sunrisemotel.com" not in admin_email.to
         assert "Sunrise Bay Motel" in admin_email.subject
         assert "David Miller" in admin_email.html_body
         assert "tel:+15558392001" in admin_email.html_body
