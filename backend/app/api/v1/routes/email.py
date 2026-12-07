@@ -10,7 +10,7 @@ Includes:
 
 import logging
 from typing import Dict, Any
-from fastapi import APIRouter, HTTPException, Request, status, Depends
+from fastapi import APIRouter, HTTPException, Request, Response, status, Depends
 from app.schemas.email import (
     ContactSubmissionRequest,
     ContactSubmissionResponse,
@@ -33,9 +33,21 @@ logger = logging.getLogger("app.api.v1.routes.email")
 router = APIRouter(tags=["Email & Contact System"])
 
 
+_PUBLIC_CORS_HEADERS = {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "POST, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type",
+}
+
+
 def _get_client_ip(request: Request) -> str:
     from app.core.request_utils import get_client_ip
     return get_client_ip(request)
+
+
+@router.options("/contact", include_in_schema=False)
+async def contact_preflight():
+    return Response(status_code=204, headers=_PUBLIC_CORS_HEADERS)
 
 
 @router.post(
@@ -45,7 +57,8 @@ def _get_client_ip(request: Request) -> str:
     summary="Submit Contact Inquiry",
     description="Submits a contact form inquiry with spam protection, rate limiting, and dual email notification.",
 )
-async def submit_contact_form(payload: ContactSubmissionRequest, request: Request):
+async def submit_contact_form(payload: ContactSubmissionRequest, request: Request, response: Response):
+    response.headers.update(_PUBLIC_CORS_HEADERS)
     client_ip = _get_client_ip(request)
 
     # 1. Anti-Spam Honeypot & Velocity Check
@@ -97,6 +110,11 @@ async def submit_contact_form(payload: ContactSubmissionRequest, request: Reques
     )
 
 
+@router.options("/newsletter", include_in_schema=False)
+async def newsletter_preflight():
+    return Response(status_code=204, headers=_PUBLIC_CORS_HEADERS)
+
+
 @router.post(
     "/newsletter",
     response_model=NewsletterSubscriptionResponse,
@@ -104,7 +122,8 @@ async def submit_contact_form(payload: ContactSubmissionRequest, request: Reques
     summary="Subscribe to Newsletter",
     description="Subscribes an email to the newsletter and sends a confirmation email.",
 )
-async def subscribe_newsletter(payload: NewsletterSubscriptionRequest, request: Request):
+async def subscribe_newsletter(payload: NewsletterSubscriptionRequest, request: Request, response: Response):
+    response.headers.update(_PUBLIC_CORS_HEADERS)
     client_ip = _get_client_ip(request)
 
     # 1. Anti-Spam Check

@@ -81,11 +81,11 @@ export const PLANS = {
     name: "Extreme Plan",
     badge: "⚡ Extreme — Full Platform Power",
     badgeType: "agency",
-    description: "Maximum scale: 1,000 AI credits, 3 hosted production sites included, 3 Auto-Heal slots, and domain subsidy.",
+    description: "Maximum scale: 500 Studio credits, 3 hosted production sites included, 3 Auto-Heal slots, and domain subsidy.",
     monthlyPrice: 50,
     annualPrice: 500,
     annualEffectiveMonthly: 41.67,
-    tokensIncluded: 1000,
+    tokensIncluded: 500,
     deploymentsIncluded: 999, // Fair use project slots
     deploymentTrialDays: null,
     includedHostedSites: 3,
@@ -98,7 +98,7 @@ export const PLANS = {
     backupRetentionDays: 30,
     features: [
       { text: "Exclusive Marketplace Retailer License: Sell & retail your AI-generated websites directly to global buyers", highlight: true, icon: "ai" },
-      { text: "1,000 Site Studio AI Credits / billing month included", highlight: true, icon: "ai" },
+      { text: "500 Studio Credits / billing month included", highlight: true, icon: "ai" },
       { text: "3 Active Hosted Websites included in plan (No separate hosting charges)", highlight: true },
       { text: "Custom Domain connections for up to 3 included hosted sites", highlight: true },
       { text: "1 Free Custom Domain credit up to $15 for 1st year (Annual billing)", highlight: true },

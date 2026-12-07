@@ -130,7 +130,7 @@ export default function MarketplaceRetailHub({
             </div>
             <div className="p-3.5 rounded-xl bg-white border border-zinc-200 space-y-1 shadow-xs">
               <Zap className="w-4 h-4 text-emerald-400" />
-              <h6 className="text-xs font-bold text-foreground">1,000 AI Credits / Mo</h6>
+              <h6 className="text-xs font-bold text-foreground">500 Studio Credits / Mo</h6>
               <p className="text-[11px] text-muted-foreground">Continuous compute power to synthesize complete multi-page websites.</p>
             </div>
             <div className="p-3.5 rounded-xl bg-white border border-zinc-200 space-y-1 shadow-xs">

@@ -22,9 +22,6 @@ _FRESH_DATABASE_INDEXES = (
     "CREATE INDEX IF NOT EXISTS ix_deployment_logs_timestamp ON deployment_logs (timestamp)",
     "CREATE INDEX IF NOT EXISTS ix_site_incidents_created_at ON site_incidents (created_at)",
     "CREATE INDEX IF NOT EXISTS ix_studio_builds_finished_at ON studio_builds (finished_at)",
-    "CREATE UNIQUE INDEX IF NOT EXISTS uq_payments_captured_gateway_payment_id "
-    "ON payments (gateway_payment_id) WHERE gateway_payment_id IS NOT NULL "
-    "AND lower(status) IN ('captured', 'paid', 'succeeded')",
 )
 
 _RLS_TABLES = (
@@ -60,6 +57,29 @@ async def _initialize_fresh_database() -> None:
             await connection.execute(text(statement))
 
         if connection.dialect.name == "postgresql":
+            enum_res = await connection.execute(text(
+                "SELECT enumlabel FROM pg_enum e "
+                "JOIN pg_type t ON e.enumtypid = t.oid "
+                "WHERE t.typname = 'paymentstatus'"
+            ))
+            captured_labels = [
+                lbl for lbl in enum_res.scalars().all()
+                if str(lbl).lower() in ("captured", "paid", "succeeded")
+            ]
+            if captured_labels:
+                quoted = ", ".join(f"'{lbl}'" for lbl in captured_labels)
+                await connection.execute(text(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS uq_payments_captured_gateway_payment_id "
+                    f"ON payments (gateway_payment_id) WHERE gateway_payment_id IS NOT NULL AND status IN ({quoted})"
+                ))
+        else:
+            await connection.execute(text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_payments_captured_gateway_payment_id "
+                "ON payments (gateway_payment_id) WHERE gateway_payment_id IS NOT NULL "
+                "AND lower(status) IN ('captured', 'paid', 'succeeded')"
+            ))
+
+        if connection.dialect.name == "postgresql":
             for table in _RLS_TABLES:
                 await connection.execute(text(f'ALTER TABLE public."{table}" ENABLE ROW LEVEL SECURITY'))
             await connection.execute(text("""
@@ -83,20 +103,24 @@ def _alembic_config() -> Config:
 
 
 async def bootstrap_database() -> None:
+    has_alembic_version = False
     async with engine.connect() as connection:
         existing_tables = await connection.run_sync(_table_names)
+        if "alembic_version" in existing_tables:
+            res = await connection.execute(text("SELECT version_num FROM alembic_version LIMIT 1"))
+            has_alembic_version = res.first() is not None
 
     config = _alembic_config()
-    if not existing_tables or existing_tables == {"alembic_version"}:
+    if not existing_tables or existing_tables == {"alembic_version"} or not has_alembic_version:
         await _initialize_fresh_database()
         await engine.dispose()
-        # Fresh databases are created from current ORM metadata. Stamp every
-        # migration head so future runs apply only migrations added afterward.
-        command.stamp(config, "heads")
-        print("Fresh database initialized from current models and stamped at all Alembic heads.")
+        # Fresh or previously unstamped databases are synced with current ORM metadata
+        # and indexes, then stamped at all heads so future migrations apply cleanly.
+        await asyncio.to_thread(command.stamp, config, "heads")
+        print("Database initialized/synced from current models and stamped at all Alembic heads.")
     else:
         await engine.dispose()
-        command.upgrade(config, "heads")
+        await asyncio.to_thread(command.upgrade, config, "heads")
         print("Existing database upgraded to all Alembic heads.")
 
     from app.core.commerce_database import init_commerce_db

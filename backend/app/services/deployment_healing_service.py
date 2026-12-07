@@ -6,7 +6,6 @@ Handles file tree traversal, safe file reading/writing, and autonomous AI Site D
 import os
 import uuid
 import tempfile
-import shutil
 import mimetypes
 from pathlib import Path
 from datetime import datetime, timezone
@@ -14,6 +13,7 @@ from typing import Dict, Any, List, Optional, Tuple
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.safe_copy import copytree_without_symlinks
 from app.models.deployment import Deployment, DeploymentLog
 from app.models.incident import SiteIncident
 from app.services.ai_service import ai_service
@@ -70,7 +70,7 @@ class DeploymentHealingService:
             if snapshot_dir.exists():
                 return False
             os.makedirs(snapshot_dir.parent, exist_ok=True)
-            shutil.copytree(current_dir, snapshot_dir)
+            copytree_without_symlinks(current_dir, snapshot_dir)
             return True
         except Exception:
             return False

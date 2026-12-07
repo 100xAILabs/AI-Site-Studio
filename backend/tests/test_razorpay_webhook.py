@@ -400,7 +400,7 @@ async def test_razorpay_webhook_subscription_lifecycle(client: AsyncClient, db: 
     assert user.is_pro_subscriber is True
     # Subscription credits replace the previous subscription/free allowance;
     # separately purchased credits are preserved in purchased_ai_credits.
-    assert user.ai_credits == 1000
+    assert user.ai_credits == 500
     assert user.purchased_ai_credits == 0
 
     # 2. subscription.cancelled event

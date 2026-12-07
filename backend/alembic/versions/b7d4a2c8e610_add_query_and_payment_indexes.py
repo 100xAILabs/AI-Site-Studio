@@ -21,7 +21,7 @@ def upgrade() -> None:
     bind = op.get_bind()
     duplicate_payment = bind.execute(sa.text(
         "SELECT gateway_payment_id FROM payments WHERE gateway_payment_id IS NOT NULL "
-        "AND lower(status) IN ('captured', 'paid', 'succeeded') "
+        "AND lower(CAST(status AS TEXT)) IN ('captured', 'paid', 'succeeded') "
         "GROUP BY gateway_payment_id HAVING count(*) > 1 LIMIT 1"
     )).first()
     if duplicate_payment:
@@ -37,11 +37,29 @@ def upgrade() -> None:
         ("ix_studio_builds_finished_at", "studio_builds", "finished_at"),
     ):
         op.execute(sa.text(f"CREATE INDEX IF NOT EXISTS {name} ON {table} ({column})"))
-    op.execute(sa.text(
-        "CREATE UNIQUE INDEX IF NOT EXISTS uq_payments_captured_gateway_payment_id "
-        "ON payments (gateway_payment_id) WHERE gateway_payment_id IS NOT NULL "
-        "AND lower(status) IN ('captured', 'paid', 'succeeded')"
-    ))
+
+    if bind.dialect.name == "postgresql":
+        enum_rows = bind.execute(sa.text(
+            "SELECT enumlabel FROM pg_enum e "
+            "JOIN pg_type t ON e.enumtypid = t.oid "
+            "WHERE t.typname = 'paymentstatus'"
+        )).scalars().all()
+        captured_labels = [
+            lbl for lbl in enum_rows
+            if str(lbl).lower() in ("captured", "paid", "succeeded")
+        ]
+        if captured_labels:
+            quoted = ", ".join(f"'{lbl}'" for lbl in captured_labels)
+            op.execute(sa.text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_payments_captured_gateway_payment_id "
+                f"ON payments (gateway_payment_id) WHERE gateway_payment_id IS NOT NULL AND status IN ({quoted})"
+            ))
+    else:
+        op.execute(sa.text(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_payments_captured_gateway_payment_id "
+            "ON payments (gateway_payment_id) WHERE gateway_payment_id IS NOT NULL "
+            "AND lower(status) IN ('captured', 'paid', 'succeeded')"
+        ))
 
 
 def downgrade() -> None:

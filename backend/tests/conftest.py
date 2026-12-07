@@ -123,9 +123,18 @@ def invalidate_fast_catalog():
 @pytest.fixture(autouse=True)
 async def setup_db():
     """Create and drop all database tables per test to ensure total isolation."""
+    from app.core.commerce_database import CommerceBase, commerce_engine
+    import app.models.commerce  # noqa: F401 -- register store_customers on CommerceBase.metadata
+
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+    if commerce_engine is not None:
+        async with commerce_engine.begin() as c_conn:
+            await c_conn.run_sync(CommerceBase.metadata.create_all)
     yield
+    if commerce_engine is not None:
+        async with commerce_engine.begin() as c_conn:
+            await c_conn.run_sync(CommerceBase.metadata.drop_all)
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
 

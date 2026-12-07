@@ -47,22 +47,7 @@ body::before {
   background-size: 380px 220px !important;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='380' height='220' viewBox='0 0 380 220'%3E%3Cdefs%3E%3ClinearGradient id='wmGrad' x1='0%25' y1='0%25' x2='100%25' y2='100%25'%3E%3Cstop offset='0%25' stop-color='%236366f1' stop-opacity='0.08' /%3E%3Cstop offset='100%25' stop-color='%238b5cf6' stop-opacity='0.04' /%3E%3C/linearGradient%3E%3C/defs%3E%3Cg transform='rotate(-26 190 110)'%3E%3Ctext x='190' y='98' text-anchor='middle' fill='url(%23wmGrad)' stroke='%23ffffff' stroke-width='0.4' stroke-opacity='0.11' font-family='system-ui,-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif' font-weight='800' font-size='20' letter-spacing='3'%3EAI SITE STUDIO%3C/text%3E%3Ctext x='190' y='124' text-anchor='middle' fill='%2394a3b8' fill-opacity='0.07' stroke='%23ffffff' stroke-width='0.3' stroke-opacity='0.08' font-family='system-ui,-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif' font-weight='700' font-size='10.5' letter-spacing='2'%3E%E2%80%A2 PREVIEW ONLY %E2%80%A2 STANDARD LICENSE %E2%80%A2%3C/text%3E%3C/g%3E%3C/svg%3E") !important;
   opacity: 0.82 !important;
-  animation: siteStudioWatermarkDrift 55s linear infinite !important;
-  will-change: background-position !important;
-}
-
-@keyframes siteStudioWatermarkDrift {
-  0% {
-    background-position: 0 0;
-  }
-  100% {
-    background-position: 380px 220px;
-  }
-}
-
-/* Smooth scrolling enabled globally for anchor navigation */
-html {
-  scroll-behavior: smooth !important;
+  transform: translateZ(0) !important;
 }
 
 /* 2. Sleek Floating Bottom-Right Watermark & Purchase Badge */
@@ -74,16 +59,13 @@ html {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif !important;
   box-shadow: 0 12px 36px -6px rgba(0, 0, 0, 0.55), 0 0 20px rgba(99, 102, 241, 0.22) !important;
   border-radius: 9999px !important;
-  background: rgba(13, 17, 23, 0.78) !important;
-  backdrop-filter: blur(16px) saturate(180%) !important;
-  -webkit-backdrop-filter: blur(16px) saturate(180%) !important;
+  background: rgba(13, 17, 23, 0.92) !important;
   border: 1px solid rgba(255, 255, 255, 0.15) !important;
   padding: 5px 6px 5px 14px !important;
   display: flex !important;
   align-items: center !important;
   pointer-events: auto !important;
-  transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1) !important;
-  animation: siteStudioBadgeFloat 4s ease-in-out infinite alternate !important;
+  transition: transform 0.2s ease, opacity 0.2s ease !important;
 }
 
 @keyframes siteStudioBadgeFloat {

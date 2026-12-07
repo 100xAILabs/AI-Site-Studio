@@ -621,7 +621,7 @@ export default function Checkout() {
       title: isPro ? "Pro Creator Subscription Plan" : "Extreme Plan Subscription",
       subtitle: isPro
         ? `150 Automation Credits / mo · 3 Live Deployments · 1 Site Auto-Heal · 40% Token Discount (${isAnnual ? "Billed Annually ($190/yr)" : "$19.00 / month"})`
-        : `1,000 Automation Credits / mo · 3 Included Hosted Sites · 3 Auto-Heal Sites · Template Reselling (${isAnnual ? "Billed Annually ($500/yr)" : "$50.00 / month"})`,
+        : `500 Automation Credits / mo · 3 Included Hosted Sites · 3 Auto-Heal Sites · Template Reselling (${isAnnual ? "Billed Annually ($500/yr)" : "$50.00 / month"})`,
       price: totalPrice,
       monthlyPrice: monthlyRate,
       badge: isPro ? "Pro Creator plan" : "Extreme plan",

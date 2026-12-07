@@ -16,6 +16,7 @@ import uuid
 import logging
 
 from app.core.config import settings
+from app.core.safe_copy import copytree_without_symlinks
 
 logger = logging.getLogger(__name__)
 
@@ -111,11 +112,11 @@ async def sync_deployment_artifact(
         version_dir.parent.mkdir(parents=True, exist_ok=True)
         if version_dir.exists():
             shutil.rmtree(version_dir, ignore_errors=True)
-        shutil.copytree(temp_stage, version_dir)
+        copytree_without_symlinks(temp_stage, version_dir)
 
         # Atomic switch current
         current_stage = site_dir / f".current-stage-{uuid.uuid4().hex}"
-        shutil.copytree(version_dir, current_stage)
+        copytree_without_symlinks(version_dir, current_stage)
 
         # Replace current_dir
         if current_dir.exists():

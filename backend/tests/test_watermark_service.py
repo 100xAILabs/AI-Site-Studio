@@ -70,7 +70,7 @@ def test_runtime_and_css_generation():
 
     core_css = generate_core_css()
     assert ".site-studio-embedded-watermark" in core_css
-    assert "backdrop-filter" in core_css
+    assert "transform: translateZ(0)" in core_css
 
 
 def test_license_pages_generation():

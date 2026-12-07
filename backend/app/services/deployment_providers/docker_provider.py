@@ -192,12 +192,18 @@ volumes:
 
         p_source = Path(source_path)
 
+        # Normalize and contain output_dir inside the project root
+        clean_out_dir = str(output_dir or "dist").strip().replace("\\", "/").lstrip("/")
+        if not clean_out_dir or ".." in Path(clean_out_dir).parts:
+            clean_out_dir = "dist"
+
         # 1. Compile frontend assets if frontend project exists
         fe_dir = p_source / "frontend" if (p_source / "frontend").is_dir() else p_source
         if (fe_dir / "package.json").exists():
             logs.append("📦 Building frontend SPA distribution...")
             # Detect existing dist or stage
-            dist_dir = fe_dir / output_dir if (fe_dir / output_dir).is_dir() else fe_dir / "dist"
+            candidate_dist = (fe_dir / clean_out_dir).resolve()
+            dist_dir = candidate_dist if (candidate_dist.is_relative_to(fe_dir.resolve()) and candidate_dist.is_dir()) else fe_dir / "dist"
             if not dist_dir.is_dir():
                 # Run build script if needed or create clean static fallback
                 logs.append("   Compiling static bundle...")
@@ -224,12 +230,17 @@ volumes:
             logs.append("✓ Packaged containerized backend service.")
 
         # Stage static frontend build into dist
-        dist_candidates = [
-            p_source / "frontend" / output_dir,
+        p_root = p_source.resolve()
+        raw_candidates = [
+            p_source / "frontend" / clean_out_dir,
             p_source / "frontend" / "dist",
-            p_source / output_dir,
+            p_source / clean_out_dir,
             p_source / "dist",
             p_source,
+        ]
+        dist_candidates = [
+            d.resolve() for d in raw_candidates
+            if d.resolve().is_relative_to(p_root)
         ]
         chosen_dist = next((d for d in dist_candidates if d.is_dir() and (d / "index.html").exists()), None)
         if chosen_dist:

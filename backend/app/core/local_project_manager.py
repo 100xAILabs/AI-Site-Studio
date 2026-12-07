@@ -579,12 +579,15 @@ class LocalProjectManager:
 
         # Also update any active temp preview cache
         import tempfile
-        temp_dest = Path(tempfile.gettempdir()) / "ai_site_studio" / "live_previews" / str(identifier) / clean_rel
-        if temp_dest.parent.exists():
-            try:
-                temp_dest.write_bytes(new_bytes)
-            except Exception:
-                pass
+        safe_id = _safe_project_name(str(identifier))
+        if safe_id:
+            temp_root = (Path(tempfile.gettempdir()) / "ai_site_studio" / "live_previews").resolve()
+            temp_dest = _contained_path(temp_root / safe_id, clean_rel)
+            if temp_dest is not None and temp_dest.parent.exists():
+                try:
+                    temp_dest.write_bytes(new_bytes)
+                except Exception:
+                    pass
 
         return {
             "success": True,

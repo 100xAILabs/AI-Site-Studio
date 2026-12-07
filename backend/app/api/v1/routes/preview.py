@@ -5610,21 +5610,7 @@ async def serve_live_preview(
     background-size: 380px 220px !important;
     background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='380' height='220' viewBox='0 0 380 220'%3E%3Cdefs%3E%3ClinearGradient id='wmGrad' x1='0%25' y1='0%25' x2='100%25' y2='100%25'%3E%3Cstop offset='0%25' stop-color='%236366f1' stop-opacity='0.08' /%3E%3Cstop offset='100%25' stop-color='%238b5cf6' stop-opacity='0.04' /%3E%3C/linearGradient%3E%3C/defs%3E%3Cg transform='rotate(-26 190 110)'%3E%3Ctext x='190' y='98' text-anchor='middle' fill='url(%23wmGrad)' stroke='%23ffffff' stroke-width='0.4' stroke-opacity='0.11' font-family='system-ui,-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif' font-weight='800' font-size='20' letter-spacing='3'%3EAI SITE STUDIO%3C/text%3E%3Ctext x='190' y='124' text-anchor='middle' fill='%2394a3b8' fill-opacity='0.07' stroke='%23ffffff' stroke-width='0.3' stroke-opacity='0.08' font-family='system-ui,-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif' font-weight='700' font-size='10.5' letter-spacing='2'%3E%E2%80%A2 PREVIEW ONLY %E2%80%A2 STANDARD LICENSE %E2%80%A2%3C/text%3E%3C/g%3E%3C/svg%3E") !important;
     background-repeat: repeat !important;
-    animation: siteStudioWatermarkDrift 55s linear infinite !important;
-    will-change: background-position !important;
-  }
-
-  @keyframes siteStudioWatermarkDrift {
-    0% {
-      background-position: 0 0;
-    }
-    100% {
-      background-position: 380px 220px;
-    }
-  }
-
-  html {
-    scroll-behavior: smooth !important;
+    transform: translateZ(0) !important;
   }
 
   /* Bottom floating warning banner */
@@ -5633,9 +5619,7 @@ async def serve_live_preview(
     bottom: 1.5rem !important;
     left: 50% !important;
     transform: translateX(-50%) !important;
-    background: rgba(13, 17, 23, 0.78) !important;
-    backdrop-filter: blur(16px) saturate(180%) !important;
-    -webkit-backdrop-filter: blur(16px) saturate(180%) !important;
+    background: rgba(13, 17, 23, 0.92) !important;
     border: 1px solid rgba(255, 255, 255, 0.15) !important;
     color: #ffffff !important;
     padding: 0.5rem 0.6rem 0.5rem 1.25rem !important;
@@ -9014,21 +8998,7 @@ async def serve_live_preview(
         background-size: 380px 220px !important;
         background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='380' height='220' viewBox='0 0 380 220'%3E%3Cdefs%3E%3ClinearGradient id='wmGrad' x1='0%25' y1='0%25' x2='100%25' y2='100%25'%3E%3Cstop offset='0%25' stop-color='%236366f1' stop-opacity='0.08' /%3E%3Cstop offset='100%25' stop-color='%238b5cf6' stop-opacity='0.04' /%3E%3C/linearGradient%3E%3C/defs%3E%3Cg transform='rotate(-26 190 110)'%3E%3Ctext x='190' y='98' text-anchor='middle' fill='url(%23wmGrad)' stroke='%23ffffff' stroke-width='0.4' stroke-opacity='0.11' font-family='system-ui,-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif' font-weight='800' font-size='20' letter-spacing='3'%3EAI SITE STUDIO%3C/text%3E%3Ctext x='190' y='124' text-anchor='middle' fill='%2394a3b8' fill-opacity='0.07' stroke='%23ffffff' stroke-width='0.3' stroke-opacity='0.08' font-family='system-ui,-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif' font-weight='700' font-size='10.5' letter-spacing='2'%3E%E2%80%A2 PREVIEW ONLY %E2%80%A2 STANDARD LICENSE %E2%80%A2%3C/text%3E%3C/g%3E%3C/svg%3E") !important;
         background-repeat: repeat !important;
-        animation: siteStudioWatermarkDrift 55s linear infinite !important;
-        will-change: background-position !important;
-      }
-
-      @keyframes siteStudioWatermarkDrift {
-        0% {
-          background-position: 0 0;
-        }
-        100% {
-          background-position: 380px 220px;
-        }
-      }
-
-      html {
-        scroll-behavior: smooth !important;
+        transform: translateZ(0) !important;
       }
 
       /* Bottom floating warning banner */
@@ -9037,9 +9007,7 @@ async def serve_live_preview(
         bottom: 1.5rem !important;
         left: 50% !important;
         transform: translateX(-50%) !important;
-        background: rgba(13, 17, 23, 0.78) !important;
-        backdrop-filter: blur(16px) saturate(180%) !important;
-        -webkit-backdrop-filter: blur(16px) saturate(180%) !important;
+        background: rgba(13, 17, 23, 0.92) !important;
         border: 1px solid rgba(255, 255, 255, 0.15) !important;
         color: #ffffff !important;
         padding: 0.5rem 0.6rem 0.5rem 1.25rem !important;
@@ -9369,6 +9337,14 @@ async def get_dynamic_thumbnail(
 
     raw_id, _, cap = template_id.partition("~")
     clean_id = str(raw_id).strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,120}", clean_id):
+        raise HTTPException(status_code=400, detail="Invalid template identifier")
+
+    svg_headers = {
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox",
+        "Cross-Origin-Resource-Policy": "same-site",
+    }
 
     # 1. Lookup template and verify rights for non-published drafts
     try:
@@ -9392,15 +9368,13 @@ async def get_dynamic_thumbnail(
     # 2. If local project exists, generate snapshot using real photo, real skills & real content
     if local_project_manager.get_local_project_dir(clean_id, version="latest"):
         svg = screenshot_service.generate_for_project(clean_id)
-        svg_headers = {
-            "X-Content-Type-Options": "nosniff",
-            "Content-Security-Policy": "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox",
-            "Cross-Origin-Resource-Policy": "same-site",
-        }
         return Response(content=svg, media_type="image/svg+xml", headers=svg_headers)
 
     # 3. Check cached thumbnail file on disk
-    thumb_path = Path(_THUMBNAILS_DIR) / f"{clean_id}.svg"
+    thumb_root = Path(_THUMBNAILS_DIR).resolve()
+    thumb_path = (thumb_root / f"{clean_id}.svg").resolve()
+    if not thumb_path.is_relative_to(thumb_root):
+        raise HTTPException(status_code=400, detail="Invalid thumbnail path")
     if thumb_path.exists():
         return FileResponse(str(thumb_path), media_type="image/svg+xml", headers=svg_headers)
 

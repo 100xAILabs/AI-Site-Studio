@@ -17,7 +17,7 @@ import "./Page.css";
 const FAQS = [
   {
     q: "How do monthly automation credits work?",
-    a: "Every month, Pro subscribers receive 150 Automation compute credits and Extreme subscribers receive 1,000 Automation compute credits. Operations consume credits predictably (e.g. 5 credits per automated site generation or full Auto-Heal repair, 1 credit per Smart Fill copy revision or SEO generation). If you need more, you can purchase top-up packs anytime at a 40% (Pro) or 60% (Extreme) discount.",
+    a: "Every month, Pro subscribers receive 150 Automation compute credits and Extreme subscribers receive 500 Automation compute credits. Operations consume credits predictably (e.g. 5 credits per automated site generation or full Auto-Heal repair, 1 credit per Smart Fill copy revision or SEO generation). If you need more, you can purchase top-up packs anytime at a 40% (Pro) or 60% (Extreme) discount.",
   },
   {
     q: "How does managed website hosting work across tiers?",
@@ -154,7 +154,7 @@ export default function PricingPage() {
                     <ul className="tier-features-list">
                       {plan.features.map((feat, fIdx) => (
                         <li key={fIdx} className="tier-feature-item">
-                          {feat.icon === "ai" || feat.icon === "gemini" ? (
+                          {feat.icon === "ai" ? (
                             <Coins className="tier-feature-icon ai" />
                           ) : (
                             <Check className="tier-feature-icon check" />

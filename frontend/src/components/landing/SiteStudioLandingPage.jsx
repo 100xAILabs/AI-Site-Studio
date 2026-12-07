@@ -218,18 +218,18 @@ const PRICING_PLANS = [
     id: "extreme",
     name: "Extreme Plan",
     badge: "⚡ Full Power",
-    desc: "Maximum scale: 1,000 Studio credits, 3 hosted production sites, 3 Auto-Heal slots, and Retailer License.",
+    desc: "Maximum scale: 500 Studio credits, 3 hosted production sites, 3 Auto-Heal slots, and Retailer License.",
     monthly: 50,
     yearly: 500,
     miniItems: [
-      "1,000 Studio Credits / mo",
+      "500 Studio Credits / mo",
       "3 Hosted Sites + Domain Credit",
       "Marketplace Retailer License",
     ],
     dimItems: [false, false, false],
     features: [
       "Marketplace Retailer License (sell sites globally)",
-      "1,000 Studio Credits / billing month",
+      "500 Studio Credits / billing month",
       "3 Active Hosted Websites + Custom Domains",
       "Autonomous Auto-Heal (3 sites · 30 repairs/mo)",
       "60% off credit packs · 30 revisions & backups",
@@ -274,7 +274,7 @@ const BLOG_POSTS = [
 const FAQ_ITEMS = [
   {
     q: "How do monthly Studio credits work?",
-    a: "Pro subscribers receive 150 Studio credits per month and Extreme subscribers receive 1,000 credits per month for full generations, Smart Fill copy edits, and Auto-Heal repairs — plus 40% (Pro) or 60% (Extreme) off top-up packs.",
+    a: "Pro subscribers receive 150 Studio credits per month and Extreme subscribers receive 500 credits per month for full generations, Smart Fill copy edits, and Auto-Heal repairs — plus 40% (Pro) or 60% (Extreme) off top-up packs.",
   },
   {
     q: "How does managed website hosting work across tiers?",
@@ -1354,14 +1354,12 @@ export default function WildXeon() {
                     </div>
                     <div className="xa-total">
                       <div className="xa-odo xa-odo-lg">
-                        <OdometerDigit target={1} />
-                        <div className="xa-sep">,</div>
-                        <OdometerDigit target={0} />
+                        <OdometerDigit target={5} />
                         <OdometerDigit target={0} />
                         <OdometerDigit target={0} />
                       </div>
                       <div className="xa-legend">
-                        150 <span className="xa-sq-l">■</span> 500 <span className="xa-sq-o">■</span> 1,000
+                        50 <span className="xa-sq-l">■</span> 150 <span className="xa-sq-o">■</span> 500
                       </div>
                     </div>
                     <div className="xa-dash" />

@@ -103,7 +103,7 @@ PLANS: Dict[str, Dict[str, Any]] = {
         "annual_monthly_equivalent_usd": Decimal("41.67"),
         "monthly_price_inr": Decimal("4200.00"),
         "annual_price_inr": Decimal("42000.00"),
-        "included_ai_credits": 1000,
+        "included_ai_credits": 500,
         "free_generation_allowance": 999,
         "trial_deployment_days": 0,
         "max_deployment_slots": 999,  # Unlimited projects under fair use
@@ -121,7 +121,7 @@ PLANS: Dict[str, Dict[str, Any]] = {
         "support_tier": "priority",
         "features": [
             "Exclusive Marketplace Retailer License: Sell & retail your AI-generated websites directly to global buyers",
-            "1,000 AI Credits / billing month for high-volume creation & edits",
+            "500 Studio Credits / billing month for high-volume creation & edits",
             "Unlimited saved projects & templates under fair-use storage rules",
             "Unlimited deployment updates under fair-use rate limits",
             "3 active production hosted websites included",
