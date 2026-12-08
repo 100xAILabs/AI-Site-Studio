@@ -4990,3 +4990,165 @@
   display: inline !important;
   color: inherit !important;
 }
+
+/* ==========================================================================
+   Dashboard Mobile & Tablet Responsiveness (.db-studio-theme overrides)
+   ========================================================================== */
+.db-page-wrapper,
+.db-studio-theme .db-container,
+.db-studio-theme .db-main {
+  max-width: 100%;
+  overflow-x: clip;
+}
+
+.db-page-wrapper img {
+  max-width: 100%;
+  height: auto;
+}
+
+@media (max-width: 1023px) {
+  .db-studio-theme .db-grid {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 1.25rem !important;
+  }
+
+  .db-studio-theme .db-sidebar {
+    display: flex !important;
+    flex-direction: row !important;
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+    gap: 0.5rem !important;
+    padding: 0.65rem 0.75rem !important;
+    border-radius: 16px !important;
+    position: sticky !important;
+    top: 4.5rem !important;
+    z-index: 20 !important;
+  }
+
+  .db-studio-theme .db-tab-btn,
+  .db-studio-theme a.db-tab-btn {
+    flex-shrink: 0 !important;
+    min-height: 44px !important;
+    display: inline-flex !important;
+    align-items: center !important;
+  }
+}
+
+@media (max-width: 768px) {
+  .db-studio-theme.db-page-wrapper {
+    padding-top: 4.75rem !important;
+  }
+
+  .db-studio-theme .db-container {
+    padding: 1rem 0.9rem 3.5rem !important;
+  }
+
+  .db-studio-theme .db-user-header {
+    flex-direction: column !important;
+    align-items: flex-start !important;
+    gap: 0.9rem !important;
+  }
+
+  .db-studio-theme .db-header-actions {
+    width: 100% !important;
+    flex-wrap: wrap !important;
+    gap: 0.5rem !important;
+  }
+
+  .db-sell-header-btn,
+  .db-menu-toggle-btn,
+  .db-studio-theme .db-signout-btn {
+    min-height: 44px !important;
+    justify-content: center !important;
+  }
+
+  .db-studio-theme .db-greeting-banner {
+    padding: 1.25rem 1rem !important;
+    border-radius: 18px !important;
+  }
+
+  .db-studio-theme .db-greeting-actions,
+  .db-studio-theme .db-banner-actions {
+    display: flex !important;
+    flex-direction: column !important;
+    width: 100% !important;
+    gap: 0.6rem !important;
+  }
+
+  .db-studio-theme .db-banner-btn,
+  .db-studio-theme a.db-banner-btn {
+    width: 100% !important;
+    min-height: 44px !important;
+    justify-content: center !important;
+    text-align: center !important;
+  }
+
+  .db-studio-theme .db-stats-grid,
+  .db-studio-theme .db-projects-grid,
+  .db-studio-theme .db-deployments-grid,
+  .db-studio-theme .db-token-cards,
+  .db-studio-theme .db-retail-grid {
+    grid-template-columns: 1fr !important;
+    gap: 0.9rem !important;
+  }
+
+  .db-studio-theme .db-project-card,
+  .db-studio-theme .db-deployment-card,
+  .db-studio-theme .db-card,
+  .db-studio-theme .db-panel {
+    min-width: 0 !important;
+    max-width: 100% !important;
+    border-radius: 16px !important;
+  }
+
+  .db-studio-theme .db-project-thumb,
+  .db-studio-theme .db-project-card img {
+    width: 100% !important;
+    aspect-ratio: 16 / 10;
+    object-fit: cover;
+  }
+
+  .db-studio-theme .db-card-actions,
+  .db-studio-theme .db-project-actions,
+  .db-studio-theme .db-deployment-actions {
+    display: flex !important;
+    flex-wrap: wrap !important;
+    gap: 0.5rem !important;
+  }
+
+  .db-studio-theme .db-card-actions > *,
+  .db-studio-theme .db-project-actions > *,
+  .db-studio-theme .db-deployment-actions > * {
+    min-height: 42px !important;
+  }
+
+  .db-studio-theme .db-table-wrap,
+  .db-studio-theme .db-table-container,
+  .db-studio-theme table {
+    display: block !important;
+    width: 100% !important;
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+  }
+
+  .db-studio-theme .modal-content-opaque {
+    width: calc(100vw - 1.5rem) !important;
+    max-width: 100% !important;
+    max-height: 90dvh !important;
+    overflow-y: auto !important;
+    padding: 1.25rem !important;
+    border-radius: 18px !important;
+  }
+}
+
+@media (max-width: 480px) {
+  .db-studio-theme .db-greeting-title {
+    font-size: 1.55rem !important;
+  }
+
+  .db-sell-header-btn,
+  .db-menu-toggle-btn {
+    flex: 1 1 auto !important;
+  }
+}

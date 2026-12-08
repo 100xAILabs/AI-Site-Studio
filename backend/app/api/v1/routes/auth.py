@@ -1354,9 +1354,24 @@ async def detect_and_update_location(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ) -> UserResponse:
-    """Explicitly trigger location & currency detection based on client IP."""
+    """Explicitly trigger location & currency detection based on client IP or browser locale/timezone."""
     from app.services.location_service import update_user_location
-    await update_user_location(current_user, db, request=request, force=True)
+    body = {}
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            body = {}
+    except Exception:
+        body = {}
+    await update_user_location(
+        current_user,
+        db,
+        request=request,
+        force=True,
+        client_country_code=body.get("country_code"),
+        client_timezone=body.get("timezone"),
+        client_city=body.get("city"),
+    )
     return UserResponse.model_validate(current_user)
 
 

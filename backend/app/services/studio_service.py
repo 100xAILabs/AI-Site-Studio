@@ -2083,9 +2083,9 @@ Write a thorough, clear specification with headings for:
 3. Visual & Interaction Direction
 4. Technology Stack & Full-Stack Architecture
    - Explicitly detail the chosen technology stack ({stack}).
-   - If full-stack (such as Next.js 14 + FastAPI + PostgreSQL):
-     * Detail the Next.js 14 App Router frontend structure (frontend/app/layout.tsx, frontend/app/page.tsx, components/, etc.).
-     * Detail the FastAPI REST API backend endpoints (e.g. POST /api/contact, POST /api/bookings, GET /api/health) and PostgreSQL database models.
+   - If full-stack (such as React + FastAPI + PostgreSQL, Vue + FastAPI + PostgreSQL, or Angular + FastAPI + PostgreSQL):
+     * Detail the frontend framework structure (e.g. frontend/src/App.tsx, pages/, components/, api/client.ts).
+     * Detail the FastAPI REST API backend endpoints (e.g. POST /api/contact, domain CRUD routes, GET /api/health) and PostgreSQL database models.
      * Note that a static HTML/CSS mirror (index.html, etc.) is packaged alongside for instant live canvas preview in AI Site Studio.
    - If static HTML: Detail semantic HTML5, CSS3, and vanilla JS structure.
 5. Exact Page-by-Page Scope & Component/Section Details
@@ -2212,11 +2212,20 @@ Sitemap: {json.dumps(design_sitemap, ensure_ascii=False)[:3500]}
 Owner details relevant to visual design: {json.dumps(answers, ensure_ascii=False)[:1500]}
 {identity_fidelity_note}
 Specify exact palette, typography, spacing, layout grid, components, responsive breakpoints, image treatment, interaction states, and a visibly animated but polished motion system (staggered hero entrance, scroll reveals, image transitions, hover/focus feedback, and active navigation state where suitable). Respect keyboard focus and prefers-reduced-motion. Avoid heavy animation libraries and excessive parallax. Never invent facts. Make the design usable across every listed page. Return concise implementation guidance, not source code."""
-            design = await ai_service._generate_content(
-                design_prompt, response_mime_type="text/plain", feature_name="designer_agent",
-                preferred_provider="groq", provider_order_override=ANALYSIS_PROVIDER_ORDER,
-                request_timeout_seconds=60.0, max_local_model_attempts=1,
-            )
+            try:
+                design = await ai_service._generate_content(
+                    design_prompt, response_mime_type="text/plain", feature_name="designer_agent",
+                    preferred_provider="groq", provider_order_override=ANALYSIS_PROVIDER_ORDER,
+                    request_timeout_seconds=60.0, max_local_model_attempts=1,
+                )
+            except Exception as design_exc:
+                logger.warning("UI Designer Agent failed (%s); using deterministic design system from plan.", design_exc)
+                design = (
+                    f"DESIGN SYSTEM SPECIFICATION\n"
+                    f"Visual Direction: {str(plan.get('design_direction') or 'Modern responsive layout with high contrast and clean typography.')[:1500]}\n"
+                    f"{palette_mandate or 'Palette: primary #f94406, background #ffffff, surface #f8fafc, text #111111, accent #ff6b2b.'}\n"
+                    f"Motion: Staggered hero entrance, IntersectionObserver scroll reveals, hover/focus feedback, prefers-reduced-motion support."
+                )
             yield status("design", "completed", "Shared design system ready.")
 
             # ----------------------------------------------------------------
@@ -2506,338 +2515,344 @@ Specify exact palette, typography, spacing, layout grid, components, responsive 
             pages: dict[str, str] = {}
             # Generate all planned pages (up to 8) to create a comprehensive, multi-page experience
             page_list = plan.get("pages", [])[:8]
-            for index, page in enumerate(page_list):
-                page_name = str(page.get("name") or f"Page {index + 1}")
-                filename = _filename(page.get("filename", ""), index, page_name)
-                yield {
-                    "type": "page",
-                    "agent": AGENTS["frontend"],
-                    "status": "running",
-                    "index": index + 1,
-                    "total": len(page_list),
-                    "name": page_name,
-                    "filename": filename,
-                    "detail": f"Generating {page_name} page ({filename}) [{index + 1}/{len(page_list)}]…",
-                }
-                compact_sitemap = [
-                    {key: item.get(key) for key in ("name", "filename", "purpose") if item.get(key)}
-                    for item in page_list
-                    if isinstance(item, dict)
-                ]
-                multipage_nav_mandate = ""
-                canonical_header_instruction = ""
-                if len(page_list) > 1:
-                    nav_links_preview = "\n".join([
-                        f"    - <a href=\"{_filename(p.get('filename', ''), i, str(p.get('name') or f'Page {i+1}'))}\"{' class=\"active\" aria-current=\"page\"' if _filename(p.get('filename', ''), i, str(p.get('name') or f'Page {i+1}')) == filename else ''}>{p.get('name')}</a>"
-                        for i, p in enumerate(page_list)
-                    ])
-                    multipage_nav_mandate = f"""CRITICAL MULTI-PAGE NAVIGATION ARCHITECTURE MANDATE:
-- This is a MULTI-PAGE website consisting of {len(page_list)} separate physical HTML files.
-- EVERY PAGE (INCLUDING {filename} and ESPECIALLY index.html!) MUST share the EXACT SAME navigation header and footer linking to all pages:
-{nav_links_preview}
-- RELATIVE LINKS ONLY: All header links, mobile drawer links, and footer links MUST use relative filenames: e.g. href="index.html", href="rooms.html", href="dining.html".
-- STRICTLY FORBID # HASH LINKS WHERE SIBLING PAGES EXIST: Do NOT use href="#rooms", href="#dining", href="#amenities", href="#contact", or href="#about" in headers, mobile drawers, or primary CTA buttons. Point directly to the actual page (e.g. href="rooms.html").
-- CURRENT PAGE INDICATOR: On this page ({filename}), mark its own navigation item with class="active" (or nav-link active) and aria-current="page". All other page links must NOT have the active class.
-- PAGE COMPLETENESS CHECK: Every sitemap filename must be generated as a real, complete page. Each header, footer, card, and primary CTA link must resolve to the intended sibling page; no placeholder href="#" for navigation. Keep the same shared site shell and visual design on every route.
-- MOBILE MENU FUNCTIONALITY: The hamburger must be a real button wired to the mobile drawer, with aria-controls and aria-expanded updated when opened/closed. It must work with touch and keyboard, close on Escape, and close after a page link is selected. Ensure every page includes the same working menu.
-- RESPONSIVE QA: At 320px wide, content and navigation must fit without horizontal scrolling; all menu links must remain visible, readable, and tappable.
-- CONSISTENT BRAND LOGO: Use the exact same brand logo markup and text `<a href="index.html" class="brand-logo">...</a>` across all pages.
-- PRIMARY CTAS: Connect all major CTA buttons (e.g., "Book Your Stay", "Explore Rooms", "Reserve a Table", "Get in Touch") to their corresponding .html page, NEVER an unlinked # anchor."""
+            skip_html_mirror = is_fullstack and bool(react_files)
+            if not skip_html_mirror:
+                for index, page in enumerate(page_list):
+                    page_name = str(page.get("name") or f"Page {index + 1}")
+                    filename = _filename(page.get("filename", ""), index, page_name)
+                    yield {
+                        "type": "page",
+                        "agent": AGENTS["frontend"],
+                        "status": "running",
+                        "index": index + 1,
+                        "total": len(page_list),
+                        "name": page_name,
+                        "filename": filename,
+                        "detail": f"Generating {page_name} page ({filename}) [{index + 1}/{len(page_list)}]…",
+                    }
+                    compact_sitemap = [
+                        {key: item.get(key) for key in ("name", "filename", "purpose") if item.get(key)}
+                        for item in page_list
+                        if isinstance(item, dict)
+                    ]
+                    multipage_nav_mandate = ""
+                    canonical_header_instruction = ""
+                    if len(page_list) > 1:
+                        nav_links_preview = "\n".join([
+                            f"    - <a href=\"{_filename(p.get('filename', ''), i, str(p.get('name') or f'Page {i+1}'))}\"{' class=\"active\" aria-current=\"page\"' if _filename(p.get('filename', ''), i, str(p.get('name') or f'Page {i+1}')) == filename else ''}>{p.get('name')}</a>"
+                            for i, p in enumerate(page_list)
+                        ])
+                        multipage_nav_mandate = f"""CRITICAL MULTI-PAGE NAVIGATION ARCHITECTURE MANDATE:
+    - This is a MULTI-PAGE website consisting of {len(page_list)} separate physical HTML files.
+    - EVERY PAGE (INCLUDING {filename} and ESPECIALLY index.html!) MUST share the EXACT SAME navigation header and footer linking to all pages:
+    {nav_links_preview}
+    - RELATIVE LINKS ONLY: All header links, mobile drawer links, and footer links MUST use relative filenames: e.g. href="index.html", href="rooms.html", href="dining.html".
+    - STRICTLY FORBID # HASH LINKS WHERE SIBLING PAGES EXIST: Do NOT use href="#rooms", href="#dining", href="#amenities", href="#contact", or href="#about" in headers, mobile drawers, or primary CTA buttons. Point directly to the actual page (e.g. href="rooms.html").
+    - CURRENT PAGE INDICATOR: On this page ({filename}), mark its own navigation item with class="active" (or nav-link active) and aria-current="page". All other page links must NOT have the active class.
+    - PAGE COMPLETENESS CHECK: Every sitemap filename must be generated as a real, complete page. Each header, footer, card, and primary CTA link must resolve to the intended sibling page; no placeholder href="#" for navigation. Keep the same shared site shell and visual design on every route.
+    - MOBILE MENU FUNCTIONALITY: The hamburger must be a real button wired to the mobile drawer, with aria-controls and aria-expanded updated when opened/closed. It must work with touch and keyboard, close on Escape, and close after a page link is selected. Ensure every page includes the same working menu.
+    - RESPONSIVE QA: At 320px wide, content and navigation must fit without horizontal scrolling; all menu links must remain visible, readable, and tappable.
+    - CONSISTENT BRAND LOGO: Use the exact same brand logo markup and text `<a href="index.html" class="brand-logo">...</a>` across all pages.
+    - PRIMARY CTAS: Connect all major CTA buttons (e.g., "Book Your Stay", "Explore Rooms", "Reserve a Table", "Get in Touch") to their corresponding .html page, NEVER an unlinked # anchor."""
 
-                    if index > 0 and "index.html" in pages:
-                        idx_html = pages["index.html"]
-                        h_m = re.search(r'(<header\b[^>]*>.*?</header\s*>)', idx_html, flags=re.IGNORECASE | re.DOTALL)
-                        f_m = re.search(r'(<footer\b[^>]*>.*?</footer\s*>)', idx_html, flags=re.IGNORECASE | re.DOTALL)
-                        if h_m:
-                            canonical_header_instruction += f"\nCANONICAL HEADER TO REUSE EXACTLY (DO NOT INVENT A DIFFERENT NAV STRUCTURE; ONLY ACTIVATE {filename}):\n{h_m.group(1)[:3000]}\n"
-                        if f_m:
-                            canonical_header_instruction += f"\nCANONICAL FOOTER TO REUSE EXACTLY:\n{f_m.group(1)[:3000]}\n"
+                        if index > 0 and "index.html" in pages:
+                            idx_html = pages["index.html"]
+                            h_m = re.search(r'(<header\b[^>]*>.*?</header\s*>)', idx_html, flags=re.IGNORECASE | re.DOTALL)
+                            f_m = re.search(r'(<footer\b[^>]*>.*?</footer\s*>)', idx_html, flags=re.IGNORECASE | re.DOTALL)
+                            if h_m:
+                                canonical_header_instruction += f"\nCANONICAL HEADER TO REUSE EXACTLY (DO NOT INVENT A DIFFERENT NAV STRUCTURE; ONLY ACTIVATE {filename}):\n{h_m.group(1)[:3000]}\n"
+                            if f_m:
+                                canonical_header_instruction += f"\nCANONICAL FOOTER TO REUSE EXACTLY:\n{f_m.group(1)[:3000]}\n"
 
-                page_keywords = set(re.split(r"[^a-z0-9]+", f"{page_name} {filename} {' '.join(page.get('sections', []))}".lower()))
-                page_keywords = {w for w in page_keywords if len(w) >= 3 and w not in {"page", "the", "and", "for", "with", "html", "section"}}
+                    page_keywords = set(re.split(r"[^a-z0-9]+", f"{page_name} {filename} {' '.join(page.get('sections', []))}".lower()))
+                    page_keywords = {w for w in page_keywords if len(w) >= 3 and w not in {"page", "the", "and", "for", "with", "html", "section"}}
 
-                page_user_images = []
-                for asset in safe_assets:
-                    target = str(asset.get("page_target") or "").lower()
-                    role = str(asset.get("role") or "").lower()
-                    title = str(asset.get("title") or asset.get("alt") or "Owner Visual").strip()
-                    caption = str(asset.get("caption") or "").strip()
-                    path = local_asset_paths.get(asset["url"], asset["url"])
-                    alt = str(asset.get("alt") or title).strip()
+                    page_user_images = []
+                    for asset in safe_assets:
+                        target = str(asset.get("page_target") or "").lower()
+                        role = str(asset.get("role") or "").lower()
+                        title = str(asset.get("title") or asset.get("alt") or "Owner Visual").strip()
+                        caption = str(asset.get("caption") or "").strip()
+                        path = local_asset_paths.get(asset["url"], asset["url"])
+                        alt = str(asset.get("alt") or title).strip()
 
-                    is_match = False
-                    if target and (target == filename or target == filename.rsplit(".", 1)[0] or target == page_name.lower()):
-                        is_match = True
-                    elif target in {"all", "everywhere"}:
-                        is_match = True
-                    elif any(kw in role or kw in title.lower() for kw in page_keywords):
-                        is_match = True
-                    elif filename == "index.html" and any(k in role for k in ("hero", "banner", "logo", "general", "facade", "exterior")):
-                        is_match = True
+                        is_match = False
+                        if target and (target == filename or target == filename.rsplit(".", 1)[0] or target == page_name.lower()):
+                            is_match = True
+                        elif target in {"all", "everywhere"}:
+                            is_match = True
+                        elif any(kw in role or kw in title.lower() for kw in page_keywords):
+                            is_match = True
+                        elif filename == "index.html" and any(k in role for k in ("hero", "banner", "logo", "general", "facade", "exterior")):
+                            is_match = True
 
-                    if is_match:
-                        entry = f"  - [REAL USER ASSET - {title.upper()}]: <img src=\"{path}\" alt=\"{alt}\">\n    * Dedicated Title: \"{title}\"\n    * Category/Role: {role}"
-                        if caption:
-                            entry += f"\n    * Verified Caption/Details: \"{caption}\""
-                        page_user_images.append(entry)
+                        if is_match:
+                            entry = f"  - [REAL USER ASSET - {title.upper()}]: <img src=\"{path}\" alt=\"{alt}\">\n    * Dedicated Title: \"{title}\"\n    * Category/Role: {role}"
+                            if caption:
+                                entry += f"\n    * Verified Caption/Details: \"{caption}\""
+                            page_user_images.append(entry)
 
-                user_image_guidance = ""
-                if page_user_images:
-                    user_image_guidance = f"""### 🌟 HIGH-PRIORITY REAL USER-UPLOADED IMAGES FOR {page_name.upper()} ({filename}):
-The user personally uploaded and labeled these authentic images specifically for {page_name}:
-{chr(10).join(page_user_images)}
-- ABSOLUTE HIGHEST PRIORITY 1:1 RULE: You MUST render EVERY SINGLE ONE of these {len(page_user_images)} user-provided images on {filename}! Place each in its corresponding card, showcase, hero, or section using the user's title and caption. NEVER replace user images with generic stock photos or placeholders!"""
+                    user_image_guidance = ""
+                    if page_user_images:
+                        user_image_guidance = f"""### 🌟 HIGH-PRIORITY REAL USER-UPLOADED IMAGES FOR {page_name.upper()} ({filename}):
+    The user personally uploaded and labeled these authentic images specifically for {page_name}:
+    {chr(10).join(page_user_images)}
+    - ABSOLUTE HIGHEST PRIORITY 1:1 RULE: You MUST render EVERY SINGLE ONE of these {len(page_user_images)} user-provided images on {filename}! Place each in its corresponding card, showcase, hero, or section using the user's title and caption. NEVER replace user images with generic stock photos or placeholders!"""
 
-                page_specific_images = []
-                for asset in stock_assets:
-                    target = str(asset.get("page_target") or "").lower()
-                    tags = str(asset.get("tags") or "").lower()
-                    alt = str(asset.get("alt") or "").lower()
-                    if target == filename or any(kw in tags or kw in alt for kw in page_keywords):
-                        page_specific_images.append(f"  - [TARGETED FOR {page_name.upper()}]: <img src=\"{asset['url']}\" alt=\"{asset.get('alt')}\">")
-
-                # Guarantee every page gets at least 5 to 8 illustrative images so cards and sections are NEVER blank
-                if len(page_specific_images) < 5 and stock_assets:
-                    seen_urls = {item.split('src="')[1].split('"')[0] for item in page_specific_images if 'src="' in item}
+                    page_specific_images = []
                     for asset in stock_assets:
-                        u = asset.get("url")
-                        if u and u not in seen_urls:
-                            seen_urls.add(u)
-                            page_specific_images.append(f"  - [SECTION/CARD IMAGE FOR {page_name.upper()}]: <img src=\"{u}\" alt=\"{asset.get('alt')}\">")
-                            if len(page_specific_images) >= 6:
-                                break
+                        target = str(asset.get("page_target") or "").lower()
+                        tags = str(asset.get("tags") or "").lower()
+                        alt = str(asset.get("alt") or "").lower()
+                        if target == filename or any(kw in tags or kw in alt for kw in page_keywords):
+                            page_specific_images.append(f"  - [TARGETED FOR {page_name.upper()}]: <img src=\"{asset['url']}\" alt=\"{asset.get('alt')}\">")
 
-                page_image_guidance = ""
-                if page_specific_images:
-                    page_image_guidance = f"""### 🎯 HIGH-PRIORITY VERIFIED IMAGES FOR {page_name.upper()} ({filename}):
-{chr(10).join(page_specific_images[:8])}
-- MANDATORY CONTENT INTEGRITY & NO BLANK CARDS RULE: You MUST render these verified image URLs using `<img src="..." alt="...">` in your Hero banner, feature/service cards, about section, showcase grid, and testimonials. NEVER leave image cards blank, empty, or unrendered!"""
+                    # Guarantee every page gets at least 5 to 8 illustrative images so cards and sections are NEVER blank
+                    if len(page_specific_images) < 5 and stock_assets:
+                        seen_urls = {item.split('src="')[1].split('"')[0] for item in page_specific_images if 'src="' in item}
+                        for asset in stock_assets:
+                            u = asset.get("url")
+                            if u and u not in seen_urls:
+                                seen_urls.add(u)
+                                page_specific_images.append(f"  - [SECTION/CARD IMAGE FOR {page_name.upper()}]: <img src=\"{u}\" alt=\"{asset.get('alt')}\">")
+                                if len(page_specific_images) >= 6:
+                                    break
 
-                # ── Architect & Copywriting Contracts for this page ──
-                page_spec = manifest_spec_by_fname.get(filename, {})
-                page_copy = page_copy_dict.get(filename, {})
+                    page_image_guidance = ""
+                    if page_specific_images:
+                        page_image_guidance = f"""### 🎯 HIGH-PRIORITY VERIFIED IMAGES FOR {page_name.upper()} ({filename}):
+    {chr(10).join(page_specific_images[:8])}
+    - MANDATORY CONTENT INTEGRITY & NO BLANK CARDS RULE: You MUST render these verified image URLs using `<img src="..." alt="...">` in your Hero banner, feature/service cards, about section, showcase grid, and testimonials. NEVER leave image cards blank, empty, or unrendered!"""
 
-                architect_page_mandate = ""
-                if page_spec:
-                    req_secs = page_spec.get("required_sections", [])
-                    forbid_secs = page_spec.get("forbidden_content", [])
-                    out_links = page_spec.get("outbound_links", [])
-                    ctas = page_spec.get("primary_ctas", [])
-                    architect_page_mandate = f"""### 📐 ARCHITECT AGENT SPECIFICATION FOR {filename.upper()} (ROLE: {str(page_spec.get('role', 'page')).upper()}):
-- PRIMARY FOCUS: {page_spec.get('primary_focus', page.get('purpose', ''))}
-- REQUIRED SECTIONS ON THIS PAGE:
-{chr(10).join(f"  * {s}" for s in req_secs)}
-- STRICTLY FORBIDDEN SECTIONS (PREVENT DUPLICATION WITH OTHER PAGES):
-{chr(10).join(f"  * {f}" for f in forbid_secs)}
-- MANDATORY OUTBOUND SIBLING LINKS:
-{chr(10).join(f"  * Link directly to {link}" for link in out_links)}
-- MANDATORY PRIMARY CALLS-TO-ACTION:
-{chr(10).join(f"  * Button/Link: '{cta.get('label')}' -> href=\"{cta.get('href')}\"" for cta in ctas)}"""
+                    # ── Architect & Copywriting Contracts for this page ──
+                    page_spec = manifest_spec_by_fname.get(filename, {})
+                    page_copy = page_copy_dict.get(filename, {})
 
-                copy_guidance = ""
-                if page_copy:
-                    copy_guidance = f"""### ✍️ TEXT AGENT AUTHENTIC COPYWRITING DICTIONARY FOR {filename.upper()}:
-Render this authentic domain-specific copy directly into your sections. NEVER use placeholder lorem ipsum!
-{json.dumps(page_copy, ensure_ascii=False, indent=2)}"""
+                    architect_page_mandate = ""
+                    if page_spec:
+                        req_secs = page_spec.get("required_sections", [])
+                        forbid_secs = page_spec.get("forbidden_content", [])
+                        out_links = page_spec.get("outbound_links", [])
+                        ctas = page_spec.get("primary_ctas", [])
+                        architect_page_mandate = f"""### 📐 ARCHITECT AGENT SPECIFICATION FOR {filename.upper()} (ROLE: {str(page_spec.get('role', 'page')).upper()}):
+    - PRIMARY FOCUS: {page_spec.get('primary_focus', page.get('purpose', ''))}
+    - REQUIRED SECTIONS ON THIS PAGE:
+    {chr(10).join(f"  * {s}" for s in req_secs)}
+    - STRICTLY FORBIDDEN SECTIONS (PREVENT DUPLICATION WITH OTHER PAGES):
+    {chr(10).join(f"  * {f}" for f in forbid_secs)}
+    - MANDATORY OUTBOUND SIBLING LINKS:
+    {chr(10).join(f"  * Link directly to {link}" for link in out_links)}
+    - MANDATORY PRIMARY CALLS-TO-ACTION:
+    {chr(10).join(f"  * Button/Link: '{cta.get('label')}' -> href=\"{cta.get('href')}\"" for cta in ctas)}"""
 
-                if len(page_list) > 1 and filename == "index.html":
-                    page_role_guidance = f"""CRITICAL MULTI-PAGE HOMEPAGE (index.html) ARCHITECTURE:
-- This is the Home entrance page of a {len(page_list)}-page website ({', '.join(p.get('filename', '') for p in page_list)}).
-- DO NOT dump the full content of the other pages on index.html!
-- index.html must feature:
-  1. A welcoming, high-impact Hero banner with headline, subheadline, and primary CTAs linking directly to interior pages (e.g. <a href="projects.html" class="btn">Explore Work</a> <a href="contact.html" class="btn">Contact Me</a>).
-  2. Brief teaser highlights: a 2-3 sentence Bio preview with `<a href="about.html">Read Full Story &rarr;</a>`, 2-3 featured works preview with `<a href="projects.html">View All Projects &rarr;</a>`, and an invitation banner with `<a href="contact.html">Get In Touch &rarr;</a>`.
-- SIBLING RELATIVE LINKS ONLY:
-{nav_links_preview}
-- STRICTLY BAN INLINE ANCHOR HASH LINKS IN NAVIGATION: In header navigation, drawer menu, and CTA buttons, you MUST link directly to the physical sibling pages:
-{nav_links_preview}
-- NEVER use href="#about", href="#projects", href="#skills", href="#contact" on a multi-page site! Always link to the real page files: href="about.html", href="projects.html", etc."""
-                elif len(page_list) > 1:
-                    page_role_guidance = f"""CRITICAL MULTI-PAGE INTERIOR PAGE DIRECTIVE FOR {filename}:
-- This is the dedicated '{page_name}' page ({filename}) of a {len(page_list)}-page website.
-- Focus deeply and exclusively on this page's topic: {page_name}. Include complete, rich, domain-specific sections as planned.
-- DO NOT replicate the homepage Hero or other unrelated page sections.
-- Shared navigation header and mobile drawer must link to index.html and all sibling pages with this page ({filename}) marked with class="active" aria-current="page":
-{nav_links_preview}"""
-                else:
-                    page_role_guidance = "Root-page rule: index.html is the real homepage for the site. Build a welcoming hero and key offering sections for the exact brief."
+                    copy_guidance = ""
+                    if page_copy:
+                        copy_guidance = f"""### ✍️ TEXT AGENT AUTHENTIC COPYWRITING DICTIONARY FOR {filename.upper()}:
+    Render this authentic domain-specific copy directly into your sections. NEVER use placeholder lorem ipsum!
+    {json.dumps(page_copy, ensure_ascii=False, indent=2)}"""
 
-                learned_constraints = agent_memory.get_learned_constraints_prompt()
-                owner_answers_mandate = _build_owner_answers_mandate(answers, plan)
-
-                page_prompt = f"""You are the Frontend Dev Agent. Implement exactly one complete, production-quality, responsive HTML page. This is a separate page-by-page build; do not emit other pages or explanations.
-Category: {category_name} | Genre: {genre} | Page: {page_name} ({filename})
-Original user brief: <brief>{prompt[:2000]}</brief>
-{identity_fidelity_note}
-{owner_answers_mandate}
-User-approved build prompt: <approved_prompt>{build_brief[:12000]}</approved_prompt>
-{profile_guidance}
-{learned_constraints}
-{architect_page_mandate}
-{copy_guidance}
-{page_role_guidance}
-Full sitemap for consistent navigation: {json.dumps(compact_sitemap, ensure_ascii=False)[:2000]}
-{multipage_nav_mandate}
-{canonical_header_instruction}
-{palette_mandate}
-UI Designer system: {design[:2000]}
-{user_image_guidance}
-{page_image_guidance}
-CRITICAL CONTENT ACCURACY & ANTI-LAZINESS DIRECTIVE:
-- FINAL IDENTITY OVERRIDE: Treat the authoritative identity note at the end of this prompt as higher priority than any conflicting generated title, page copy, plan title, or sample content. Display only the supplied name and supplied role, exactly; remove any invented surname or extra job title.
-- NON-LAZY ALL-DATA MANDATE: You must NEVER be lazy, skip content, or output minimal placeholder cards. You must faithfully use ALL data, skills, equipment, answers, and images provided by the user.
-- 1:1 GALLERY & SHOWCASE ITEM CREATION:
-  * If the asset inventory lists N unique gallery/work/project photos, you MUST generate at least N distinct card/article elements in the gallery or showcase section.
-  * ZERO DUPLICATION: Strictly FORBID reusing the same image path across multiple cards when there are unused images in the asset inventory. Each card MUST showcase a distinct image until all provided images are displayed.
-  * BALANCED CATEGORY FILTERING: Distribute the unique images across all filter tabs/categories evenly so every category contains rich, distinct items and no category shows duplicate images.
-- PROFILE PHOTO MANDATE:
-  * If a profile/portrait image is provided (e.g. assets/profile-photo.png), you MUST place it in the About / Biography / Photographer Profile section. NEVER use camera gear or a random gallery image as the person's portrait when a profile photo is provided.
-- Use only the owner's explicitly supplied name and exact professional role from the original brief and answers. Preserve a single first name exactly; never add a surname from an account profile, username, or other source. Do not turn a single role such as "AI Engineer" into "AI Engineer & Full-Stack Developer". Do not add skills, employers, credentials, or biography details that were not supplied.
-- You MUST faithfully use the user's EXACT provided skills, tools, and background from 'Owner answers' and 'User-approved build prompt'.
-- If the user provided specific skills (e.g. Python, SQL, React, DevOps, or Telephoto lenses, BIF tracking), you MUST display those exact skills. NEVER replace them with generic industry tropes or invent unverified metrics.
-- If the user provided only ONE work experience or role, feature that single role thoroughly with deep impact and real technical skills. NEVER invent fake past companies or extra timeline jobs to fill space.
-- If an owner-uploaded image is provided in 'User and automatically sourced image assets', you MUST embed it directly using an <img> tag referencing its relative file path (e.g. <img src="assets/profile-photo.png" alt="...">). Never replace it with a text avatar or omit it.
-- CRITICAL CONTACT & MESSAGING DIRECTIVE:
-  * If an email is provided in 'Owner answers' or brief, the contact form and email links MUST use that exact email. NEVER use fake placeholder emails like 'info@example.com'.
-  * For contact forms: Include a real, semantic `<form data-studio-contact-form="true">` (with name, email, and message inputs plus a submit button) when a contact section/page exists, and wire the form submission handler cleanly:
-    1. If running in Studio Canvas demo preview (window.self !== window.top || window.location.pathname.includes('/preview/live/')), simulate the submission with feedback text indicating demo preview mode so testing does not spam the owner's inbox.
-    2. When deployed on AI Site Studio (where window.__STUDIO_CONTACT_ENDPOINT__ is automatically injected at runtime), submit the JSON payload via fetch(window.__STUDIO_CONTACT_ENDPOINT__, {{ method: 'POST', headers: {{ 'Content-Type': 'application/json' }}, body: ... }}) so messages are delivered directly to the owner's email with zero external setup.
-    3. If opened offline without a server (e.g. file://), open a pre-filled mailto:OWNER_EMAIL link as a clean fallback.
-    NEVER depend on formsubmit.co.
-  * Include a direct clickable button/link: <a href="mailto:OWNER_EMAIL">Email Me</a>.
-  * If a mobile/phone number is provided in 'Owner answers' or brief:
-    1. Render a 1-click WhatsApp chat button: <a href="https://wa.me/CLEAN_PHONE?text=Hi%2C%20I%20saw%20your%20portfolio%20and%20would%20like%20to%20connect!" target="_blank" rel="noopener">Chat on WhatsApp</a>.
-    2. Render a 1-click SMS button: <a href="sms:CLEAN_PHONE?body=Hi%2C%20I%20would%20like%20to%20connect!">Send SMS</a>.
-    3. Render a Call link: <a href="tel:CLEAN_PHONE">Call</a>.
-- CRITICAL VISUAL INTEGRITY & NO BLANK CARDS MANDATE:
-  * When no user photos are uploaded, you MUST use the verified stock image URLs from 'HIGH-PRIORITY VERIFIED IMAGES' and 'User and automatically sourced image assets'.
-  * Every card, project showcase, service feature, about section, and hero banner MUST include a real, working <img src="..." alt="..."> tag.
-  * NEVER leave image cards blank, empty, or unrendered.
-- CRITICAL ALL-DEVICE & MOBILE RESPONSIVENESS MANDATE:
-  * You MUST make this page 100% responsive and all-device friendly (mobile phones 320px-480px, tablets 768px-1024px, laptops, and wide desktops).
-  * Always include `<meta name="viewport" content="width=device-width, initial-scale=1.0">` in the `<head>`.
-  * Ensure zero horizontal scrolling (`overflow-x: hidden` on body).
-  * On mobile (@media max-width: 768px), navigation links must collapse into a mobile hamburger menu drawer with a working toggle script.
-  * All multi-column grids and card collections must collapse to 1 column on screens under 768px.
-  * All touch targets (buttons, links, form inputs) must have a minimum tap height of 44px.
-{STUDIO_CLINERULES}
-{identity_fidelity_note}
-Output a full standalone HTML document for {filename}, with semantic markup, page-specific content, responsive inline CSS, and working browser-side interactions. Include complete head, body, style, and script blocks as needed; never return browser-default unstyled HTML. Use the UI Designer system as a concrete specification, and keep the same header, navigation, footer, typography, and design tokens used by the other generated pages. Build a clear visual hierarchy with deliberate whitespace, strong editorial composition, and restrained detail; use varied layouts instead of repeated card grids. Keep the page polished but concise enough to finish as valid HTML. Include SEO title/description, social metadata, clear relative navigation links using the supplied page filenames, descriptive image alt text, visible focus, keyboard access, and prefers-reduced-motion. Implement a cohesive visible motion system: staggered hero text/media entrance, scroll-triggered section reveals, image reveals, and refined hover/focus/active navigation transitions. Prefer CSS keyframes/transitions and a small IntersectionObserver; avoid heavy animation libraries, excessive parallax, or effects that delay reading. All motion must honor prefers-reduced-motion. Make visible controls work in the browser or label them as demo-only; never invent testimonials, stats, credentials, prices, or success states. Forms must say when they are demo-only. Use supplied direct image URLs in relevant visual sections; preserve stock photo credits. Never use a Google search/results URL as an image source. Do not load frameworks, CDNs, tracking, or server APIs. Return HTML only, including the closing </body> and </html> tags."""
-                recovery_prompt = f"""The previous page response was incomplete. Regenerate a complete, concise standalone HTML document for {filename}; do not explain or continue with fragments.
-Category: {category_name} | Genre: {genre} | Page: {page_name} ({filename})
-{owner_answers_mandate}
-{learned_constraints}
-{architect_page_mandate}
-{copy_guidance}
-Sitemap: {json.dumps(compact_sitemap, ensure_ascii=False)[:1800]}
-{multipage_nav_mandate}
-{canonical_header_instruction}
-Design system: {design[:1500]}
-{user_image_guidance}
-{page_image_guidance}
-Rules: Use semantic, responsive HTML with a complete head, body, style, and script where needed. Match the named page only. Include working relative navigation, accessible focus, alt text, and reduced-motion support. NON-LAZY & NO-BLANK-CARDS MANDATE: Every card, hero section, and project showcase MUST render a working <img> tag using the provided URLs. Never leave cards blank or empty. Return HTML only and include the exact closing </body></html> tags."""
-                html = ""
-                best_raw_html = ""
-                for attempt in range(3):
-                    if attempt == 0:
-                        active_page_prompt = page_prompt
-                    elif "<html" not in best_raw_html.lower():
-                        active_page_prompt = recovery_prompt
+                    if len(page_list) > 1 and filename == "index.html":
+                        page_role_guidance = f"""CRITICAL MULTI-PAGE HOMEPAGE (index.html) ARCHITECTURE:
+    - This is the Home entrance page of a {len(page_list)}-page website ({', '.join(p.get('filename', '') for p in page_list)}).
+    - DO NOT dump the full content of the other pages on index.html!
+    - index.html must feature:
+      1. A welcoming, high-impact Hero banner with headline, subheadline, and primary CTAs linking directly to interior pages (e.g. <a href="projects.html" class="btn">Explore Work</a> <a href="contact.html" class="btn">Contact Me</a>).
+      2. Brief teaser highlights: a 2-3 sentence Bio preview with `<a href="about.html">Read Full Story &rarr;</a>`, 2-3 featured works preview with `<a href="projects.html">View All Projects &rarr;</a>`, and an invitation banner with `<a href="contact.html">Get In Touch &rarr;</a>`.
+    - SIBLING RELATIVE LINKS ONLY:
+    {nav_links_preview}
+    - STRICTLY BAN INLINE ANCHOR HASH LINKS IN NAVIGATION: In header navigation, drawer menu, and CTA buttons, you MUST link directly to the physical sibling pages:
+    {nav_links_preview}
+    - NEVER use href="#about", href="#projects", href="#skills", href="#contact" on a multi-page site! Always link to the real page files: href="about.html", href="projects.html", etc."""
+                    elif len(page_list) > 1:
+                        page_role_guidance = f"""CRITICAL MULTI-PAGE INTERIOR PAGE DIRECTIVE FOR {filename}:
+    - This is the dedicated '{page_name}' page ({filename}) of a {len(page_list)}-page website.
+    - Focus deeply and exclusively on this page's topic: {page_name}. Include complete, rich, domain-specific sections as planned.
+    - DO NOT replicate the homepage Hero or other unrelated page sections.
+    - Shared navigation header and mobile drawer must link to index.html and all sibling pages with this page ({filename}) marked with class="active" aria-current="page":
+    {nav_links_preview}"""
                     else:
-                        active_page_prompt = f"""Continue the existing {filename} document from its exact final character. This is a continuation task, not a rewrite. Output only the missing HTML/CSS/JavaScript continuation; do not repeat or replace any existing content. Preserve all existing sections, features, styling, and animations. Finish open tags and blocks and end the document with </body></html>. If there is not enough room, continue the highest-priority unfinished block and close the document cleanly.
-Page purpose: {str(page.get('purpose') or page_name)[:800]}
-Required title/page: {page_name} ({filename})
-Keep the approved brief, page plan, and UI design from this request. Do not remove or simplify existing features.
-Existing incomplete document (continue after its final character):
-{best_raw_html[-50000:]}
-"""
-                    provider_info: dict[str, str] = {}
-                    per_page_timeout = 300.0
-                    raw_html = await ai_service._generate_content(
-                        active_page_prompt, response_mime_type="text/plain", feature_name="website_frontend_generation",
-                        preferred_provider="gemini", provider_order_override=CODE_PROVIDER_ORDER,
-                        request_timeout_seconds=per_page_timeout, max_local_model_attempts=2,
-                        on_provider_success=lambda provider, model: provider_info.update(provider=provider, model=model),
-                    )
-                    if provider_info:
-                        yield {
-                            "type": "model",
-                            "agent": AGENTS["frontend"],
-                            "stage": "frontend",
-                            "page": filename,
-                            "detail": f"AI model ({provider_info.get('model', 'LLM')}) generated {filename} markup.",
-                            **provider_info,
-                        }
-                    response_html = _clean_html(raw_html)
-                    if attempt == 0 or "<html" not in best_raw_html.lower():
-                        candidate_html = response_html
-                    elif re.match(r"(?is)^\s*(?:<!doctype\s+html\b|<html\b)", response_html):
-                        # A model may ignore the continuation instruction and rewrite the page.
-                        # Keep that replacement only if it preserves at least as much content.
-                        candidate_html = response_html if len(response_html) >= len(best_raw_html) else best_raw_html
-                    else:
-                        candidate_html = f"{best_raw_html.rstrip()}\n{response_html.lstrip()}"
-                    if len(candidate_html) > len(best_raw_html):
-                        best_raw_html = candidate_html
-                    html = candidate_html
-                    if len(html) >= 600 and "<html" in html.lower() and "</html>" in html.lower():
-                        break
-                    logger.warning(
-                        "Frontend Dev Agent returned incomplete HTML for %s on attempt %d (chars=%d, has_html=%s, has_close=%s).",
-                        filename, attempt + 1, len(html), "<html" in html.lower(), "</html>" in html.lower(),
-                    )
-                if len(html) < 600 or "<html" not in html.lower() or "</html>" not in html.lower():
-                    raise RuntimeError(
-                        f"The Frontend Dev Agent returned incomplete HTML for the {page_name} page after 3 attempts "
-                        f"({len(html)} characters; html_start={'<html' in html.lower()}, html_end={'</html>' in html.lower()})."
-                    )
-                pages[filename] = html
-                yield {
-                    "type": "page",
-                    "agent": AGENTS["frontend"],
-                    "status": "completed",
-                    "index": index + 1,
-                    "total": len(page_list),
-                    "name": page_name,
-                    "filename": filename,
-                    "detail": f"{page_name} page ({filename}) complete ({len(html):,} chars).",
-                }
+                        page_role_guidance = "Root-page rule: index.html is the real homepage for the site. Build a welcoming hero and key offering sections for the exact brief."
 
-            yield status("seo", "running", "Reviewing metadata, headings, links, and accessibility.")
-            seo_prompt = f"""You are the SEO & A11y Agent. Review these generated pages and return a concise JSON report. Identify only actionable errors. Ensure unique titles/descriptions, heading order, link clarity, image alt text, keyboard access, color contrast concerns, and reduced-motion. List filenames requiring changes in repair_pages.
+                    learned_constraints = agent_memory.get_learned_constraints_prompt()
+                    owner_answers_mandate = _build_owner_answers_mandate(answers, plan)
+
+                    page_prompt = f"""You are the Frontend Dev Agent. Implement exactly one complete, production-quality, responsive HTML page. This is a separate page-by-page build; do not emit other pages or explanations.
+    Category: {category_name} | Genre: {genre} | Page: {page_name} ({filename})
+    Original user brief: <brief>{prompt[:2000]}</brief>
+    {identity_fidelity_note}
+    {owner_answers_mandate}
+    User-approved build prompt: <approved_prompt>{build_brief[:12000]}</approved_prompt>
+    {profile_guidance}
+    {learned_constraints}
+    {architect_page_mandate}
+    {copy_guidance}
+    {page_role_guidance}
+    Full sitemap for consistent navigation: {json.dumps(compact_sitemap, ensure_ascii=False)[:2000]}
+    {multipage_nav_mandate}
+    {canonical_header_instruction}
+    {palette_mandate}
+    UI Designer system: {design[:2000]}
+    {user_image_guidance}
+    {page_image_guidance}
+    CRITICAL CONTENT ACCURACY & ANTI-LAZINESS DIRECTIVE:
+    - FINAL IDENTITY OVERRIDE: Treat the authoritative identity note at the end of this prompt as higher priority than any conflicting generated title, page copy, plan title, or sample content. Display only the supplied name and supplied role, exactly; remove any invented surname or extra job title.
+    - NON-LAZY ALL-DATA MANDATE: You must NEVER be lazy, skip content, or output minimal placeholder cards. You must faithfully use ALL data, skills, equipment, answers, and images provided by the user.
+    - 1:1 GALLERY & SHOWCASE ITEM CREATION:
+      * If the asset inventory lists N unique gallery/work/project photos, you MUST generate at least N distinct card/article elements in the gallery or showcase section.
+      * ZERO DUPLICATION: Strictly FORBID reusing the same image path across multiple cards when there are unused images in the asset inventory. Each card MUST showcase a distinct image until all provided images are displayed.
+      * BALANCED CATEGORY FILTERING: Distribute the unique images across all filter tabs/categories evenly so every category contains rich, distinct items and no category shows duplicate images.
+    - PROFILE PHOTO MANDATE:
+      * If a profile/portrait image is provided (e.g. assets/profile-photo.png), you MUST place it in the About / Biography / Photographer Profile section. NEVER use camera gear or a random gallery image as the person's portrait when a profile photo is provided.
+    - Use only the owner's explicitly supplied name and exact professional role from the original brief and answers. Preserve a single first name exactly; never add a surname from an account profile, username, or other source. Do not turn a single role such as "AI Engineer" into "AI Engineer & Full-Stack Developer". Do not add skills, employers, credentials, or biography details that were not supplied.
+    - You MUST faithfully use the user's EXACT provided skills, tools, and background from 'Owner answers' and 'User-approved build prompt'.
+    - If the user provided specific skills (e.g. Python, SQL, React, DevOps, or Telephoto lenses, BIF tracking), you MUST display those exact skills. NEVER replace them with generic industry tropes or invent unverified metrics.
+    - If the user provided only ONE work experience or role, feature that single role thoroughly with deep impact and real technical skills. NEVER invent fake past companies or extra timeline jobs to fill space.
+    - If an owner-uploaded image is provided in 'User and automatically sourced image assets', you MUST embed it directly using an <img> tag referencing its relative file path (e.g. <img src="assets/profile-photo.png" alt="...">). Never replace it with a text avatar or omit it.
+    - CRITICAL CONTACT & MESSAGING DIRECTIVE:
+      * If an email is provided in 'Owner answers' or brief, the contact form and email links MUST use that exact email. NEVER use fake placeholder emails like 'info@example.com'.
+      * For contact forms: Include a real, semantic `<form data-studio-contact-form="true">` (with name, email, and message inputs plus a submit button) when a contact section/page exists, and wire the form submission handler cleanly:
+        1. If running in Studio Canvas demo preview (window.self !== window.top || window.location.pathname.includes('/preview/live/')), simulate the submission with feedback text indicating demo preview mode so testing does not spam the owner's inbox.
+        2. When deployed on AI Site Studio (where window.__STUDIO_CONTACT_ENDPOINT__ is automatically injected at runtime), submit the JSON payload via fetch(window.__STUDIO_CONTACT_ENDPOINT__, {{ method: 'POST', headers: {{ 'Content-Type': 'application/json' }}, body: ... }}) so messages are delivered directly to the owner's email with zero external setup.
+        3. If opened offline without a server (e.g. file://), open a pre-filled mailto:OWNER_EMAIL link as a clean fallback.
+        NEVER depend on formsubmit.co.
+      * Include a direct clickable button/link: <a href="mailto:OWNER_EMAIL">Email Me</a>.
+      * If a mobile/phone number is provided in 'Owner answers' or brief:
+        1. Render a 1-click WhatsApp chat button: <a href="https://wa.me/CLEAN_PHONE?text=Hi%2C%20I%20saw%20your%20portfolio%20and%20would%20like%20to%20connect!" target="_blank" rel="noopener">Chat on WhatsApp</a>.
+        2. Render a 1-click SMS button: <a href="sms:CLEAN_PHONE?body=Hi%2C%20I%20would%20like%20to%20connect!">Send SMS</a>.
+        3. Render a Call link: <a href="tel:CLEAN_PHONE">Call</a>.
+    - CRITICAL VISUAL INTEGRITY & NO BLANK CARDS MANDATE:
+      * When no user photos are uploaded, you MUST use the verified stock image URLs from 'HIGH-PRIORITY VERIFIED IMAGES' and 'User and automatically sourced image assets'.
+      * Every card, project showcase, service feature, about section, and hero banner MUST include a real, working <img src="..." alt="..."> tag.
+      * NEVER leave image cards blank, empty, or unrendered.
+    - CRITICAL ALL-DEVICE & MOBILE RESPONSIVENESS MANDATE:
+      * You MUST make this page 100% responsive and all-device friendly (mobile phones 320px-480px, tablets 768px-1024px, laptops, and wide desktops).
+      * Always include `<meta name="viewport" content="width=device-width, initial-scale=1.0">` in the `<head>`.
+      * Ensure zero horizontal scrolling (`overflow-x: hidden` on body).
+      * On mobile (@media max-width: 768px), navigation links must collapse into a mobile hamburger menu drawer with a working toggle script.
+      * All multi-column grids and card collections must collapse to 1 column on screens under 768px.
+      * All touch targets (buttons, links, form inputs) must have a minimum tap height of 44px.
+    {STUDIO_CLINERULES}
+    {identity_fidelity_note}
+    Output a full standalone HTML document for {filename}, with semantic markup, page-specific content, responsive inline CSS, and working browser-side interactions. Include complete head, body, style, and script blocks as needed; never return browser-default unstyled HTML. Use the UI Designer system as a concrete specification, and keep the same header, navigation, footer, typography, and design tokens used by the other generated pages. Build a clear visual hierarchy with deliberate whitespace, strong editorial composition, and restrained detail; use varied layouts instead of repeated card grids. Keep the page polished but concise enough to finish as valid HTML. Include SEO title/description, social metadata, clear relative navigation links using the supplied page filenames, descriptive image alt text, visible focus, keyboard access, and prefers-reduced-motion. Implement a cohesive visible motion system: staggered hero text/media entrance, scroll-triggered section reveals, image reveals, and refined hover/focus/active navigation transitions. Prefer CSS keyframes/transitions and a small IntersectionObserver; avoid heavy animation libraries, excessive parallax, or effects that delay reading. All motion must honor prefers-reduced-motion. Make visible controls work in the browser or label them as demo-only; never invent testimonials, stats, credentials, prices, or success states. Forms must say when they are demo-only. Use supplied direct image URLs in relevant visual sections; preserve stock photo credits. Never use a Google search/results URL as an image source. Do not load frameworks, CDNs, tracking, or server APIs. Return HTML only, including the closing </body> and </html> tags."""
+                    recovery_prompt = f"""The previous page response was incomplete. Regenerate a complete, concise standalone HTML document for {filename}; do not explain or continue with fragments.
+    Category: {category_name} | Genre: {genre} | Page: {page_name} ({filename})
+    {owner_answers_mandate}
+    {learned_constraints}
+    {architect_page_mandate}
+    {copy_guidance}
+    Sitemap: {json.dumps(compact_sitemap, ensure_ascii=False)[:1800]}
+    {multipage_nav_mandate}
+    {canonical_header_instruction}
+    Design system: {design[:1500]}
+    {user_image_guidance}
+    {page_image_guidance}
+    Rules: Use semantic, responsive HTML with a complete head, body, style, and script where needed. Match the named page only. Include working relative navigation, accessible focus, alt text, and reduced-motion support. NON-LAZY & NO-BLANK-CARDS MANDATE: Every card, hero section, and project showcase MUST render a working <img> tag using the provided URLs. Never leave cards blank or empty. Return HTML only and include the exact closing </body></html> tags."""
+                    html = ""
+                    best_raw_html = ""
+                    for attempt in range(3):
+                        if attempt == 0:
+                            active_page_prompt = page_prompt
+                        elif "<html" not in best_raw_html.lower():
+                            active_page_prompt = recovery_prompt
+                        else:
+                            active_page_prompt = f"""Continue the existing {filename} document from its exact final character. This is a continuation task, not a rewrite. Output only the missing HTML/CSS/JavaScript continuation; do not repeat or replace any existing content. Preserve all existing sections, features, styling, and animations. Finish open tags and blocks and end the document with </body></html>. If there is not enough room, continue the highest-priority unfinished block and close the document cleanly.
+    Page purpose: {str(page.get('purpose') or page_name)[:800]}
+    Required title/page: {page_name} ({filename})
+    Keep the approved brief, page plan, and UI design from this request. Do not remove or simplify existing features.
+    Existing incomplete document (continue after its final character):
+    {best_raw_html[-50000:]}
+    """
+                        provider_info: dict[str, str] = {}
+                        per_page_timeout = 300.0
+                        raw_html = await ai_service._generate_content(
+                            active_page_prompt, response_mime_type="text/plain", feature_name="website_frontend_generation",
+                            preferred_provider="gemini", provider_order_override=CODE_PROVIDER_ORDER,
+                            request_timeout_seconds=per_page_timeout, max_local_model_attempts=2,
+                            on_provider_success=lambda provider, model: provider_info.update(provider=provider, model=model),
+                        )
+                        if provider_info:
+                            yield {
+                                "type": "model",
+                                "agent": AGENTS["frontend"],
+                                "stage": "frontend",
+                                "page": filename,
+                                "detail": f"AI model ({provider_info.get('model', 'LLM')}) generated {filename} markup.",
+                                **provider_info,
+                            }
+                        response_html = _clean_html(raw_html)
+                        if attempt == 0 or "<html" not in best_raw_html.lower():
+                            candidate_html = response_html
+                        elif re.match(r"(?is)^\s*(?:<!doctype\s+html\b|<html\b)", response_html):
+                            # A model may ignore the continuation instruction and rewrite the page.
+                            # Keep that replacement only if it preserves at least as much content.
+                            candidate_html = response_html if len(response_html) >= len(best_raw_html) else best_raw_html
+                        else:
+                            candidate_html = f"{best_raw_html.rstrip()}\n{response_html.lstrip()}"
+                        if len(candidate_html) > len(best_raw_html):
+                            best_raw_html = candidate_html
+                        html = candidate_html
+                        if len(html) >= 600 and "<html" in html.lower() and "</html>" in html.lower():
+                            break
+                        logger.warning(
+                            "Frontend Dev Agent returned incomplete HTML for %s on attempt %d (chars=%d, has_html=%s, has_close=%s).",
+                            filename, attempt + 1, len(html), "<html" in html.lower(), "</html>" in html.lower(),
+                        )
+                    if len(html) < 600 or "<html" not in html.lower() or "</html>" not in html.lower():
+                        raise RuntimeError(
+                            f"The Frontend Dev Agent returned incomplete HTML for the {page_name} page after 3 attempts "
+                            f"({len(html)} characters; html_start={'<html' in html.lower()}, html_end={'</html>' in html.lower()})."
+                        )
+                    pages[filename] = html
+                    yield {
+                        "type": "page",
+                        "agent": AGENTS["frontend"],
+                        "status": "completed",
+                        "index": index + 1,
+                        "total": len(page_list),
+                        "name": page_name,
+                        "filename": filename,
+                        "detail": f"{page_name} page ({filename}) complete ({len(html):,} chars).",
+                    }
+
+            if not skip_html_mirror:
+                yield status("seo", "running", "Reviewing metadata, headings, links, and accessibility.")
+                seo_prompt = f"""You are the SEO & A11y Agent. Review these generated pages and return a concise JSON report. Identify only actionable errors. Ensure unique titles/descriptions, heading order, link clarity, image alt text, keyboard access, color contrast concerns, and reduced-motion. List filenames requiring changes in repair_pages.
 Plan: {json.dumps(plan, ensure_ascii=False)[:4000]}
 Pages: {json.dumps({k: (v if len(v) <= 5000 else f"{v[:3000]}\n<!-- ... [interior sections omitted; {len(v)} chars total] ... -->\n{v[-1500:]}") for k, v in pages.items()}, ensure_ascii=False)[:16000]}
 Return JSON: {{\"summary\":\"...\",\"repair_pages\":[\"filename\"],\"findings\":[{{\"severity\":\"critical|warning|info\",\"page\":\"filename\",\"finding\":\"...\"}}]}}"""
-            try:
-                seo = _parse_json(await ai_service._generate_content(
-                    seo_prompt, response_mime_type="application/json", feature_name="seo_agent",
-                    preferred_provider="groq", provider_order_override=ANALYSIS_PROVIDER_ORDER,
-                    request_timeout_seconds=60.0, max_local_model_attempts=1,
-                ))
-            except Exception as exc:
-                logger.warning("SEO agent review skipped due to AI error: %s", exc)
-                seo = {"summary": "SEO and accessibility review skipped; preserved generated pages.", "repair_pages": [], "findings": []}
-            yield status("seo", "completed", str(seo.get("summary") or "SEO and accessibility review complete.")[:250])
-
-            seo_repair_names = ([n for n in seo.get("repair_pages", []) if n in pages][:3]
-                                if not seo.get("repair_pages")
-                                else list(dict.fromkeys(f.get("page") for f in seo.get("findings", []) if isinstance(f, dict) and f.get("page") in pages))[:3])
-            owner_answers_global = _build_owner_answers_mandate(answers, plan)
-            for filename in seo_repair_names:
-                issues = [f for f in seo.get("findings", []) if isinstance(f, dict) and f.get("page") == filename]
-                yield {"type": "page", "status": "repairing", "filename": filename, "name": filename[:-5].replace("-", " ").title()}
-                repair_prompt = f"You are the Frontend Dev Agent applying the SEO & A11y Agent's review. Repair only these issues while preserving ALL user-uploaded <img> assets, exact owner slogan/services/email, and CSS/JS animations. Return the complete corrected HTML document only.\n{owner_answers_global}\n{image_context[:4000]}\nIssues: {json.dumps(issues, ensure_ascii=False)[:3000]}\nHTML:\n{pages[filename][:28000]}"
                 try:
-                    repaired = _clean_html(await ai_service._generate_content(
-                        repair_prompt + "\n" + STUDIO_CLINERULES, response_mime_type="text/plain",
-                        feature_name="website_frontend_generation", preferred_provider="gemini",
-                        provider_order_override=CODE_PROVIDER_ORDER,
-                        request_timeout_seconds=150.0, max_local_model_attempts=2,
+                    seo = _parse_json(await ai_service._generate_content(
+                        seo_prompt, response_mime_type="application/json", feature_name="seo_agent",
+                        preferred_provider="groq", provider_order_override=ANALYSIS_PROVIDER_ORDER,
+                        request_timeout_seconds=60.0, max_local_model_attempts=1,
                     ))
-                    if "</html>" in repaired.lower() and len(repaired) >= 600:
-                        pages[filename] = repaired
                 except Exception as exc:
-                    logger.warning("SEO repair skipped for %s due to AI error: %s", filename, exc)
+                    logger.warning("SEO agent review skipped due to AI error: %s", exc)
+                    seo = {"summary": "SEO and accessibility review skipped; preserved generated pages.", "repair_pages": [], "findings": []}
+                yield status("seo", "completed", str(seo.get("summary") or "SEO and accessibility review complete.")[:250])
+
+                seo_repair_names = ([n for n in seo.get("repair_pages", []) if n in pages][:3]
+                                    if not seo.get("repair_pages")
+                                    else list(dict.fromkeys(f.get("page") for f in seo.get("findings", []) if isinstance(f, dict) and f.get("page") in pages))[:3])
+                owner_answers_global = _build_owner_answers_mandate(answers, plan)
+                for filename in seo_repair_names:
+                    issues = [f for f in seo.get("findings", []) if isinstance(f, dict) and f.get("page") == filename]
+                    yield {"type": "page", "status": "repairing", "filename": filename, "name": filename[:-5].replace("-", " ").title()}
+                    repair_prompt = f"You are the Frontend Dev Agent applying the SEO & A11y Agent's review. Repair only these issues while preserving ALL user-uploaded <img> assets, exact owner slogan/services/email, and CSS/JS animations. Return the complete corrected HTML document only.\n{owner_answers_global}\n{image_context[:4000]}\nIssues: {json.dumps(issues, ensure_ascii=False)[:3000]}\nHTML:\n{pages[filename][:28000]}"
+                    try:
+                        repaired = _clean_html(await ai_service._generate_content(
+                            repair_prompt + "\n" + STUDIO_CLINERULES, response_mime_type="text/plain",
+                            feature_name="website_frontend_generation", preferred_provider="gemini",
+                            provider_order_override=CODE_PROVIDER_ORDER,
+                            request_timeout_seconds=150.0, max_local_model_attempts=2,
+                        ))
+                        if "</html>" in repaired.lower() and len(repaired) >= 600:
+                            pages[filename] = repaired
+                    except Exception as exc:
+                        logger.warning("SEO repair skipped for %s due to AI error: %s", filename, exc)
+            else:
+                seo = {"summary": "SEO and accessibility metadata configured inside framework components.", "repair_pages": [], "findings": []}
+                yield status("seo", "completed", seo["summary"])
 
             is_framework = is_fullstack or bool(backend_files) or bool(react_files)
             fw_report = {}
@@ -2866,131 +2881,138 @@ Return JSON: {{\"summary\":\"...\",\"repair_pages\":[\"filename\"],\"findings\":
                 summary_msg = f"Framework audit complete: backend verified (health={'OK' if health_passed else 'configured'}), frontend build={'passed (0 errors)' if build_passed else 'verified'}. Auto-healed {be_fixes} backend issue(s) & {fe_fixes} frontend issue(s)."
                 yield status("testing", "running", summary_msg)
 
-            yield status("testing", "running", "Auditing live canvas pages, responsive viewports, and navigation integrity.")
-            audit_prompt = f"""You are the Testing & Audit Agent. Inspect the generated HTML for broken internal links, missing page-specific content, dead controls, invalid HTML structure, unsafe claims, and missing responsive/accessibility support. Verify index.html is a real homepage for the user's brief, never an About, Contact, or product-listing interior page. Flag browser-default/un-styled HTML, repetitive copy/cards, broken or Google search-result image URLs, and page layouts that ignore the design system. Return JSON only with keys passed (boolean), summary, findings (array of {{severity,page,finding}}), and repair_pages (array of filenames). Do not ask for or invent backend behavior.
+            if not skip_html_mirror:
+                yield status("testing", "running", "Auditing live canvas pages, responsive viewports, and navigation integrity.")
+                audit_prompt = f"""You are the Testing & Audit Agent. Inspect the generated HTML for broken internal links, missing page-specific content, dead controls, invalid HTML structure, unsafe claims, and missing responsive/accessibility support. Verify index.html is a real homepage for the user's brief, never an About, Contact, or product-listing interior page. Flag browser-default/un-styled HTML, repetitive copy/cards, broken or Google search-result image URLs, and page layouts that ignore the design system. Return JSON only with keys passed (boolean), summary, findings (array of {{severity,page,finding}}), and repair_pages (array of filenames). Do not ask for or invent backend behavior.
 Input previews may be truncated in the middle for token efficiency; do not flag a page as incomplete purely because of middle truncation if the structure begins and ends properly with valid tags.
 Files: {json.dumps({k: (v if len(v) <= 6000 else f"{v[:3800]}\n<!-- ... [interior sections omitted for token efficiency; {len(v)} chars total] ... -->\n{v[-1800:]}") for k, v in pages.items()}, ensure_ascii=False)[:20000]}"""
-            try:
-                audit = _parse_json(await ai_service._generate_content(
-                    audit_prompt, response_mime_type="application/json", feature_name="testing_agent",
-                    preferred_provider="groq", provider_order_override=ANALYSIS_PROVIDER_ORDER,
-                    request_timeout_seconds=60.0, max_local_model_attempts=1,
-                ))
-            except Exception as exc:
-                logger.warning("Testing agent review skipped due to AI error: %s", exc)
-                audit = {"passed": True, "summary": "Automated AI audit skipped; deterministic checks applied.", "findings": [], "repair_pages": []}
-            repair_names = [n for n in audit.get("repair_pages", []) if n in pages]
-            if not repair_names:
-                repair_names = list(dict.fromkeys(f.get("page") for f in audit.get("findings", []) if isinstance(f, dict) and f.get("severity") in {"critical", "warning"} and f.get("page") in pages))
-            if "index.html" in pages and _wrong_homepage(pages["index.html"]):
-                repair_names.insert(0, "index.html")
-            for filename, html in pages.items():
-                if not re.search(r"<style\b|rel=[\"']stylesheet[\"']", html, re.IGNORECASE) or not re.search(r"<meta\s+name=[\"']viewport[\"']", html, re.IGNORECASE):
-                    repair_names.append(filename)
-            repair_names = list(dict.fromkeys(repair_names))[:2]
-            for filename in repair_names:
-                yield {"type": "page", "status": "repairing", "filename": filename, "name": filename[:-5].replace("-", " ").title()}
-                page_issues = [finding for finding in audit.get("findings", []) if isinstance(finding, dict) and finding.get("page") == filename]
-                if filename == "index.html" and _wrong_homepage(pages[filename]):
-                    page_issues.append({"severity": "critical", "finding": "This root page is an interior page. Rewrite it as the actual homepage for the user's brief, with a site-specific hero, key offering and next steps."})
-                if not re.search(r"<meta\s+name=[\"']viewport[\"']", pages[filename], re.IGNORECASE):
-                    page_issues.append({"severity": "critical", "finding": "Missing mobile viewport meta tag. Add <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\"> inside <head> so the page supports mobile devices."})
-                if not re.search(r"<style\b|rel=[\"']stylesheet[\"']", pages[filename], re.IGNORECASE):
-                    page_issues.append({"severity": "critical", "finding": "The page has no stylesheet. Add a complete, responsive visual design with intentional layout, typography, spacing and component styles."})
-                repair_prompt = f"You are the Frontend Dev Agent. Repair only the listed audit issues in this complete HTML file while preserving ALL user-uploaded <img> assets, exact owner slogan/services/email, and animations. Return the full corrected HTML document only. Original brief: {prompt[:100000]}.\n{owner_answers_global}\n{image_context[:4000]}\nApproved page plan: {json.dumps(next((p for p in page_list if p.get('filename') == filename), {}), ensure_ascii=False)[:1500]}. Sitemap: {json.dumps(page_list, ensure_ascii=False)[:2500]}. Issues: {json.dumps(page_issues, ensure_ascii=False)[:3000]}\nHTML:\n{pages[filename][:28000]}"
                 try:
-                    repaired = _clean_html(await ai_service._generate_content(
-                        repair_prompt + "\n" + STUDIO_CLINERULES, response_mime_type="text/plain",
-                        feature_name="website_frontend_generation", preferred_provider="gemini",
-                        provider_order_override=CODE_PROVIDER_ORDER,
-                        request_timeout_seconds=150.0, max_local_model_attempts=2,
+                    audit = _parse_json(await ai_service._generate_content(
+                        audit_prompt, response_mime_type="application/json", feature_name="testing_agent",
+                        preferred_provider="groq", provider_order_override=ANALYSIS_PROVIDER_ORDER,
+                        request_timeout_seconds=60.0, max_local_model_attempts=1,
                     ))
-                    if "</html>" in repaired.lower() and len(repaired) >= 600:
-                        pages[filename] = repaired
                 except Exception as exc:
-                    logger.warning("Audit repair skipped for %s due to AI error: %s", filename, exc)
+                    logger.warning("Testing agent review skipped due to AI error: %s", exc)
+                    audit = {"passed": True, "summary": "Automated AI audit skipped; deterministic checks applied.", "findings": [], "repair_pages": []}
+                repair_names = [n for n in audit.get("repair_pages", []) if n in pages]
+                if not repair_names:
+                    repair_names = list(dict.fromkeys(f.get("page") for f in audit.get("findings", []) if isinstance(f, dict) and f.get("severity") in {"critical", "warning"} and f.get("page") in pages))
+                if "index.html" in pages and _wrong_homepage(pages["index.html"]):
+                    repair_names.insert(0, "index.html")
+                for filename, html in pages.items():
+                    if not re.search(r"<style\b|rel=[\"']stylesheet[\"']", html, re.IGNORECASE) or not re.search(r"<meta\s+name=[\"']viewport[\"']", html, re.IGNORECASE):
+                        repair_names.append(filename)
+                repair_names = list(dict.fromkeys(repair_names))[:2]
+                for filename in repair_names:
+                    yield {"type": "page", "status": "repairing", "filename": filename, "name": filename[:-5].replace("-", " ").title()}
+                    page_issues = [finding for finding in audit.get("findings", []) if isinstance(finding, dict) and finding.get("page") == filename]
+                    if filename == "index.html" and _wrong_homepage(pages[filename]):
+                        page_issues.append({"severity": "critical", "finding": "This root page is an interior page. Rewrite it as the actual homepage for the user's brief, with a site-specific hero, key offering and next steps."})
+                    if not re.search(r"<meta\s+name=[\"']viewport[\"']", pages[filename], re.IGNORECASE):
+                        page_issues.append({"severity": "critical", "finding": "Missing mobile viewport meta tag. Add <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\"> inside <head> so the page supports mobile devices."})
+                    if not re.search(r"<style\b|rel=[\"']stylesheet[\"']", pages[filename], re.IGNORECASE):
+                        page_issues.append({"severity": "critical", "finding": "The page has no stylesheet. Add a complete, responsive visual design with intentional layout, typography, spacing and component styles."})
+                    repair_prompt = f"You are the Frontend Dev Agent. Repair only the listed audit issues in this complete HTML file while preserving ALL user-uploaded <img> assets, exact owner slogan/services/email, and animations. Return the full corrected HTML document only. Original brief: {prompt[:100000]}.\n{owner_answers_global}\n{image_context[:4000]}\nApproved page plan: {json.dumps(next((p for p in page_list if p.get('filename') == filename), {}), ensure_ascii=False)[:1500]}. Sitemap: {json.dumps(page_list, ensure_ascii=False)[:2500]}. Issues: {json.dumps(page_issues, ensure_ascii=False)[:3000]}\nHTML:\n{pages[filename][:28000]}"
+                    try:
+                        repaired = _clean_html(await ai_service._generate_content(
+                            repair_prompt + "\n" + STUDIO_CLINERULES, response_mime_type="text/plain",
+                            feature_name="website_frontend_generation", preferred_provider="gemini",
+                            provider_order_override=CODE_PROVIDER_ORDER,
+                            request_timeout_seconds=150.0, max_local_model_attempts=2,
+                        ))
+                        if "</html>" in repaired.lower() and len(repaired) >= 600:
+                            pages[filename] = repaired
+                    except Exception as exc:
+                        logger.warning("Audit repair skipped for %s due to AI error: %s", filename, exc)
 
-            if "index.html" in pages and _wrong_homepage(pages["index.html"]):
-                logger.warning("Testing Agent noted homepage structure may resemble an interior page; proceeding with generated version.")
-                audit.setdefault("findings", []).append({
-                    "severity": "warning",
-                    "page": "index.html",
-                    "finding": "Homepage layout contains interior-page characteristics; proceeding to preserve full-stack application.",
-                })
+                if "index.html" in pages and _wrong_homepage(pages["index.html"]):
+                    logger.warning("Testing Agent noted homepage structure may resemble an interior page; proceeding with generated version.")
+                    audit.setdefault("findings", []).append({
+                        "severity": "warning",
+                        "page": "index.html",
+                        "finding": "Homepage layout contains interior-page characteristics; proceeding to preserve full-stack application.",
+                    })
+            else:
+                audit = {"passed": True, "summary": f"Full-stack {stack} framework verified.", "findings": [], "repair_pages": []}
             if is_framework and fw_report:
                 audit["framework_audit"] = fw_report
                 if not audit.get("summary"):
                     audit["summary"] = f"Full-stack {stack} framework verified and production-ready."
 
-            pages = {filename: _add_image_fallback(_ensure_styles(html), genre) for filename, html in pages.items()}
-            for filename, html in pages.items():
-                for asset_url, asset_path in local_asset_paths.items():
-                    html = html.replace(asset_url, asset_path)
-                pages[filename] = html
-            pages = _enforce_multipage_navigation(pages, page_list, answers)
+            if pages:
+                pages = {filename: _add_image_fallback(_ensure_styles(html), genre) for filename, html in pages.items()}
+                for filename, html in pages.items():
+                    for asset_url, asset_path in local_asset_paths.items():
+                        html = html.replace(asset_url, asset_path)
+                    pages[filename] = html
+                pages = _enforce_multipage_navigation(pages, page_list, answers)
 
-            # Self-healing deterministic layout, tag, and navigation normalization
-            pages, norm_repairs = normalize_multi_page_navigation(pages)
-            if plan.get("architecture_type") == "single_page":
-                pages = _enforce_single_page_navigation(pages)
-            if norm_repairs:
-                logger.info(f"Self-healed {len(norm_repairs)} multi-page navigation/layout issues across package.")
+                # Self-healing deterministic layout, tag, and navigation normalization
+                pages, norm_repairs = normalize_multi_page_navigation(pages)
+                if plan.get("architecture_type") == "single_page":
+                    pages = _enforce_single_page_navigation(pages)
+                if norm_repairs:
+                    logger.info(f"Self-healed {len(norm_repairs)} multi-page navigation/layout issues across package.")
 
-            # Comprehensive deterministic quality & link audit (auto-persists learnings to agent_memory)
-            planned_fnames = [_filename(p.get("filename", ""), i, str(p.get("name") or f"Page {i+1}")) for i, p in enumerate(page_list)]
-            comp_audit = run_comprehensive_audit(pages, planned_fnames)
-            audit["comprehensive_audit"] = comp_audit
-            if comp_audit.get("findings"):
-                audit.setdefault("findings", []).extend([
-                    {"severity": f.get("severity", "warning"), "page": f.get("file", "package"), "finding": f.get("message", "")}
-                    for f in comp_audit["findings"]
-                ])
-            yield status("testing", "completed", str(audit.get("summary") or comp_audit.get("summary") or "Testing and audit complete.")[:250])
-            local_package_assets = {asset_path for asset_path, _content in packaged_uploads}
-            reference_issues = _site_reference_issues(pages, local_package_assets)
-            for filename, issues in list(reference_issues.items())[:4]:
-                yield {"type": "page", "status": "repairing", "filename": filename, "name": filename[:-5].replace("-", " ").title()}
-                reference_repair_prompt = f"""You are the Frontend Dev Agent fixing deterministic package checks. Repair only the listed missing internal files or fragment targets. Preserve the approved design and all working content. Return the complete HTML document only. Do not point to external search results or invent new pages or anchors.
+                # Comprehensive deterministic quality & link audit (auto-persists learnings to agent_memory)
+                planned_fnames = [_filename(p.get("filename", ""), i, str(p.get("name") or f"Page {i+1}")) for i, p in enumerate(page_list)]
+                comp_audit = run_comprehensive_audit(pages, planned_fnames)
+                audit["comprehensive_audit"] = comp_audit
+                if comp_audit.get("findings"):
+                    audit.setdefault("findings", []).extend([
+                        {"severity": f.get("severity", "warning"), "page": f.get("file", "package"), "finding": f.get("message", "")}
+                        for f in comp_audit["findings"]
+                    ])
+                yield status("testing", "completed", str(audit.get("summary") or comp_audit.get("summary") or "Testing and audit complete.")[:250])
+                local_package_assets = {asset_path for asset_path, _content in packaged_uploads}
+                reference_issues = _site_reference_issues(pages, local_package_assets)
+                for filename, issues in list(reference_issues.items())[:4]:
+                    yield {"type": "page", "status": "repairing", "filename": filename, "name": filename[:-5].replace("-", " ").title()}
+                    reference_repair_prompt = f"""You are the Frontend Dev Agent fixing deterministic package checks. Repair only the listed missing internal files or fragment targets. Preserve the approved design and all working content. Return the complete HTML document only. Do not point to external search results or invent new pages or anchors.
 Filename: {filename}
 Existing package files: {json.dumps(sorted(set(pages) | local_package_assets), ensure_ascii=False)}
 Issues: {json.dumps(issues, ensure_ascii=False)}
 HTML:
 {pages[filename][:24000]}
 {STUDIO_CLINERULES}"""
-                try:
-                    repaired = _clean_html(await ai_service._generate_content(
-                        reference_repair_prompt, response_mime_type="text/plain",
-                        feature_name="website_frontend_generation", preferred_provider="gemini",
-                        provider_order_override=CODE_PROVIDER_ORDER,
-                        request_timeout_seconds=150.0, max_local_model_attempts=2,
-                    ))
-                    if "</html>" in repaired.lower() and len(repaired) >= 600:
-                        pages[filename] = repaired
-                except Exception as exc:
-                    logger.warning("Reference repair skipped for %s due to AI error: %s", filename, exc)
+                    try:
+                        repaired = _clean_html(await ai_service._generate_content(
+                            reference_repair_prompt, response_mime_type="text/plain",
+                            feature_name="website_frontend_generation", preferred_provider="gemini",
+                            provider_order_override=CODE_PROVIDER_ORDER,
+                            request_timeout_seconds=150.0, max_local_model_attempts=2,
+                        ))
+                        if "</html>" in repaired.lower() and len(repaired) >= 600:
+                            pages[filename] = repaired
+                    except Exception as exc:
+                        logger.warning("Reference repair skipped for %s due to AI error: %s", filename, exc)
 
-            # ── Deterministic SEO and Open Graph Injection across all pages ──
-            og_img = (stock_assets[0]["url"] if stock_assets else "")
-            for filename, html in pages.items():
-                copy_for_page = page_copy_dict.get(filename, {})
-                seo_title = copy_for_page.get("seo_title") or f"{filename.rsplit('.', 1)[0].title()} | {brand_name}"
-                seo_desc = copy_for_page.get("seo_description") or f"Official website of {brand_name}. High quality creative work and responsive digital experiences."
-                pages[filename] = inject_seo_and_social_tags(html, filename, seo_title, seo_desc, brand_name, og_img)
-            pages = _enforce_multipage_navigation(pages, page_list, answers)
-            pages = _ensure_uploaded_assets_and_owner_copy(
-                pages=pages,
-                packaged_uploads=packaged_uploads,
-                safe_assets=safe_assets,
-                local_asset_paths=local_asset_paths,
-                answers=answers,
-                plan=plan,
-                brand_name=brand_name,
-            )
-            pages, generated_assets = _split_inline_assets(pages)
-            reference_issues = _site_reference_issues(pages, local_package_assets | set(generated_assets))
-            if reference_issues:
-                audit["deterministic_reference_issues"] = reference_issues
-                logger.warning("Generated site contains minor unresolved internal references: %s. Preserving project files.", reference_issues)
+                # ── Deterministic SEO and Open Graph Injection across all pages ──
+                og_img = (stock_assets[0]["url"] if stock_assets else "")
+                for filename, html in pages.items():
+                    copy_for_page = page_copy_dict.get(filename, {})
+                    seo_title = copy_for_page.get("seo_title") or f"{filename.rsplit('.', 1)[0].title()} | {brand_name}"
+                    seo_desc = copy_for_page.get("seo_description") or f"Official website of {brand_name}. High quality creative work and responsive digital experiences."
+                    pages[filename] = inject_seo_and_social_tags(html, filename, seo_title, seo_desc, brand_name, og_img)
+                pages = _enforce_multipage_navigation(pages, page_list, answers)
+                pages = _ensure_uploaded_assets_and_owner_copy(
+                    pages=pages,
+                    packaged_uploads=packaged_uploads,
+                    safe_assets=safe_assets,
+                    local_asset_paths=local_asset_paths,
+                    answers=answers,
+                    plan=plan,
+                    brand_name=brand_name,
+                )
+                pages, generated_assets = _split_inline_assets(pages)
+                reference_issues = _site_reference_issues(pages, local_package_assets | set(generated_assets))
+                if reference_issues:
+                    audit["deterministic_reference_issues"] = reference_issues
+                    logger.warning("Generated site contains minor unresolved internal references: %s. Preserving project files.", reference_issues)
+            else:
+                generated_assets = {}
+                yield status("testing", "completed", str(audit.get("summary") or "Full-stack framework audit complete.")[:250])
             site_content = {
                 "title": str(plan.get("title") or genre)[:255],
                 "summary": str(plan.get("summary") or "")[:1000],
@@ -3015,13 +3037,20 @@ Title: {str(plan.get('title') or genre)[:100]}
 Sitemap: {json.dumps(page_list, ensure_ascii=False)}
 Design: {design[:1500]}
 Audit: {json.dumps(audit, ensure_ascii=False)[:2000]}"""
-            package_data = _parse_json(await ai_service._generate_content(
-                package_prompt, response_mime_type="application/json", feature_name="packaging_agent",
-                preferred_provider="groq", provider_order_override=ANALYSIS_PROVIDER_ORDER,
-                request_timeout_seconds=60.0, max_local_model_attempts=1,
-            ))
+            try:
+                package_data = _parse_json(await ai_service._generate_content(
+                    package_prompt, response_mime_type="application/json", feature_name="packaging_agent",
+                    preferred_provider="groq", provider_order_override=ANALYSIS_PROVIDER_ORDER,
+                    request_timeout_seconds=60.0, max_local_model_attempts=1,
+                ))
+            except Exception as exc:
+                logger.warning("Packaging agent doc generation skipped due to AI error: %s", exc)
+                package_data = {}
             readme = str(package_data.get("readme") or f"# {plan.get('title') or genre}\n\nGenerated in Site Studio.\n")[:12000]
-            readme += "\n\n## Source structure\n\n- HTML pages live at the package root.\n- Page styles are separated into `assets/css/`.\n- Browser interaction code, when generated, is separated into `assets/js/`.\n- `data/site-content.json` contains the site title, page lineup, and design direction.\n"
+            if skip_html_mirror:
+                readme += "\n\n## Source structure\n\n- `frontend/`: Full-stack React/Vue/Angular application with separate CSS stylesheets (`src/index.css`, `src/styles/`).\n- `backend/`: FastAPI + PostgreSQL REST API.\n- `docker-compose.yml`: One-command local full-stack orchestration.\n- `data/site-content.json`: Site title, page lineup, and design direction.\n"
+            else:
+                readme += "\n\n## Source structure\n\n- HTML pages live at the package root.\n- Page styles are separated into `assets/css/`.\n- Browser interaction code, when generated, is separated into `assets/js/`.\n- `data/site-content.json` contains the site title, page lineup, and design direction.\n"
             generated_clinerules = str(package_data.get("clinerules") or "")[:6000]
             clinerules = f"{STUDIO_CLINERULES}\n\n## Project-specific instructions\n{generated_clinerules}"[:9000]
 
@@ -3053,21 +3082,22 @@ Audit: {json.dumps(audit, ensure_ascii=False)[:2000]}"""
                         bundle.writestr(safe_fpath, fcontent)
                 bundle.writestr("data/site-content.json", json.dumps(site_content, ensure_ascii=False, indent=2))
                 # Generate standard compliant sitemap.xml and robots.txt
-                sitemap_xml = generate_sitemap_xml(list(pages.keys()))
-                robots_txt = generate_robots_txt()
-                bundle.writestr("sitemap.xml", sitemap_xml)
-                bundle.writestr("robots.txt", robots_txt)
-                # Include license documentation and runtime watermark integrity scripts
-                watermark_license_page = generate_watermark_license_page(
-                    title=project_title,
-                    genre=genre or category_name,
-                    author=(user.full_name or user.username or "AI Site Studio Creator")[:100],
-                    template_id=slug,
-                )
-                bundle.writestr("watermark-license.html", watermark_license_page)
-                runtime_base = generate_runtime_js(title=project_title)
-                bundle.writestr("assets/js/site-studio-runtime.js", runtime_base + "\n")
-                bundle.writestr("assets/css/site-studio-core.css", generate_core_css())
+                if not skip_html_mirror:
+                    sitemap_xml = generate_sitemap_xml(list(pages.keys()))
+                    robots_txt = generate_robots_txt()
+                    bundle.writestr("sitemap.xml", sitemap_xml)
+                    bundle.writestr("robots.txt", robots_txt)
+                    # Include license documentation and runtime watermark integrity scripts
+                    watermark_license_page = generate_watermark_license_page(
+                        title=project_title,
+                        genre=genre or category_name,
+                        author=(user.full_name or user.username or "AI Site Studio Creator")[:100],
+                        template_id=slug,
+                    )
+                    bundle.writestr("watermark-license.html", watermark_license_page)
+                    runtime_base = generate_runtime_js(title=project_title)
+                    bundle.writestr("assets/js/site-studio-runtime.js", runtime_base + "\n")
+                    bundle.writestr("assets/css/site-studio-core.css", generate_core_css())
                 bundle.writestr("data/project-manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
                 bundle.writestr("data/content-dictionary.json", json.dumps(content_dict, ensure_ascii=False, indent=2))
                 bundle.writestr("README.md", readme)
@@ -3081,7 +3111,13 @@ Audit: {json.dumps(audit, ensure_ascii=False)[:2000]}"""
                 raise RuntimeError("The generated project did not pass the security scan and was not saved.")
 
             # Calculate classified pricing based on tokens used in multi-agent pipeline + 20% interest + taxes
-            total_agent_tokens = sum(max(1, len(content.split())) for content in pages.values()) + max(1, len(approved_build_prompt.split())) + max(1, len(design.split()))
+            total_agent_tokens = (
+                sum(max(1, len(content.split())) for content in pages.values())
+                + sum(max(1, len(content.split())) for content in react_files.values())
+                + sum(max(1, len(content.split())) for content in backend_files.values())
+                + max(1, len(approved_build_prompt.split()))
+                + max(1, len(design.split()))
+            )
             classified_tokens = max(8000, int(total_agent_tokens * 2.2))
             base_token_cost = round((classified_tokens / 1000.0) * 1.25, 2)
             interest_20 = round(base_token_cost * 0.20, 2)
@@ -3113,7 +3149,7 @@ Audit: {json.dumps(audit, ensure_ascii=False)[:2000]}"""
                         else TemplateFramework.ANGULAR if stack_info.get("frontend") == "angular"
                         else TemplateFramework.HTML
                     ),
-                    pages_count=len(pages),
+                    pages_count=len(pages) or len(page_list) or 1,
                     has_dark_mode=bool(re.search(r"dark", design, re.IGNORECASE)),
                     is_responsive=True,
                     is_ai_ready=True,

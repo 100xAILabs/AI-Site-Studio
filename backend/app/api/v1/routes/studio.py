@@ -45,7 +45,7 @@ def _is_allowed_image_asset_url(value: str) -> bool:
 
 
 class StudioPlanRequest(BaseModel):
-    prompt: str = Field(min_length=10, max_length=100000)
+    prompt: str = Field(min_length=10)
     category: str = Field(min_length=1, max_length=100)
     genre: str = Field(min_length=1, max_length=100)
     page_structure: Literal["single_page", "multi_page"]
@@ -70,11 +70,11 @@ class StudioImageAsset(BaseModel):
 
 
 class StudioGenerateRequest(BaseModel):
-    prompt: str = Field(min_length=10, max_length=100000)
+    prompt: str = Field(min_length=10)
     category_id: Optional[UUID] = None
     category: str = Field(min_length=1, max_length=100)
     genre: str = Field(min_length=1, max_length=100)
-    build_prompt: str = Field(min_length=100, max_length=60000)
+    build_prompt: str = Field(min_length=100)
     plan: dict[str, Any]
     answers: dict[str, Any] = Field(default_factory=dict)
     image_urls: list[str] = Field(default_factory=list, max_length=16)
@@ -103,7 +103,7 @@ class StudioGenerateRequest(BaseModel):
 
 
 class StudioPromptRequest(BaseModel):
-    prompt: str = Field(min_length=10, max_length=100000)
+    prompt: str = Field(min_length=10)
     category: str = Field(min_length=1, max_length=100)
     genre: str = Field(min_length=1, max_length=100)
     page_structure: Literal["single_page", "multi_page"]

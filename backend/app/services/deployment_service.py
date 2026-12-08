@@ -526,7 +526,12 @@ class DeploymentService:
         if not deployment:
             raise Exception("Deployment not found or access denied.")
         if deployment.status in {"queued", "building"}:
-            raise Exception("This site already has a deployment in progress.")
+            ref_time = deployment.updated_at or deployment.created_at
+            if ref_time:
+                if ref_time.tzinfo is None:
+                    ref_time = ref_time.replace(tzinfo=timezone.utc)
+                if (datetime.now(timezone.utc) - ref_time).total_seconds() < 300:
+                    raise Exception("This site already has a deployment in progress.")
         self.provider = get_deployment_provider(deployment.provider)
 
         # Calculate next version (e.g. v1.0 -> v1.1)

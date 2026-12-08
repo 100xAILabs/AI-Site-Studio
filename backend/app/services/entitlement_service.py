@@ -748,20 +748,14 @@ class EntitlementService:
             reg.last_healed_at = now
             self.db.add(reg)
 
-        # Record in UsageLedger
-        cost = ESTIMATED_PROVIDER_COSTS.get("auto_heal_avg_cost", Decimal("0.0150"))
-        ledger_entry = UsageLedger(
-            user_id=user.id,
-            deployment_id=deployment_id,
+        # Deduct auto-heal tokens and record in UsageLedger
+        await self.deduct_ai_credits(
+            user=user,
             operation="auto_heal",
-            quantity=1.0,
-            credits_consumed=get_operation_cost("auto_heal"),
-            estimated_provider_cost=cost,
-            currency="USD",
+            deployment_id=deployment_id,
             provider="gemini",
             model_name="gemini-1.5-flash",
-            extra_metadata={"autonomous": True},
+            metadata={"autonomous": True},
         )
-        self.db.add(ledger_entry)
         await self.db.flush()
 

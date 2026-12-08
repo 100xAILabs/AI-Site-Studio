@@ -472,12 +472,15 @@ class AIService:
                                 err_msg = err_body.get("error", {}).get("message", response.text[:200])
                             except Exception:
                                 err_msg = response.text[:200]
-                            cooldown = _gemini_retry_delay_seconds(err_msg)
+                            cooldown = 30.0 if response.status_code == 503 else _gemini_retry_delay_seconds(err_msg)
                             _gemini_model_cooldowns[try_model] = time.monotonic() + cooldown
-                            safe_print(
-                                f"[AI Service] Cooling down Gemini model {try_model} for about "
-                                f"{max(1, int(cooldown // 3600))}h {int((cooldown % 3600) // 60)}m after quota/rate limit; trying another model."
-                            )
+                            if response.status_code == 429:
+                                safe_print(
+                                    f"[AI Service] Cooling down Gemini model {try_model} for about "
+                                    f"{max(1, int(cooldown // 3600))}h {int((cooldown % 3600) // 60)}m after quota/rate limit; trying another model."
+                                )
+                            else:
+                                safe_print(f"[AI Service] Gemini model {try_model} temporarily busy (503); cooling down for 30s and trying another model.")
                             logger.warning(
                                 "Gemini API key %d/%d returned %d for model '%s': %s. "
                                 "Trying next key/model.",

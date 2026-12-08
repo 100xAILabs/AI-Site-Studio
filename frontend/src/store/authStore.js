@@ -212,11 +212,19 @@ export const useAuthStore = create(
         const { token } = get();
         if (!token) return;
         try {
+          const tz = typeof Intl !== "undefined" ? Intl.DateTimeFormat().resolvedOptions().timeZone : "";
+          const lang = typeof navigator !== "undefined" ? navigator.language || "" : "";
+          const regionMatch = lang.match(/[-_]([A-Za-z]{2})$/);
           const res = await fetch(`${API_BASE}/auth/detect-location`, {
             method: "POST",
             headers: {
+              'Content-Type': 'application/json',
               'Authorization': `Bearer ${token}`
-            }
+            },
+            body: JSON.stringify({
+              timezone: tz || undefined,
+              country_code: regionMatch ? regionMatch[1].toUpperCase() : undefined,
+            }),
           });
           if (res.ok) {
             const dbUser = await res.json();

@@ -203,3 +203,86 @@ def test_architect_agent_embeds_project_specification():
     assert manifest["project_specification"]["architecture_type"] == "fullstack"
     assert manifest["project_specification"]["stack_key"] == "react-fastapi-postgresql"
     assert manifest["project_specification"]["database_type"] == "postgresql"
+
+
+def test_saas_tech_ecommerce_and_fullstack_prompts_classify_fullstack():
+    """SaaS, Tech, E-Commerce, and explicit full-stack website prompts must build full-stack frontend + backend."""
+    saas_spec = requirement_analyzer.analyze_requirements(
+        prompt="Build a full stack SaaS website with pricing plans and analytics.",
+        category="SaaS & Technology",
+        genre="SaaS",
+    )
+    assert saas_spec.architecture_type == ArchitectureType.FULLSTACK
+    assert saas_spec.stack_key == "react-fastapi-postgresql"
+    assert saas_spec.backend_required is True
+
+    tech_spec = requirement_analyzer.analyze_requirements(
+        prompt="Create a modern tech platform website with pricing tiers.",
+        category="Technology",
+        genre="Tech Startup",
+    )
+    assert tech_spec.architecture_type == ArchitectureType.FULLSTACK
+    assert tech_spec.stack_key == "react-fastapi-postgresql"
+    assert tech_spec.backend_required is True
+
+    ecom_spec = requirement_analyzer.analyze_requirements(
+        prompt="Create an e-commerce website with product pricing and catalog.",
+        category="E-Commerce",
+        genre="Online Store",
+    )
+    assert ecom_spec.architecture_type == ArchitectureType.FULLSTACK
+    assert ecom_spec.stack_key == "react-fastapi-postgresql"
+    assert ecom_spec.backend_required is True
+
+
+@pytest.mark.asyncio
+async def test_fullstack_scaffold_fallback_produces_valid_backend_and_react_frontend(monkeypatch):
+    """Even when AI providers fail during codegen, full-stack projects must still produce runnable backend + React frontend files."""
+    from app.services.backend_generator import backend_generator
+    from app.services.framework_auditor import framework_auditor
+    from app.services.ai_service import ai_service
+
+    async def fail_ai(*args, **kwargs):
+        raise RuntimeError("Simulated provider outage")
+
+    monkeypatch.setattr(ai_service, "_generate_content", fail_ai)
+
+    architecture = {
+        "db_tables": [{"name": "plans", "columns": [{"name": "id", "type": "Integer"}, {"name": "name", "type": "String"}]}],
+        "api_routes": [{"method": "GET", "path": "/api/plans", "description": "List pricing plans"}],
+        "auth_strategy": "jwt",
+        "stripe_needed": True,
+        "required_env_vars": ["DATABASE_URL", "JWT_SECRET", "STRIPE_SECRET_KEY"],
+    }
+    plan = {
+        "title": "CloudPulse SaaS",
+        "pages": [
+            {"name": "Home", "filename": "index.html", "purpose": "Landing page"},
+            {"name": "Pricing", "filename": "pricing.html", "purpose": "Subscription tiers"},
+        ],
+    }
+
+    backend_files = await backend_generator.generate_all_files(
+        architecture=architecture,
+        stack_key="react-fastapi-postgresql",
+        prompt="Build a full stack SaaS website with pricing plans",
+    )
+    assert any(p.endswith("main.py") for p in backend_files)
+    assert "docker-compose.yml" in backend_files
+    assert framework_auditor.check_python_syntax(backend_files) == []
+
+    frontend_pairs = await backend_generator.generate_react_frontend(
+        architecture=architecture,
+        stack_key="react-fastapi-postgresql",
+        prompt="Build a full stack SaaS website with pricing plans",
+        plan=plan,
+        design="Modern SaaS palette",
+        answers={},
+        image_context="",
+    )
+    frontend_files = dict(frontend_pairs)
+    assert "frontend/package.json" in frontend_files
+    assert "frontend/src/App.tsx" in frontend_files
+    assert "frontend/vite.config.ts" in frontend_files
+    assert "frontend/src/index.css" in frontend_files
+    assert "frontend/src/styles/theme.css" in frontend_files

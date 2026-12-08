@@ -64,14 +64,45 @@ def mask_ip(ip: Optional[str]) -> str:
     return "masked_ip"
 
 
-async def detect_location(request: Optional[Request] = None, explicit_ip: Optional[str] = None) -> Dict[str, Any]:
+TIMEZONE_TO_COUNTRY = {
+    "Asia/Kolkata": "IN",
+    "Asia/Calcutta": "IN",
+    "America/New_York": "US",
+    "America/Chicago": "US",
+    "America/Denver": "US",
+    "America/Los_Angeles": "US",
+    "America/Phoenix": "US",
+    "Europe/London": "GB",
+    "America/Toronto": "CA",
+    "America/Vancouver": "CA",
+    "Australia/Sydney": "AU",
+    "Australia/Melbourne": "AU",
+    "Asia/Tokyo": "JP",
+    "Asia/Singapore": "SG",
+    "Asia/Dubai": "AE",
+    "Europe/Berlin": "DE",
+    "Europe/Paris": "FR",
+    "Europe/Rome": "IT",
+    "Europe/Madrid": "ES",
+    "America/Sao_Paulo": "BR",
+}
+
+
+async def detect_location(
+    request: Optional[Request] = None,
+    explicit_ip: Optional[str] = None,
+    client_country_code: Optional[str] = None,
+    client_timezone: Optional[str] = None,
+    client_city: Optional[str] = None,
+) -> Dict[str, Any]:
     """
     Detect user location & currency without making outbound HTTP requests (F-26).
-    Reads country from edge proxy headers (e.g., Cloudflare CF-IPCountry or GEOIP_COUNTRY_HEADER).
+    Reads country from edge proxy headers (e.g., Cloudflare CF-IPCountry or GEOIP_COUNTRY_HEADER),
+    and falls back to client-reported country/timezone on local or direct connections.
     Never stores or queries external third-party geo-IP APIs.
     """
-    country_code = "US"
-    city = "Unknown"
+    country_code = None
+    city = None
 
     if request:
         header_name = getattr(settings, "GEOIP_COUNTRY_HEADER", "") or ""
@@ -89,6 +120,25 @@ async def detect_location(request: Optional[Request] = None, explicit_ip: Option
         if city_val:
             city = city_val.strip()
 
+    if not country_code and client_timezone:
+        country_code = TIMEZONE_TO_COUNTRY.get(client_timezone.strip())
+    if not country_code and client_country_code and len(client_country_code.strip()) == 2:
+        country_code = client_country_code.strip().upper()
+    if not country_code and request:
+        accept_lang = request.headers.get("accept-language", "")
+        if "-" in accept_lang:
+            region = accept_lang.split(",")[0].split(";")[0].split("-")[-1].strip().upper()
+            if len(region) == 2 and region in COUNTRY_TO_CURRENCY:
+                country_code = region
+
+    if not country_code:
+        country_code = "US"
+
+    if not city and client_city:
+        city = client_city.strip()
+    if not city:
+        city = "Unknown"
+
     country = COUNTRY_TO_NAME.get(country_code, "United States" if country_code == "US" else country_code)
     currency = COUNTRY_TO_CURRENCY.get(country_code, "USD")
 
@@ -105,7 +155,10 @@ async def update_user_location(
     user: User,
     db: AsyncSession,
     request: Optional[Request] = None,
-    force: bool = False
+    force: bool = False,
+    client_country_code: Optional[str] = None,
+    client_timezone: Optional[str] = None,
+    client_city: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Populates user location & currency in database if not set or if forced.
@@ -120,7 +173,12 @@ async def update_user_location(
             "detected_ip": None,
         }
 
-    location_data = await detect_location(request=request)
+    location_data = await detect_location(
+        request=request,
+        client_country_code=client_country_code,
+        client_timezone=client_timezone,
+        client_city=client_city,
+    )
     user.country = location_data["country"]
     user.country_code = location_data["country_code"]
     user.city = location_data["city"]

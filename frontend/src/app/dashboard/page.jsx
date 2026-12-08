@@ -7054,22 +7054,6 @@ function Dashboard() {
                         />
                       </div>
 
-                      {/* Theme & Appearance Preference */}
-                      <div className="p-5 rounded-2xl border border-border bg-card shadow-xs space-y-3 mb-6 mt-4">
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                          <div className="flex items-center gap-3">
-                            <div className="w-10 h-10 rounded-2xl bg-primary/10 border border-primary/20 flex items-center justify-center shrink-0 shadow-sm text-primary">
-                              <Palette className="w-5 h-5" />
-                            </div>
-                            <div>
-                              <h4 className="text-sm font-extrabold text-foreground">Theme &amp; Appearance</h4>
-                              <p className="text-xs text-muted-foreground font-medium">Switch between Light, Dark, or System theme with seamless persistence.</p>
-                            </div>
-                          </div>
-                          <ThemeToggle variant="pill" />
-                        </div>
-                      </div>
-
                       {/* Location & Viewing Currency Preferences */}
                       <div className="p-5 rounded-2xl border-2 border-[#f94406]/25 dark:border-[#f94406]/25 bg-[#fff3ed] dark:bg-[#fff3ed] space-y-4 mb-6 mt-4 shadow-sm">
                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#f94406]/25 dark:border-[#f94406]/25 pb-4">
@@ -7108,7 +7092,7 @@ function Dashboard() {
                           </button>
                         </div>
 
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-1">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
                           <div className="space-y-1">
                             <label className="db-form-label text-slate-700 dark:text-slate-300 font-extrabold text-xs uppercase tracking-wider">Country</label>
                             <input
@@ -7117,16 +7101,6 @@ function Dashboard() {
                               onChange={(e) => setUserCountry(e.target.value)}
                               className="db-form-input text-xs font-bold bg-white dark:bg-slate-900 border-2 border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white rounded-xl"
                               placeholder="e.g. India, United States"
-                            />
-                          </div>
-                          <div className="space-y-1">
-                            <label className="db-form-label text-slate-700 dark:text-slate-300 font-extrabold text-xs uppercase tracking-wider">City</label>
-                            <input
-                              type="text"
-                              value={userCity}
-                              onChange={(e) => setUserCity(e.target.value)}
-                              className="db-form-input text-xs font-bold bg-white dark:bg-slate-900 border-2 border-slate-200 dark:border-slate-800 text-slate-900 dark:text-white rounded-xl"
-                              placeholder="e.g. Coimbatore, New York"
                             />
                           </div>
                           <div className="space-y-1">

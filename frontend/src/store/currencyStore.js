@@ -25,23 +25,23 @@ export const useCurrencyStore = create(
     (set, get) => ({
       rates: DEFAULT_RATES,
       userCurrency: "USD",
-      hasFetched: false,
+      lastFetchedAt: 0,
 
       setUserCurrency: (currency) => set({ userCurrency: (currency || "USD").toUpperCase() }),
 
-      fetchRates: async () => {
-        if (get().hasFetched) return;
+      fetchRates: async (force = false) => {
+        const now = Date.now();
+        if (!force && get().lastFetchedAt && now - get().lastFetchedAt < 60_000) return;
         try {
-          const res = await fetch(`${API_BASE}/payment/exchange-rates`);
+          const res = await fetch(`${API_BASE}/payment/exchange-rates`, { cache: "no-store" });
           if (res.ok) {
             const data = await res.json();
             if (data.rates) {
-              set({ rates: { ...DEFAULT_RATES, ...data.rates }, hasFetched: true });
+              set({ rates: { ...DEFAULT_RATES, ...data.rates }, lastFetchedAt: now });
             }
           }
         } catch (err) {
           console.warn("Failed to fetch exchange rates, using defaults:", err);
-          set({ hasFetched: true });
         }
       },
 

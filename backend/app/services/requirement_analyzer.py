@@ -109,6 +109,7 @@ FULLSTACK_BACKEND_TRIGGERS = [
     r"\b(?:rest\s+api\s+backend|fastapi\s+backend|express\s+backend|backend\s+service)\b",
     r"\b(?:data\s+management|lead\s+management|submission\s+management)\b",
     r"\b(?:order\s+management|inventory\s+management|customer\s+management)\b",
+    r"\b(?:payments?|checkout|billing|subscriptions?)\b",
 ]
 
 # Explicit Framework Directional Patterns (e.g., "build in React", "using Vue")
@@ -220,10 +221,15 @@ class RequirementAnalyzer:
         # Step 4: E-Commerce Store with Checkout / Orders
         # -------------------------------------------------------------------
         is_ecommerce = bool(re.search(
-            r"\b(?:shopping\s+cart\s+with\s+(?:stripe|checkout|payment)|e-?commerce\s+store\s+with\s+order|order\s+management\s+system|product\s+inventory\s+tracking|digital\s+downloads\s+store)\b",
+            r"\b(?:e[\s\-]*commerce|ecommerce|online\s+(?:store|shop|marketplace)|shopping\s+cart|order\s+management\s+system|product\s+inventory\s+tracking|digital\s+downloads\s+store)\b",
             full_context
         ))
-        if is_ecommerce:
+        is_portfolio_hint = (
+            cat_lower in HTML_STATIC_CATEGORIES
+            or any(term in cat_lower for term in ("portfolio", "resume", "cv", "personal", "photograph", "showcase"))
+            or any(term in genre_lower for term in PORTFOLIO_TERMS)
+        )
+        if is_ecommerce and not is_portfolio_hint:
             return self._build_ecommerce_spec(prompt, category, genre)
 
         # -------------------------------------------------------------------
@@ -259,9 +265,16 @@ class RequirementAnalyzer:
             )
 
         # -------------------------------------------------------------------
-        # Step 6: Interactive Full-Stack SaaS, Portals, CRUD & Databases
+        # Step 6: Interactive Full-Stack SaaS, Tech, Portals, CRUD & Databases
         # -------------------------------------------------------------------
-        if has_explicit_backend:
+        is_saas_or_tech = bool(
+            re.search(r"\b(?:saas|software\s+as\s+a\s+service|tech(?:nology)?)\b", f"{cat_lower} {genre_lower}")
+            or re.search(
+                r"\b(?:saas|software\s+as\s+a\s+service|tech\s+(?:platform|startup|product|company|app|portal|dashboard|website|site)|subscription\s+(?:platform|billing|pricing))\b",
+                scrubbed,
+            )
+        )
+        if has_explicit_backend or is_saas_or_tech:
             return self._build_fullstack_spec(
                 prompt, category, genre,
                 frontend_fw="react",

@@ -248,13 +248,6 @@ export default function StudioPage() {
 
     const isShowcaseOrPortfolio = /\b(?:portfolio|resume|résumé|cv|curriculum\s+vitae|personal\s+(?:site|website)|developer\s+portfolio|designer\s+portfolio|freelancer\s+portfolio|photographer|showcase\s+my\s+work|showcase\s+our\s+work|show\s+what\s+we\s+do|show\s+the\s+user\s+what\s+they\s+do|software\s+company(?:\s+website)?|company\s+website|agency\s+website|startup\s+showcase|agency|consultancy)\b/i.test(promptLower);
 
-    const explicitBackendTriggers = /\b(?:user\s+login\s+system|user\s+authentication\s+system|user\s+registration\s+system|shopping\s+cart\s+with\s+(?:stripe|checkout|payment)|(?:hotel\s+)?booking\s+(?:system|engine)\s+with\s+(?:live\s+)?database|(?:room|table)\s+reservation\s+(?:system\s+with\s+database|database)|admin\s+crud\s+portal|saas\s+dashboard\s+with\s+database\s+crud|full[\s\-]*stack\s+(?:web\s+)?app(?:lication)?\s+with\s+database|build\s+a\s+full[\s\-]*stack\s+app)\b/i;
-    const hasExplicitBackend = explicitBackendTriggers.test(promptLower);
-
-    if ((isHtmlCat || isShowcaseOrPortfolio) && !hasExplicitBackend) {
-      return "html-css-js";
-    }
-
     // Scrub developer skills, experience, and bio so they never trigger a full-stack build.
     let scrubbedPrompt = promptLower;
     const skillScrubPatterns = [
@@ -270,8 +263,20 @@ export default function StudioPage() {
       scrubbedPrompt = scrubbedPrompt.replace(pat, " ");
     }
 
+    const explicitBackendTriggers = /\b(?:user\s+login\s+system|user\s+authentication\s+system|user\s+registration\s+system|shopping\s+cart|stripe|checkout|payments?|billing|subscriptions?|order\s+management|(?:hotel\s+)?booking\s+(?:system|engine)|(?:room|table)\s+reservation\s+(?:system|database)|admin\s+crud\s+portal|saas\s+dashboard\s+with\s+database\s+crud|full[\s\-]*stack\s+(?:web\s+)?(?:app(?:lication)?|website|site|project)|build\s+(?:a\s+|an\s+)?full[\s\-]*stack\s+(?:app(?:lication)?|website|site|project)|frontend\s+and\s+backend|backend\s+and\s+frontend|ats|applicant\s+tracking|resume\s+(?:checker|analy[sz]er|analysis|scanner|parser))\b/i;
+    const hasExplicitBackend = explicitBackendTriggers.test(scrubbedPrompt);
+
+    const isFullStackCategory = /\b(?:saas|tech(?:nology)?|e[\s\-]*commerce|ecommerce|online\s+(?:store|shop|marketplace))\b/i.test(`${categoryName} ${catSlug} ${genreLower}`);
+    if (isFullStackCategory && !isShowcaseOrPortfolio) {
+      return "react-fastapi-postgresql";
+    }
+
+    if ((isHtmlCat || isShowcaseOrPortfolio) && !hasExplicitBackend) {
+      return "html-css-js";
+    }
+
     const fullText = `${scrubbedPrompt} ${genreLower} ${categoryName}`;
-    const dynamicBackendRegex = /\b(?:live\s+database|postgres(?:ql)?\s+database|sqlite\s+database|database\s+schema|database\s+crud|table\s+schema|persist\s+data\s+to\s+db|user\s+authentication|user\s+login|sign[\s\-]?in\s+portal|sign[\s\-]?up\s+portal|register\s+account|password\s+reset|jwt\s+tokens?|admin\s+panel|admin\s+dashboard|management\s+portal|crm\s+system|booking\s+system|reservation\s+system|shopping\s+cart|payment\s+gateway|stripe\s+checkout|process\s+payments?|order\s+management\s+system|fastapi\s+backend|rest\s+api\s+endpoints?|backend\s+service\s+with\s+database)\b/i;
+    const dynamicBackendRegex = /\b(?:saas|software\s+as\s+a\s+service|e[\s\-]*commerce|ecommerce|online\s+(?:store|shop|marketplace)|tech\s+(?:platform|startup|product|app|portal|dashboard|website|site)|ats|applicant\s+tracking|resume\s+(?:checker|analy[sz]er|analysis|scanner|parser)|full[\s\-]*stack|fullstack|frontend\s+and\s+backend|backend\s+and\s+frontend|live\s+database|postgres(?:ql)?\s+database|sqlite\s+database|database\s+schema|database\s+crud|table\s+schema|persist\s+data\s+to\s+db|user\s+authentication|user\s+login|sign[\s\-]?in\s+portal|sign[\s\-]?up\s+portal|register\s+account|password\s+reset|jwt\s+tokens?|admin\s+panel|admin\s+dashboard|management\s+portal|crm\s+system|booking\s+system|reservation\s+system|shopping\s+cart|payment\s+gateway|payments?|checkout|billing|subscriptions?|stripe\s+checkout|process\s+payments?|order\s+management(?:\s+system)?|fastapi\s+backend|rest\s+api\s+endpoints?|backend\s+service\s+with\s+database)\b/i;
 
     return dynamicBackendRegex.test(fullText) ? "react-fastapi-postgresql" : "html-css-js";
   }, [prompt, genre, categoryId, displayCategories]);
@@ -809,7 +814,6 @@ export default function StudioPage() {
                 <textarea
                   ref={promptRef}
                   id="studio-website-brief"
-                  maxLength={12000}
                   value={prompt}
                   onChange={(e) => setPrompt(e.target.value)}
                   rows={6}
@@ -818,7 +822,7 @@ export default function StudioPage() {
                 />
                 <div className="studio-field-foot">
                   <span>Helpful details: audience, what you offer, key content, and visual style.</span>
-                  <span>{prompt.length.toLocaleString()} / 12,000</span>
+                  <span>{prompt.length.toLocaleString()} characters · Unlimited</span>
                 </div>
               </div>
 
@@ -956,7 +960,7 @@ export default function StudioPage() {
                   <div><dt>Category</dt><dd>{selectedCategory?.name || "Not chosen yet"}</dd></div>
                   <div><dt>Site type</dt><dd>{genre || "Not set"}</dd></div>
                 </dl>
-                <p className="studio-hint">The stack is chosen from your brief. Mention a framework such as React or Vue and Studio will use it.</p>
+                <p className="studio-hint">The stack is chosen automatically from your brief. Mention a framework (React, Vue, Angular) or SaaS, Tech, E-Commerce, or payments for full-stack.</p>
               </div>
             </aside>
           </motion.form>

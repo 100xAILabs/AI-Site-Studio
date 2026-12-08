@@ -488,7 +488,7 @@ function TokenRadialGauge({ tokens }) {
           <span className="text-emerald-400 font-mono font-bold">✓ {current} repairs ready</span>
         </div>
         <p className="text-[11px] text-slate-400 leading-relaxed">
-          Each autonomous Auto-Heal repair consumes 1 credit. Your balance is monitored and refreshed continuously.
+          Each autonomous Auto-Heal repair consumes 5 credits. Your balance is monitored and refreshed continuously.
         </p>
       </div>
     </div>
@@ -1179,23 +1179,49 @@ export default function DeployedWebsiteDetailsPage() {
               </div>
 
               <div className="deploy-canvas-body">
-                {iframeLoading && (
-                  <div className="deploy-canvas-loader">
-                    <RefreshCw className="w-6 h-6 text-[#f94406] animate-spin" />
-                    <span className="text-xs text-[#52525b] font-semibold">Connecting to Edge CDN preview...</span>
+                {!isLive ? (
+                  <div className="flex flex-col items-center justify-center text-center p-8 gap-3 max-w-md">
+                    <RefreshCw className={`w-7 h-7 text-[#f94406] ${isBuilding ? "animate-spin" : ""}`} />
+                    <h4 className="text-sm font-bold text-white">
+                      {isBuilding ? "Deployment build in progress" : isFailed ? "Deployment build failed" : "Deployment offline"}
+                    </h4>
+                    <p className="text-xs text-slate-400 leading-relaxed">
+                      {isBuilding
+                        ? "This site is still in the build queue or was interrupted before finishing. You can trigger a fresh redeploy now."
+                        : "Redeploy this site to compile the latest bundle and bring the live preview online."}
+                    </p>
+                    {!isSuspended && (
+                      <button
+                        type="button"
+                        onClick={handleRedeploy}
+                        className="deploy-btn-primary text-xs mt-1"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>Redeploy Now</span>
+                      </button>
+                    )}
                   </div>
+                ) : (
+                  <>
+                    {iframeLoading && (
+                      <div className="deploy-canvas-loader">
+                        <RefreshCw className="w-6 h-6 text-[#f94406] animate-spin" />
+                        <span className="text-xs text-[#52525b] font-semibold">Connecting to Edge CDN preview...</span>
+                      </div>
+                    )}
+                    <iframe
+                      key={iframeKey}
+                      src={previewUrl}
+                      title="Deployed Website Live Canvas"
+                      className="deploy-canvas-iframe"
+                      style={{
+                        width: canvasDevice === "mobile" ? "375px" : canvasDevice === "tablet" ? "768px" : "100%",
+                      }}
+                      onLoad={() => setIframeLoading(false)}
+                      sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
+                    />
+                  </>
                 )}
-                <iframe
-                  key={iframeKey}
-                  src={previewUrl}
-                  title="Deployed Website Live Canvas"
-                  className="deploy-canvas-iframe"
-                  style={{
-                    width: canvasDevice === "mobile" ? "375px" : canvasDevice === "tablet" ? "768px" : "100%",
-                  }}
-                  onLoad={() => setIframeLoading(false)}
-                  sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
-                />
               </div>
             </div>
 

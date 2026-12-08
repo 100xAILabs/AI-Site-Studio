@@ -267,6 +267,13 @@ MOTION_SCRIPT = """<script id="studio-motion-script">
           revealObserver.observe(el);
         }
       });
+
+      setTimeout(function() {
+        document.querySelectorAll('.studio-reveal, .studio-reveal-left, .studio-reveal-right, .reveal').forEach(function(el) {
+          el.classList.add('is-revealed');
+          el.classList.add('visible');
+        });
+      }, 1200);
     } else {
       document.querySelectorAll('.studio-reveal, .studio-reveal-left, .studio-reveal-right, .reveal').forEach(function(el) {
         el.classList.add('is-revealed');

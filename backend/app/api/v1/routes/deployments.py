@@ -1656,7 +1656,12 @@ async def create_deployment(
 
         if existing_deployment:
             if existing_deployment.status in {"queued", "building"}:
-                raise HTTPException(status_code=409, detail="This site already has a deployment in progress. Please wait for it to finish.")
+                ref_time = existing_deployment.updated_at or existing_deployment.created_at
+                if ref_time:
+                    if ref_time.tzinfo is None:
+                        ref_time = ref_time.replace(tzinfo=timezone.utc)
+                    if (datetime.now(timezone.utc) - ref_time).total_seconds() < 300:
+                        raise HTTPException(status_code=409, detail="This site already has a deployment in progress. Please wait for it to finish.")
             if payload.use_tokens and not is_pro and not is_extreme and not _is_platform_admin(current_user):
                 from app.services.entitlement_service import EntitlementService
                 ent_redep = EntitlementService(db)
@@ -2316,7 +2321,12 @@ async def self_heal_deployment(
     if not deployment:
         raise HTTPException(status_code=404, detail="Deployment not found or access denied.")
     if deployment.status in {"queued", "building"}:
-        raise HTTPException(status_code=409, detail="This site already has a deployment in progress.")
+        ref_time = deployment.updated_at or deployment.created_at
+        if ref_time:
+            if ref_time.tzinfo is None:
+                ref_time = ref_time.replace(tzinfo=timezone.utc)
+            if (datetime.now(timezone.utc) - ref_time).total_seconds() < 300:
+                raise HTTPException(status_code=409, detail="This site already has a deployment in progress.")
 
     # Auto-Heal Tier Access & Site Allowance Check via EntitlementService
     from app.services.entitlement_service import EntitlementService

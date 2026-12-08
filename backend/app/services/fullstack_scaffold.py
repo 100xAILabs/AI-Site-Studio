@@ -390,10 +390,11 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
             if t_name == "users" and auth_required:
                 continue
 
-            fields = t.get("fields", [])
+            fields = t.get("fields") or t.get("columns") or []
 
             # Create schema
             lines.append(f"class {class_name}Create(BaseModel):")
+            create_count = 0
             for f in fields:
                 f_name = _snake_case(f.get("name", "field"))
                 if f_name in ("id", "created_at", "updated_at"):
@@ -412,10 +413,14 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
                 if nullable and not py_t.endswith("None"):
                     py_t = f"Optional[{py_t}] = None"
                 lines.append(f"    {f_name}: {py_t}")
+                create_count += 1
+            if create_count == 0:
+                lines.append("    pass")
             lines.append("")
 
             # Update schema
             lines.append(f"class {class_name}Update(BaseModel):")
+            update_count = 0
             for f in fields:
                 f_name = _snake_case(f.get("name", "field"))
                 if f_name in ("id", "created_at", "updated_at"):
@@ -429,6 +434,9 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
                 elif "bool" in f_type:
                     py_t = "bool"
                 lines.append(f"    {f_name}: Optional[{py_t}] = None")
+                update_count += 1
+            if update_count == 0:
+                lines.append("    pass")
             lines.append("")
 
             # Response schema
@@ -1813,8 +1821,64 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
 );
 """
 
-        # 3.7 src/index.css
-        files["frontend/src/index.css"] = """@tailwind base;
+        # 3.7 src/index.css & separate src/styles/theme.css
+        files["frontend/src/styles/theme.css"] = """:root {
+  --bg-canvas: #0b0f19;
+  --bg-surface: rgba(15, 23, 42, 0.8);
+  --text-primary: #f1f5f9;
+  --text-muted: #94a3b8;
+  --accent: #6366f1;
+}
+
+.studio-card-surface {
+  background: var(--bg-surface);
+  backdrop-filter: blur(16px);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: 1rem;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes studioFadeIn {
+    from {
+      opacity: 0;
+      transform: translateY(12px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  .animate-fadeIn {
+    animation: studioFadeIn 0.55s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  .studio-stagger-1 {
+    animation: studioFadeIn 0.5s cubic-bezier(0.22, 1, 0.36, 1) 0.08s both;
+  }
+
+  .studio-stagger-2 {
+    animation: studioFadeIn 0.5s cubic-bezier(0.22, 1, 0.36, 1) 0.16s both;
+  }
+
+  .studio-stagger-3 {
+    animation: studioFadeIn 0.5s cubic-bezier(0.22, 1, 0.36, 1) 0.24s both;
+  }
+
+  .studio-fade-in,
+  .studio-hover-lift {
+    transition: transform 0.25s ease, box-shadow 0.25s ease, border-color 0.25s ease;
+  }
+
+  .studio-fade-in:hover,
+  .studio-hover-lift:hover {
+    transform: translateY(-3px);
+    box-shadow: 0 14px 32px -12px rgba(99, 102, 241, 0.28);
+  }
+}
+"""
+        files["frontend/src/index.css"] = """@import './styles/theme.css';
+@tailwind base;
 @tailwind components;
 @tailwind utilities;
 
@@ -1822,8 +1886,8 @@ body {
   margin: 0;
   font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
   -webkit-font-smoothing: antialiased;
-  background-color: #0b0f19;
-  color: #f1f5f9;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
 }
 """
 
@@ -2609,59 +2673,81 @@ export default function {page_name}() {{
   }}, []);
 
   return (
-    <div className="space-y-8 animate-fadeIn">
-      <section className="relative overflow-hidden rounded-2xl border border-slate-800 bg-gradient-to-b from-slate-900 to-slate-950 p-8 sm:p-12">
-        <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-primary-500 mb-3">
+    <div className="space-y-10 animate-fadeIn">
+      <section className="relative overflow-hidden rounded-2xl border border-slate-800 bg-gradient-to-br from-slate-900 via-slate-900 to-indigo-950/60 p-8 sm:p-12">
+        <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-primary-500 mb-3 studio-stagger-1">
           <Sparkles className="w-4 h-4" />
           <span>{project_name} • {page_name}</span>
         </div>
-        <h1 className="text-3xl sm:text-4xl font-extrabold text-white tracking-tight">
-          Welcome to {page_name}
+        <h1 className="text-3xl sm:text-5xl font-extrabold text-white tracking-tight studio-stagger-2">
+          {page_name} — Built for Speed &amp; Scale
         </h1>
-        <p className="mt-4 max-w-2xl text-slate-400 text-base leading-relaxed">
-          High-performance production interface powered by FastAPI REST API and PostgreSQL database persistence.
+        <p className="mt-4 max-w-2xl text-slate-300 text-base leading-relaxed studio-stagger-3">
+          Full-stack {project_name} experience powered by a FastAPI REST API, async PostgreSQL persistence, and responsive React + TypeScript components.
         </p>
 
-        <div className="mt-6 flex flex-wrap items-center gap-4">
-          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-800/80 border border-slate-700 text-xs">
+        <div className="mt-6 flex flex-wrap items-center gap-4 studio-stagger-3">
+          <div className="inline-flex items-center gap-2 px-3.5 py-2 rounded-full bg-slate-800/80 border border-slate-700 text-xs">
             <Activity className="w-3.5 h-3.5 text-emerald-400" />
             <span className="text-slate-300">Backend API:</span>
             <span className="font-semibold text-emerald-400">{{healthStatus}}</span>
           </div>
+          <a
+            href="/contact"
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-primary-600 hover:bg-primary-500 text-white text-xs font-semibold transition studio-hover-lift"
+          >
+            <span>Get Started</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </a>
         </div>
       </section>
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-        <div className="p-6 rounded-xl border border-slate-800 bg-slate-900/50 hover:border-slate-700 transition-all">
+        <div className="p-6 rounded-xl border border-slate-800 bg-slate-900/60 hover:border-slate-700 studio-hover-lift">
           <div className="p-2.5 w-fit rounded-lg bg-emerald-500/10 text-emerald-400 mb-4">
             <CheckCircle2 className="w-5 h-5" />
           </div>
           <h3 className="font-bold text-white text-base">Full-Stack Architecture</h3>
           <p className="mt-2 text-sm text-slate-400 leading-relaxed">
-            Connected to async PostgreSQL storage with automated Alembic migrations.
+            Connected to async PostgreSQL storage with automated Alembic migrations and validated Pydantic schemas.
           </p>
         </div>
 
-        <div className="p-6 rounded-xl border border-slate-800 bg-slate-900/50 hover:border-slate-700 transition-all">
+        <div className="p-6 rounded-xl border border-slate-800 bg-slate-900/60 hover:border-slate-700 studio-hover-lift">
           <div className="p-2.5 w-fit rounded-lg bg-primary-500/10 text-primary-500 mb-4">
             <Sparkles className="w-5 h-5" />
           </div>
-          <h3 className="font-bold text-white text-base">Type-Safe Client</h3>
+          <h3 className="font-bold text-white text-base">Responsive UI &amp; Motion</h3>
           <p className="mt-2 text-sm text-slate-400 leading-relaxed">
-            Axios client configured with interceptors, base URLs, and token authorization.
+            Modular React views with separate CSS custom properties, staggered transitions, and mobile-first grids.
           </p>
         </div>
 
-        <div className="p-6 rounded-xl border border-slate-800 bg-slate-900/50 hover:border-slate-700 transition-all">
+        <div className="p-6 rounded-xl border border-slate-800 bg-slate-900/60 hover:border-slate-700 studio-hover-lift">
           <div className="p-2.5 w-fit rounded-lg bg-blue-500/10 text-blue-400 mb-4">
             <Activity className="w-5 h-5" />
           </div>
           <h3 className="font-bold text-white text-base">Production Ready</h3>
           <p className="mt-2 text-sm text-slate-400 leading-relaxed">
-            Docker Compose multi-container deployment ready with health checks.
+            Docker Compose multi-container orchestration with health checks, CORS middleware, and environment config.
           </p>
         </div>
       </div>
+
+      <section className="grid grid-cols-1 sm:grid-cols-3 gap-4 rounded-2xl border border-slate-800 bg-slate-900/40 p-6">
+        <div className="p-4 rounded-xl bg-slate-950/60 border border-slate-800/80">
+          <p className="text-2xl font-extrabold text-white">99.9%</p>
+          <p className="text-xs text-slate-400 mt-1">API Uptime &amp; Health Monitoring</p>
+        </div>
+        <div className="p-4 rounded-xl bg-slate-950/60 border border-slate-800/80">
+          <p className="text-2xl font-extrabold text-white">&lt; 50ms</p>
+          <p className="text-xs text-slate-400 mt-1">Async FastAPI Response Latency</p>
+        </div>
+        <div className="p-4 rounded-xl bg-slate-950/60 border border-slate-800/80">
+          <p className="text-2xl font-extrabold text-white">100%</p>
+          <p className="text-xs text-slate-400 mt-1">Mobile &amp; Desktop Responsive</p>
+        </div>
+      </section>
     </div>
   );
 }}

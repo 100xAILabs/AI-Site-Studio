@@ -213,13 +213,13 @@ async def _resolve_order_buyer(
     return guest_user
 
 
-async def get_all_exchange_rates() -> dict:
-    """Fetch real-time global exchange rates for all currencies from open.er-api.com."""
+async def get_all_exchange_rates(force_refresh: bool = False) -> dict:
+    """Fetch real-time global exchange rates for all currencies from live FX APIs."""
     import time
     import httpx
     global _cached_rates, _cached_time
     now = time.time()
-    if _cached_rates and (now - _cached_time < 3600):
+    if not force_refresh and _cached_rates and (now - _cached_time < 60):
         return _cached_rates
 
     fallback_rates = {
@@ -235,7 +235,7 @@ async def get_all_exchange_rates() -> dict:
         "BRL": 5.65,
     }
     try:
-        async with httpx.AsyncClient(timeout=1.5) as client:
+        async with httpx.AsyncClient(timeout=4.0) as client:
             response = await client.get("https://open.er-api.com/v6/latest/USD")
             if response.status_code == 200:
                 data = response.json()
@@ -244,12 +244,21 @@ async def get_all_exchange_rates() -> dict:
                     _cached_rates = rates
                     _cached_time = now
                     return rates
+            # Backup live FX provider
+            backup = await client.get("https://api.frankfurter.app/latest?from=USD")
+            if backup.status_code == 200:
+                bdata = backup.json()
+                brates = bdata.get("rates", {})
+                if brates:
+                    brates["USD"] = 1.0
+                    _cached_rates = brates
+                    _cached_time = now
+                    return brates
     except Exception:
         pass
 
-    _cached_rates = fallback_rates
-    _cached_time = now
-    return fallback_rates
+    # Never cache stale fallback rates so the next request retries live FX APIs immediately.
+    return _cached_rates or fallback_rates
 
 
 async def get_usd_to_inr_rate() -> float:

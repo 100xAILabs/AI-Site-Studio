@@ -457,18 +457,22 @@ OUTPUT INSTRUCTIONS (CRITICAL — follow exactly):
 - Start immediately with the first ===FILE: ...=== line.
 """
 
-        provider_order = ["gemini", "cline", "groq"]
+        provider_order = ["gemini", "cline", "groq", "ollama"]
 
-        raw = await ai_service._generate_content(
-            request,
-            response_mime_type="text/plain",
-            feature_name="website_backend_generation",
-            preferred_provider=provider_order[0],
-            provider_order_override=provider_order,
-            request_timeout_seconds=600.0,
-            max_local_model_attempts=2,
-        )
-        return _parse_file_blocks(raw)
+        try:
+            raw = await ai_service._generate_content(
+                request,
+                response_mime_type="text/plain",
+                feature_name="website_backend_generation",
+                preferred_provider=provider_order[0],
+                provider_order_override=provider_order,
+                request_timeout_seconds=600.0,
+                max_local_model_attempts=2,
+            )
+            return _parse_file_blocks(raw)
+        except Exception as exc:
+            logger.warning("Backend AI file generation failed on attempt %d: %s", attempt + 1, exc)
+            return []
 
     async def generate_react_frontend(
         self,
@@ -545,6 +549,8 @@ File structure:
   frontend/index.html                         — Root HTML
   frontend/src/main.tsx                       — ReactDOM.createRoot, BrowserRouter
   frontend/src/App.tsx                        — React Router routes
+  frontend/src/index.css                      — Tailwind directives + @import './styles/theme.css'
+  frontend/src/styles/theme.css               — Separate CSS custom properties, layout, card & motion styles
   frontend/src/pages/                         — One .tsx file per page
   frontend/src/components/Navbar.tsx          — Sticky responsive nav
   frontend/src/components/Footer.tsx          — Footer
@@ -633,17 +639,21 @@ OUTPUT INSTRUCTIONS (CRITICAL — follow exactly):
 - Start immediately with the first ===FILE: ...=== line.
 """
 
-        provider_order = ["gemini", "cline", "groq"]
+        provider_order = ["gemini", "cline", "groq", "ollama"]
 
-        raw = await ai_service._generate_content(
-            request,
-            response_mime_type="text/plain",
-            feature_name="website_frontend_generation",
-            preferred_provider=provider_order[0],
-            provider_order_override=provider_order,
-            request_timeout_seconds=600.0,
-            max_local_model_attempts=2,
-        )
+        try:
+            raw = await ai_service._generate_content(
+                request,
+                response_mime_type="text/plain",
+                feature_name="website_frontend_generation",
+                preferred_provider=provider_order[0],
+                provider_order_override=provider_order,
+                request_timeout_seconds=600.0,
+                max_local_model_attempts=2,
+            )
+        except Exception as exc:
+            logger.warning("Frontend framework AI generation failed (%s); using deterministic scaffold fallback.", exc)
+            raw = ""
         parsed_blocks = _parse_file_blocks(raw)
         sanitized: list[tuple[str, str]] = []
         has_dockerfile = False
