@@ -292,29 +292,39 @@ def deeply_analyze_deployment(
             "status": "healthy" if code < 400 else "warning" if code < 500 else "critical",
         })
 
-    # Traffic Sources: Genuine reflection of access channels
-    traffic_sources = [
-        {
-            "source": "Direct / Local Edge Preview",
-            "percentage": 100,
-            "visitors": total_visitors_count,
-        }
-    ]
+    # Traffic Sources & Device Usage: Only report real entries when requests exist
+    traffic_sources = (
+        [
+            {
+                "source": "Direct / Live Site Traffic",
+                "percentage": 100,
+                "visitors": total_visitors_count,
+            }
+        ]
+        if total_http > 0
+        else []
+    )
 
-    # Device Usage
-    device_breakdown = [
-        {
-            "device": "Desktop / Edge Client",
-            "percentage": 100,
-        }
-    ]
+    device_breakdown = (
+        [
+            {
+                "device": "Web Client",
+                "percentage": 100,
+            }
+        ]
+        if total_http > 0
+        else []
+    )
 
     # Last Activity text
-    last_act_text = "Verified from server access logs"
+    last_act_text = "No requests recorded yet"
+    is_recently_active = False
     if latest_request_dt:
         if latest_request_dt.tzinfo is None:
             latest_request_dt = latest_request_dt.replace(tzinfo=timezone.utc)
-        diff_mins = int((now_utc - latest_request_dt).total_seconds() / 60)
+        diff_secs = (now_utc - latest_request_dt).total_seconds()
+        diff_mins = int(diff_secs / 60)
+        is_recently_active = diff_secs <= 300
         if diff_mins < 60:
             last_act_text = f"Last request {max(1, diff_mins)}m ago"
         elif diff_mins < 1440:
@@ -330,13 +340,13 @@ def deeply_analyze_deployment(
         "successful_requests": success_count,
         "error_requests": err_count,
         "uptime_percentage": uptime_percentage,
-        "active_visitors_now": 1 if total_http > 0 else 0,
+        "active_visitors_now": 1 if is_recently_active else 0,
         "last_activity": latest_request_dt.isoformat() if latest_request_dt else None,
         "last_activity_ago": last_act_text,
         "visitors_subtitle": f"Verified from {total_http} logged server requests",
         "unique_users_subtitle": f"{unique_users_count} distinct client IP(s) connected",
         "page_views_subtitle": f"{uptime_percentage} successful request rate",
-        "active_visitors_subtitle": "Live verified session",
+        "active_visitors_subtitle": "Active in last 5 minutes" if is_recently_active else "No active sessions in last 5 minutes",
         "traffic_sources": traffic_sources,
         "device_breakdown": device_breakdown,
         "top_pages": top_pages_list,
@@ -462,10 +472,15 @@ def deeply_analyze_deployment(
     # -------------------------------------------------------------------------
     # 5. Real Domain Details (Given vs Bought) & True Renewal
     # -------------------------------------------------------------------------
+    from app.core.config import settings as _app_settings
     primary_domain = deployment.domains[0] if deployment.domains else None
     is_domain_purchased = False
     domain_type = "subdomain"
-    domain_name = deployment.custom_domain or f"{deployment.subdomain}.site-studio.cloud"
+    domain_name = deployment.custom_domain or (
+        deployment.live_url.replace("https://", "").replace("http://", "").split("/")[0]
+        if deployment.live_url
+        else f"{deployment.subdomain}.aisitestudio.com"
+    )
     registrar_info: Optional[Dict[str, Any]] = None
 
     if primary_domain:
@@ -517,22 +532,28 @@ def deeply_analyze_deployment(
             "auto_renew": False,
         }
 
-    dns_records = [
-        {
+    host_ip = (_app_settings.DEPLOYMENT_HOST_IP or "").strip()
+    is_custom_domain = bool(deployment.custom_domain or (primary_domain and primary_domain.domain_type == "custom"))
+    if is_custom_domain:
+        custom_verified = bool(primary_domain and primary_domain.verification_status == "verified")
+        dns_records = []
+        if host_ip:
+            dns_records.append({
+                "type": "A",
+                "host": "@",
+                "target": host_ip,
+                "status": "verified" if custom_verified else "pending",
+                "ttl": "600s",
+            })
+        dns_records.append({
             "type": "CNAME",
             "host": "www",
-            "target": "cname.site-studio.cloud",
-            "status": "verified" if deployment.status == "live" else "pending",
-            "ttl": "300s",
-        },
-        {
-            "type": "A",
-            "host": "@",
-            "target": "76.76.21.21",
-            "status": "verified" if deployment.status == "live" else "pending",
-            "ttl": "300s",
-        },
-    ]
+            "target": domain_name,
+            "status": "verified" if custom_verified else "pending",
+            "ttl": "600s",
+        })
+    else:
+        dns_records = []
 
     # Real Hosting Subscription & Renewal
     hosting_period_end = None
@@ -549,8 +570,13 @@ def deeply_analyze_deployment(
                 hosting_period_end = hosting_period_end.replace(tzinfo=timezone.utc)
             hosting_days_left = max(0, (hosting_period_end - now_utc).days)
             hosting_due_soon = hosting_days_left <= 7
+    elif deployment.status == "live":
+        hosting_status = "free_preview"
+        hosting_period_end = None
+        hosting_days_left = None
+        hosting_due_soon = False
     else:
-        hosting_status = "active_production"
+        hosting_status = deployment.status or "inactive"
         hosting_period_end = None
         hosting_days_left = None
         hosting_due_soon = False
@@ -560,14 +586,18 @@ def deeply_analyze_deployment(
         "current_period_end": hosting_period_end.isoformat() if hosting_period_end else None,
         "days_remaining": hosting_days_left,
         "is_due_soon": hosting_due_soon,
-        "renewal_amount": "$12.00 / month" if has_active_subscription else "$0.00 (Production Active)",
+        "renewal_amount": "$12.00 / month" if has_active_subscription else ("Free Local / Edge Preview" if deployment.status == "live" else "Not Active"),
         "has_active_subscription": has_active_subscription,
         "cancel_at_period_end": bool(subscription and subscription.cancel_at_period_end),
         "domain_renewal": registrar_info,
         "reminder_message": (
             f"Upcoming Renewal: Managed hosting will renew in {hosting_days_left} days on {hosting_period_end.strftime('%b %d, %Y')}."
             if (has_active_subscription and hosting_period_end)
-            else "Live Production Edge tier active. Zero-downtime serving, automatic global distribution, and automated SSL."
+            else (
+                "Running on free local/preview hosting without a paid managed hosting subscription."
+                if deployment.status == "live"
+                else f"Deployment status is '{deployment.status}'. No active hosting billing."
+            )
         ),
     }
 
@@ -619,8 +649,16 @@ def deeply_analyze_deployment(
         {
             "id": "chk-subpages",
             "title": f"Navigation Links Verified ({len(verified_links)} Pages)",
-            "description": f"All {len(verified_links)} internal pages physically exist on disk with zero broken links." if not broken_links else f"Broken link detected: {broken_links[0]}.",
-            "status": "completed" if not broken_links else "reminder",
+            "description": (
+                "No built HTML pages found on disk yet."
+                if len(html_files) == 0
+                else (
+                    f"All {len(verified_links)} internal pages physically exist on disk with zero broken links."
+                    if not broken_links
+                    else f"Broken link detected: {broken_links[0]}."
+                )
+            ),
+            "status": "completed" if (len(html_files) > 0 and not broken_links) else "reminder",
             "action_type": "self_heal" if broken_links else None,
             "action_label": "Fix Missing Pages" if broken_links else None,
             "category": "ux",
@@ -664,8 +702,26 @@ def deeply_analyze_deployment(
         {
             "id": "chk-ssl",
             "title": "Edge SSL / TLS Security",
-            "description": "Edge CDN enforces TLS encryption and secure headers.",
-            "status": "completed",
+            "description": (
+                "HTTPS / TLS certificate is active for this deployment."
+                if (
+                    (primary_domain and primary_domain.ssl_status in ("active", "managed"))
+                    or (deployment.status == "live" and str(deployment.live_url or "").startswith("https://"))
+                )
+                else (
+                    "Serving over local HTTP preview (TLS is provisioned when published to HTTPS / custom domain)."
+                    if deployment.status == "live"
+                    else "TLS certificate is not active because deployment is not currently live."
+                )
+            ),
+            "status": (
+                "completed"
+                if (
+                    (primary_domain and primary_domain.ssl_status in ("active", "managed"))
+                    or (deployment.status == "live" and str(deployment.live_url or "").startswith("https://"))
+                )
+                else "reminder"
+            ),
             "category": "security",
         },
     ]
@@ -696,7 +752,11 @@ def deeply_analyze_deployment(
             "type": domain_type,
             "is_purchased": is_domain_purchased,
             "verification_status": primary_domain.verification_status if primary_domain else ("verified" if deployment.status == "live" else "pending"),
-            "ssl_status": primary_domain.ssl_status if primary_domain else "active",
+            "ssl_status": (
+                primary_domain.ssl_status
+                if primary_domain
+                else ("active" if (deployment.status == "live" and str(deployment.live_url or "").startswith("https://")) else ("local_http" if deployment.status == "live" else "pending"))
+            ),
             "registrar_info": registrar_info,
             "dns_records": dns_records,
         },

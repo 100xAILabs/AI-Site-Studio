@@ -7,6 +7,7 @@
 export const dynamic = "force-dynamic";
 
 import { useState, useEffect, useRef, useMemo } from "react";
+import { createPortal } from "react-dom";
 import JSZip from "jszip";
 import { useAppAuth, useAppUser, useSignOut } from "@/lib/auth";
 import { useAuthStore } from "@/store/authStore";
@@ -808,31 +809,48 @@ function Dashboard() {
     setTransferActionLoading(true);
     try {
       const res = await api.post(`/deployments/domains/${encodeURIComponent(transferModalDomain)}/request-epp`, {}, authToken ?? undefined);
-      setTransferDetails(prev => ({ ...prev, transfer_auth_code: res.transfer_auth_code, transfer_lock: false, transfer_status: res.transfer_status }));
-      toast.success("EPP Code generated and registry lock disabled!");
+      setTransferDetails(prev => ({
+        ...prev,
+        transfer_auth_code: res.transfer_auth_code ?? prev?.transfer_auth_code ?? null,
+        transfer_lock: Boolean(res.transfer_lock),
+        transfer_status: res.transfer_status,
+      }));
+      toast.success(res.message || "Domain transfer lock updated at GoDaddy!");
     } catch (err) {
-      toast.error("Could not request EPP code: " + err.message);
+      toast.error("Could not unlock domain: " + err.message);
     } finally {
       setTransferActionLoading(false);
     }
   };
 
   const handlePushGoDaddy = async () => {
-    if (!transferModalDomain || !transferPushAccount.trim()) {
-      toast.error("Please enter your GoDaddy Customer ID or Account Email.");
+    const val = transferPushAccount.trim();
+    if (!transferModalDomain || !val) {
+      toast.error("Please enter your GoDaddy Customer Number or Account Email.");
+      return;
+    }
+    const isDigits = /^\d{5,15}$/.test(val);
+    const isEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val);
+    if (!isDigits && !isEmail) {
+      toast.error("Enter a valid GoDaddy Customer Number (5-15 digits) or GoDaddy account email.");
       return;
     }
     setTransferActionLoading(true);
     try {
+      const payload = isDigits ? { target_godaddy_account: val } : { target_email: val };
       const res = await api.post(
         `/deployments/domains/${encodeURIComponent(transferModalDomain)}/push-godaddy-account`,
-        { target_godaddy_account: transferPushAccount.trim(), target_email: transferPushAccount.trim() },
+        payload,
         authToken ?? undefined
       );
-      setTransferDetails(prev => ({ ...prev, transfer_status: "account_push_submitted", pushed_to_account: res.pushed_to_account }));
-      toast.success(res.message || "GoDaddy Account Push initiated!");
+      setTransferDetails(prev => ({
+        ...prev,
+        transfer_status: res.transfer_status || "push_requested",
+        pushed_to_account: res.pushed_to_account,
+      }));
+      toast.success(res.message || "GoDaddy Account Push request recorded!");
     } catch (err) {
-      toast.error("Could not push domain: " + err.message);
+      toast.error("Could not submit GoDaddy push request: " + err.message);
     } finally {
       setTransferActionLoading(false);
     }
@@ -5663,13 +5681,15 @@ function Dashboard() {
                                 </td>
                                 <td className="py-2.5 px-3 text-right">
                                   <div className="flex items-center justify-end gap-2">
-                                    <button
-                                      type="button"
-                                      onClick={() => openDomainTransferModal(deploy.custom_domain)}
-                                      className="text-[11px] text-[#f94406] hover:underline font-semibold cursor-pointer"
-                                    >
-                                      Transfer
-                                    </button>
+                                    {!String(deploy.custom_domain || "").toLowerCase().endsWith(".aisitestudio.com") && (
+                                      <button
+                                        type="button"
+                                        onClick={() => openDomainTransferModal(deploy.custom_domain)}
+                                        className="text-[11px] text-[#f94406] hover:underline font-semibold cursor-pointer"
+                                      >
+                                        Transfer
+                                      </button>
+                                    )}
                                     <button
                                       type="button"
                                       onClick={() => {
@@ -7140,9 +7160,10 @@ function Dashboard() {
               )}
 
               {/* === DEPLOY PROJECT WIZARD MODAL (WEBSITE ADDER) === */}
-              {isDeployModalOpen && (
-                <div className="modal-backdrop-solid">
-                  <div className="modal-content-opaque space-y-5 text-[#111111]">
+              {isDeployModalOpen && typeof document !== "undefined" && createPortal(
+                <div className="db-studio-theme">
+                  <div className="modal-backdrop-solid z-[99999] p-4 sm:p-6">
+                    <div className="modal-content-opaque space-y-5 text-[#111111]">
                     <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-[#f94406] via-[#ff6b2b] to-[#f94406]" />
                     <div className="flex justify-between items-center border-b border-black/[0.08] pb-4">
                       <div className="flex items-center gap-3">
@@ -7285,7 +7306,7 @@ function Dashboard() {
                             <option key={provider.id} value={provider.id} disabled={!provider.enabled}>{provider.label}{provider.enabled ? "" : " (not configured)"}</option>
                           ))}
                         </select>
-                        <span className="text-xs text-[#a8a29e] block leading-relaxed font-medium">
+                        <span className="text-xs text-zinc-600 block leading-relaxed font-medium">
                           {deployProvider === "vercel" ? "Uploads your project source to the configured Vercel account for a remote build and deployment." : "Runs the project build on this backend and serves files from its local edge storage with instant preview."}
                         </span>
                         {deploymentProviderData && !deploymentProviderData.providers?.some((provider) => provider.enabled) && (
@@ -7348,6 +7369,8 @@ function Dashboard() {
                     </form>
                   </div>
                 </div>
+                </div>,
+                document.body
               )}
 
               {/* === BUILD & LIVE RUNTIME LOGS CONSOLE MODAL === */}
@@ -7422,8 +7445,8 @@ function Dashboard() {
                 };
 
                 return (
-                  <div className="modal-backdrop bg-black/45 backdrop-blur-md">
-                    <div className="modal-content large bg-white border border-black/10 p-6 rounded-[24px] space-y-4 shadow-2xl text-[#111111] max-w-4xl w-full">
+                  <div className="modal-backdrop bg-black/55 backdrop-blur-md z-[9999] p-4 sm:p-6">
+                    <div className="modal-content large bg-white border border-black/10 p-5 sm:p-6 rounded-[24px] space-y-4 shadow-2xl text-[#111111] max-w-4xl w-full max-h-[88vh] overflow-y-auto">
                       {/* Modal Header */}
                       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 border-b border-black/[0.08] pb-3.5">
                         <div>
@@ -7487,7 +7510,7 @@ function Dashboard() {
                           <button
                             type="button"
                             onClick={() => setConsoleFilter("all")}
-                            className={`px-2.5 py-1 rounded-lg font-medium transition-all border-none cursor-pointer ${consoleFilter === "all" ? "bg-[#fff3ed] text-white shadow-sm" : "bg-transparent text-slate-400 hover:text-white"}`}
+                            className={`px-2.5 py-1 rounded-lg font-medium transition-all border-none cursor-pointer ${consoleFilter === "all" ? "bg-[#f94406] text-white shadow-sm" : "bg-transparent text-slate-300 hover:text-white"}`}
                           >
                             All ({totalCount})
                           </button>
@@ -7501,7 +7524,7 @@ function Dashboard() {
                           <button
                             type="button"
                             onClick={() => setConsoleFilter("audit")}
-                            className={`px-2.5 py-1 rounded-lg font-medium transition-all border-none cursor-pointer ${consoleFilter === "audit" ? "bg-[#fff3ed] text-white shadow-sm" : "bg-transparent text-slate-400 hover:text-white"}`}
+                            className={`px-2.5 py-1 rounded-lg font-medium transition-all border-none cursor-pointer ${consoleFilter === "audit" ? "bg-[#f94406] text-white shadow-sm" : "bg-transparent text-slate-300 hover:text-white"}`}
                           >
                             🩺 Audit & Self-Heal
                           </button>
@@ -7689,18 +7712,18 @@ function Dashboard() {
                               );
                             })
                           )}
-                          {!isConsoleStreamPaused && <span className="inline-block w-2 h-3.5 bg-[#fff3ed] animate-pulse ml-1 align-middle" />}
+                          {!isConsoleStreamPaused && <span className="inline-block w-2 h-3.5 bg-emerald-400 animate-pulse ml-1 align-middle" />}
                         </div>
                       </div>
 
                       {/* Intelligent Auto-Healer banner if live errors are detected */}
                       {errorLines.length > 0 && (
-                        <div className="p-3 bg-red-500/10 border border-red-500/30 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-                          <div className="flex items-start sm:items-center gap-2">
-                            <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5 sm:mt-0" />
+                        <div className="p-3.5 bg-red-50 border border-red-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                          <div className="flex items-start sm:items-center gap-2.5">
+                            <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5 sm:mt-0" />
                             <div>
-                              <span className="font-bold text-red-300">Live Runtime Error Detected:</span>
-                              <p className="text-red-200/90 text-[11px] mt-0.5 font-mono line-clamp-1">{displayError}</p>
+                              <span className="font-bold text-red-900">Live Runtime Error Detected:</span>
+                              <p className="text-red-800 text-[11px] mt-0.5 font-mono line-clamp-2">{displayError}</p>
                             </div>
                           </div>
                           <div className="flex items-center gap-2 shrink-0">
@@ -7867,8 +7890,9 @@ function Dashboard() {
               )}
 
               {/* === DOMAIN OWNERSHIP, EPP TRANSFER & GODADDY PUSH MODAL === */}
-              {transferModalDomain && (
-                <div className="modal-backdrop">
+              {transferModalDomain && typeof document !== "undefined" && createPortal(
+                <div className="db-studio-theme">
+                  <div className="modal-backdrop">
                   <div className="modal-content glass border border-black/10 p-6 rounded-[24px] max-w-xl w-full space-y-5 bg-white text-[#111111] shadow-2xl">
                     <div className="flex justify-between items-start border-b border-black/[0.08] pb-3.5">
                       <div>
@@ -7899,20 +7923,43 @@ function Dashboard() {
                     {transferLoading ? (
                       <div className="text-center py-8">
                         <Loader2 className="w-6 h-6 animate-spin mx-auto text-[#f94406]" />
-                        <p className="text-xs text-zinc-500 mt-2">Loading registrar ownership details...</p>
+                        <p className="text-xs text-zinc-500 mt-2">Checking live GoDaddy registrar status...</p>
+                      </div>
+                    ) : transferDetails?.is_platform_subdomain ? (
+                      <div className="p-4 rounded-2xl bg-[#f7f7f5] border border-black/[0.08] text-xs text-zinc-700 space-y-2 leading-relaxed">
+                        <p className="font-bold text-[#111111]">Platform Subdomain</p>
+                        <p>
+                          <strong>{transferModalDomain}</strong> is a free platform subdomain hosted on AI Site Studio. It is not an ICANN-registered domain, so EPP transfer codes and GoDaddy registrar pushes do not apply.
+                        </p>
+                      </div>
+                    ) : !transferDetails?.registrar_managed ? (
+                      <div className="p-4 rounded-2xl bg-[#f7f7f5] border border-black/[0.08] text-xs text-zinc-700 space-y-2 leading-relaxed">
+                        <p className="font-bold text-[#111111]">External Domain (BYOD)</p>
+                        <p>
+                          <strong>{transferModalDomain}</strong> is not registered in Site Studio&apos;s GoDaddy registrar account. You already own and control it directly at your current domain registrar (where you can manage transfer locks and EPP codes).
+                        </p>
+                        {transferDetails?.registrar_error && (
+                          <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg p-2">
+                            {transferDetails.registrar_error}
+                          </p>
+                        )}
                       </div>
                     ) : (
                       <div className="space-y-4">
-                        {/* Option 1: EPP Authorization Code */}
+                        {/* Option 1: Unlock & EPP Authorization Code */}
                         <div className="p-4 rounded-2xl bg-[#f7f7f5] border border-black/[0.08] space-y-2.5">
                           <div className="flex items-center justify-between">
-                            <span className="text-xs font-bold text-[#111111] uppercase tracking-wider">Option 1: EPP Authorization Code (Transfer Out)</span>
-                            <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-white text-[#f94406] border border-[#f94406]/25">
-                              {transferDetails?.transfer_status === "auth_code_issued" ? "Lock Disabled • Code Ready" : "Locked"}
+                            <span className="text-xs font-bold text-[#111111] uppercase tracking-wider">Option 1: Unlock &amp; EPP Transfer Out</span>
+                            <span className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full border ${
+                              !transferDetails?.transfer_lock
+                                ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                                : "bg-white text-[#f94406] border-[#f94406]/25"
+                            }`}>
+                              {!transferDetails?.transfer_lock ? "Unlocked" : "Locked"}
                             </span>
                           </div>
                           <p className="text-xs text-zinc-600 leading-relaxed">
-                            Generate your ICANN EPP code to transfer this domain to another registrar (such as Cloudflare, Namecheap, Google Domains / Squarespace, or AWS Route53).
+                            Lift the ICANN transfer lock on GoDaddy so you can transfer this domain to another registrar (such as Cloudflare, Namecheap, Squarespace, or AWS Route53).
                           </p>
 
                           {transferDetails?.transfer_auth_code ? (
@@ -7937,8 +7984,15 @@ function Dashboard() {
                                 </button>
                               </div>
                               <span className="text-[11px] text-emerald-700 block font-medium">
-                                &check; Transfer lock has been lifted. Paste this code into your new registrar's transfer form.
+                                ✓ Transfer lock has been lifted at GoDaddy. Paste this code into your new registrar&apos;s transfer form.
                               </span>
+                            </div>
+                          ) : !transferDetails?.transfer_lock ? (
+                            <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-800 space-y-1">
+                              <p className="font-bold">✓ Domain Unlocked at GoDaddy</p>
+                              <p>
+                                GoDaddy&apos;s public API does not expose plain-text EPP codes directly for security. Retrieve your EPP code in GoDaddy Domain Portfolio or contact support to have it emailed to your registrant address ({transferDetails?.whois_registrant}).
+                              </p>
                             </div>
                           ) : (
                             <button
@@ -7952,7 +8006,7 @@ function Dashboard() {
                               ) : (
                                 <Send className="w-3.5 h-3.5 text-[#f94406]" />
                               )}
-                              <span>Request EPP Authorization Code</span>
+                              <span>Unlock Domain at GoDaddy</span>
                             </button>
                           )}
                         </div>
@@ -7962,18 +8016,18 @@ function Dashboard() {
                           <div className="flex items-center justify-between">
                             <span className="text-xs font-bold text-[#111111] uppercase tracking-wider">Option 2: Direct GoDaddy Account Push</span>
                             <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
-                              Instant • Free
+                              Free Request
                             </span>
                           </div>
                           <p className="text-xs text-zinc-600 leading-relaxed">
-                            Already have your own GoDaddy account? We will push the domain straight into your personal GoDaddy portal so you have direct access to its DNS records and renewal settings.
+                            Already have your own GoDaddy account? Submit your GoDaddy Customer Number or Email so we can push the domain into your GoDaddy Domain Portfolio.
                           </p>
 
                           {transferDetails?.pushed_to_account ? (
                             <div className="p-3 rounded-xl bg-white border border-black/[0.08] text-xs space-y-1">
-                              <span className="text-emerald-700 font-bold block">&check; Push Submitted</span>
-                              <span className="text-zinc-600">Domain has been initiated for transfer to GoDaddy account: <strong className="text-[#111111]">{transferDetails.pushed_to_account}</strong></span>
-                              <p className="text-[11px] text-zinc-500 pt-1">Log into your GoDaddy account and check "Pending Account Changes" under Domain Management to accept the transfer.</p>
+                              <span className="text-amber-700 font-bold block">⏳ Push Request Recorded</span>
+                              <span className="text-zinc-600">Target GoDaddy account: <strong className="text-[#111111]">{transferDetails.pushed_to_account}</strong></span>
+                              <p className="text-[11px] text-zinc-500 pt-1">GoDaddy requires internal account pushes to be authorized in Domain Portfolio. Once initiated, check &quot;Pending Account Changes&quot; in your GoDaddy account to accept.</p>
                             </div>
                           ) : (
                             <div className="space-y-2.5 pt-1">
@@ -7992,7 +8046,7 @@ function Dashboard() {
                                   disabled={transferActionLoading || !transferPushAccount.trim()}
                                   className="w-full sm:w-auto px-4 py-2 rounded-xl bg-gradient-to-r from-[#f94406] to-[#ff6b2b] hover:opacity-95 text-white text-xs font-semibold shrink-0 transition disabled:opacity-50 cursor-pointer"
                                 >
-                                  {transferActionLoading ? "Initiating..." : "Push to GoDaddy"}
+                                  {transferActionLoading ? "Submitting..." : "Request GoDaddy Push"}
                                 </button>
                               </div>
                             </div>
@@ -8001,7 +8055,7 @@ function Dashboard() {
                       </div>
                     )}
 
-                    <div className="flex justify-end pt-3 border-t border-black/[0.08]">
+                    <div className="flex justify-end pt-3 pb-1 border-t border-black/[0.08]">
                       <button
                         onClick={() => {
                           setTransferModalDomain(null);
@@ -8015,6 +8069,8 @@ function Dashboard() {
                     </div>
                   </div>
                 </div>
+                </div>,
+                document.body
               )}
 
               {/* === EDIT & REDESIGN TEMPLATE MODAL === */}

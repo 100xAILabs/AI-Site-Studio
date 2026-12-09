@@ -881,13 +881,127 @@ async def list_live_preview_assets(
                             "updated_at": datetime.fromtimestamp(full_path.stat().st_mtime, timezone.utc).isoformat(),
                         })
 
+    # 2b. Scan source code (.tsx/.jsx/.ts/.js/.html/.css/.vue/.svelte) for image references
     import tempfile
+    code_sources: List[Tuple[str, str]] = []
+    code_exts = {".tsx", ".jsx", ".ts", ".js", ".html", ".htm", ".css", ".scss", ".vue", ".svelte"}
+    try:
+        proj_dir = local_project_manager._resolve_project_dir(slug)
+        if not (proj_dir / "latest").exists() and slug != raw_id:
+            proj_dir = local_project_manager._resolve_project_dir(raw_id)
+        latest_dir = proj_dir / "latest"
+        if latest_dir.is_dir():
+            for root, dirs, files in os.walk(latest_dir):
+                dirs[:] = [d for d in dirs if d not in (".git", "node_modules", "dist", "build", ".output")]
+                for fn in files:
+                    if os.path.splitext(fn)[1].lower() in code_exts:
+                        fp = Path(root) / fn
+                        try:
+                            code_sources.append((fp.relative_to(latest_dir).as_posix(), fp.read_text(encoding="utf-8", errors="ignore")))
+                        except Exception:
+                            pass
+    except Exception:
+        pass
+
+    if not code_sources:
+        temp_scan_dir = Path(tempfile.gettempdir()) / "ai_site_studio" / "live_previews" / str(template.id)
+        if temp_scan_dir.is_dir():
+            for root, dirs, files in os.walk(temp_scan_dir):
+                dirs[:] = [d for d in dirs if d not in (".git", "node_modules", "dist", "build", ".output")]
+                for fn in files:
+                    if os.path.splitext(fn)[1].lower() in code_exts:
+                        fp = Path(root) / fn
+                        try:
+                            code_sources.append((fp.relative_to(temp_scan_dir).as_posix(), fp.read_text(encoding="utf-8", errors="ignore")))
+                        except Exception:
+                            pass
+
+    if not code_sources and template and (template.download_assets or {}).get("zip"):
+        try:
+            z_url = (template.download_assets or {}).get("zip")
+            uuid_m = re.search(r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})", str(z_url))
+            if uuid_m:
+                from app.core.storage import storage
+                stored_tuple = await storage.get_file(db, uuid.UUID(uuid_m.group(1)))
+                zip_raw = stored_tuple[0] if stored_tuple else None
+                if zip_raw and zipfile.is_zipfile(io.BytesIO(zip_raw)):
+                    with zipfile.ZipFile(io.BytesIO(zip_raw), "r") as zf:
+                        for zn in zf.namelist():
+                            if any(p in zn.lower().split("/") for p in ("node_modules", "dist", "build", ".output", "__macosx")):
+                                continue
+                            if os.path.splitext(zn)[1].lower() in code_exts:
+                                code_sources.append((zn, zf.read(zn).decode("utf-8", errors="ignore")))
+        except Exception:
+            pass
+
+    existing_rel_paths = {a["rel_path"] for a in assets}
+    existing_basenames = {os.path.basename(a["rel_path"]).lower() for a in assets}
+    seen_code_refs: set[str] = set()
+    code_img_idx = 0
+    img_patterns = [
+        re.compile(r"""<img\b[^>]*?\bsrc\s*=\s*["'{]\s*["']?([^"'\s>}]+)["']?""", re.IGNORECASE),
+        re.compile(r"""url\(\s*["']?([^"')]+?\.(?:png|jpe?g|webp|svg|gif|avif|ico)(?:\?[^"')]+)?)["']?\s*\)""", re.IGNORECASE),
+        re.compile(r"""\b(?:image|img|avatar|thumbnail|cover|banner|heroImage|photo|logo)\s*:\s*["']([^"'\n]+?\.(?:png|jpe?g|webp|svg|gif|avif|ico)|https?://[^"'\n]+)["']""", re.IGNORECASE),
+        re.compile(r"""^\s*import\s+[A-Za-z0-9_]+\s+from\s+["']([^"']+\.(?:png|jpe?g|webp|svg|gif|avif|ico))["']""", re.MULTILINE | re.IGNORECASE),
+    ]
+    for src_file, src_text in code_sources:
+        for pat in img_patterns:
+            for m in pat.finditer(src_text):
+                ref = (m.group(1) or "").strip()
+                if not ref or ref.startswith(("data:", "blob:", "{", "$")) or ref in seen_code_refs:
+                    continue
+                if "/api/v1/preview/live/" in ref:
+                    continue
+                seen_code_refs.add(ref)
+                is_external = ref.startswith(("http://", "https://"))
+                if is_external:
+                    code_img_idx += 1
+                    ext_guess = os.path.splitext(ref.split("?")[0])[1].lower()
+                    if ext_guess not in {".png", ".jpg", ".jpeg", ".webp", ".svg", ".gif"}:
+                        ext_guess = ".png"
+                    rel_candidate = f"assets/code-image-{code_img_idx}{ext_guess}"
+                else:
+                    rel_candidate = ref.split("?")[0].lstrip("./").lstrip("/")
+                    if not rel_candidate:
+                        continue
+                if rel_candidate in existing_rel_paths or (not is_external and os.path.basename(rel_candidate).lower() in existing_basenames):
+                    continue
+                existing_rel_paths.add(rel_candidate)
+                fname = os.path.basename(rel_candidate) or f"image-{code_img_idx}.png"
+                ext = os.path.splitext(fname)[1].lower() or ".png"
+                stem_lower = os.path.splitext(fname)[0].lower()
+                if any(k in stem_lower for k in ("profile", "portrait", "avatar", "person", "headshot", "owner")):
+                    role = "Profile / Portrait Photo (Code)"
+                elif "logo" in stem_lower:
+                    role = "Brand Logo (Code)"
+                elif any(k in stem_lower for k in ("hero", "banner", "cover", "bg", "background")):
+                    role = "Hero / Banner Image (Code)"
+                else:
+                    role = "Code-Referenced Image"
+                assets.append({
+                    "filename": fname,
+                    "rel_path": rel_candidate,
+                    "size_bytes": 0,
+                    "size_str": "Code Ref",
+                    "extension": ext,
+                    "role": role,
+                    "format_hint": "PNG, JPG, or WebP",
+                    "dim_hint": f"Referenced in {src_file}",
+                    "code_ref": ref,
+                    "found_in": src_file,
+                    "source_type": "code_reference",
+                    "external_preview_url": ref if is_external else None,
+                })
+
     backup_root = Path(tempfile.gettempdir()) / "ai_site_studio" / "asset_backups" / str(template.id)
     slug_base = template.slug.split("-custom-")[0].split("-draft-")[0] if (template and template.slug) else template_id
     master_backup_root = Path(tempfile.gettempdir()) / "ai_site_studio" / "pristine_master_assets" / slug_base
     ts = int(time.time())
     for a in assets:
-        a["preview_url"] = f"/api/v1/preview/live/{template_id}/{a['rel_path']}?t={ts}"
+        if a.get("external_preview_url"):
+            a["preview_url"] = a["external_preview_url"]
+        else:
+            a["preview_url"] = f"/api/v1/preview/live/{template_id}/{a['rel_path']}?t={ts}"
         b_file = (backup_root / a["rel_path"]).resolve()
         b_orig = (backup_root / f"{a['rel_path']}.orig").resolve()
         m_file = (master_backup_root / a["rel_path"]).resolve()
@@ -901,6 +1015,7 @@ async def replace_live_preview_asset(
     template_id: str,
     target_rel_path: str = Form(...),
     file: UploadFile = File(...),
+    code_ref: Optional[str] = Form(None),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -951,8 +1066,25 @@ async def replace_live_preview_asset(
     except ValueError:
         temp_file_exists = False
 
-    if not has_local_asset and not temp_file_exists:
-        raise HTTPException(status_code=404, detail="Asset not found in this project")
+    if not has_local_asset and not temp_file_exists and not code_ref:
+        # Check if target_rel_path exists in the DB ZIP or is referenced in code before rejecting
+        has_zip_entry = False
+        zip_url_chk = (template.download_assets or {}).get("zip")
+        if zip_url_chk:
+            m_chk = re.search(r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})", str(zip_url_chk))
+            if m_chk:
+                from app.models.stored_file import StoredFile
+                sf_chk = (await db.execute(select(StoredFile).where(StoredFile.id == uuid.UUID(m_chk.group(1))))).scalar_one_or_none()
+                if sf_chk and sf_chk.data and zipfile.is_zipfile(io.BytesIO(sf_chk.data)):
+                    with zipfile.ZipFile(io.BytesIO(sf_chk.data), "r") as zc:
+                        has_zip_entry = any(
+                            name.replace("\\", "/") == target_rel_path
+                            or name.replace("\\", "/").endswith("/" + target_rel_path)
+                            or os.path.basename(name) == os.path.basename(target_rel_path)
+                            for name in zc.namelist()
+                        )
+        if not has_zip_entry:
+            raise HTTPException(status_code=404, detail="Asset not found in this project")
 
     # Accept only decoded raster images. SVG and unverified uploads can execute
     # script when served inline from the application's origin.
@@ -1014,23 +1146,59 @@ async def replace_live_preview_asset(
                 logger.warning("Could not backup original asset: %s", b_err)
 
     # 1. Update in local_project_manager if this project is tracked there
-    if has_local_asset:
-        try:
-            local_project_manager.replace_project_asset(slug, target_rel_path, content)
-        except Exception:
-            if slug != template_id:
-                try:
-                    local_project_manager.replace_project_asset(template_id, target_rel_path, content)
-                except Exception as err:
-                    logger.warning("Failed to save asset via local_project_manager: %s", err)
+    try:
+        local_project_manager.replace_project_asset(slug, target_rel_path, content)
+    except Exception:
+        if slug != template_id:
+            try:
+                local_project_manager.replace_project_asset(template_id, target_rel_path, content)
+            except Exception as err:
+                logger.warning("Failed to save asset via local_project_manager: %s", err)
 
-    # 2. Update temp preview directory on disk
-    if temp_file_exists:
+    # 2. Update temp preview directory on disk (create parent dirs for code-referenced assets)
+    try:
+        temp_dest.relative_to(temp_root.resolve())
+        temp_dest.parent.mkdir(parents=True, exist_ok=True)
+        temp_dest.write_bytes(content)
+        logger.info("Saved live preview asset on disk: %s", temp_dest)
+    except Exception as disk_err:
+        logger.warning("Failed to write replaced asset to disk: %s", disk_err)
+
+    # 2b. If a code_ref (e.g., external URL or old path) was provided, rewrite it in source files
+    new_code_asset_path = f"/{target_rel_path.lstrip('/')}"
+    if code_ref and code_ref.strip() and code_ref.strip() != new_code_asset_path:
+        old_ref = code_ref.strip()
+        code_exts = {".tsx", ".jsx", ".ts", ".js", ".html", ".htm", ".css", ".scss", ".vue", ".svelte"}
+        for scan_base in (temp_root,):
+            if scan_base.is_dir():
+                for r_dir, d_names, f_names in os.walk(scan_base):
+                    d_names[:] = [d for d in d_names if d not in (".git", "node_modules", "dist", "build", ".output")]
+                    for fn in f_names:
+                        if os.path.splitext(fn)[1].lower() in code_exts:
+                            fp = Path(r_dir) / fn
+                            try:
+                                txt = fp.read_text(encoding="utf-8", errors="ignore")
+                                if old_ref in txt:
+                                    fp.write_text(txt.replace(old_ref, new_code_asset_path), encoding="utf-8")
+                            except Exception:
+                                pass
         try:
-            temp_dest.write_bytes(content)
-            logger.info("Replaced live preview asset on disk: %s", temp_dest)
-        except Exception as disk_err:
-            logger.warning("Failed to write replaced asset to disk: %s", disk_err)
+            proj_dir = local_project_manager._resolve_project_dir(slug)
+            latest_dir = proj_dir / "latest"
+            if latest_dir.is_dir():
+                for r_dir, d_names, f_names in os.walk(latest_dir):
+                    d_names[:] = [d for d in d_names if d not in (".git", "node_modules", "dist", "build", ".output")]
+                    for fn in f_names:
+                        if os.path.splitext(fn)[1].lower() in code_exts:
+                            fp = Path(r_dir) / fn
+                            try:
+                                txt = fp.read_text(encoding="utf-8", errors="ignore")
+                                if old_ref in txt:
+                                    fp.write_text(txt.replace(old_ref, new_code_asset_path), encoding="utf-8")
+                            except Exception:
+                                pass
+        except Exception:
+            pass
 
     # 3. Synchronize with template's stored ZIP archive in DB
     download_assets = template.download_assets or {}
@@ -1045,18 +1213,31 @@ async def replace_live_preview_asset(
             if sf and sf.data:
                 try:
                     new_zip_buffer = io.BytesIO()
+                    replaced_in_zip = False
+                    code_exts = {".tsx", ".jsx", ".ts", ".js", ".html", ".htm", ".css", ".scss", ".vue", ".svelte"}
                     with zipfile.ZipFile(io.BytesIO(sf.data), "r") as z_in:
                         with zipfile.ZipFile(new_zip_buffer, "w", zipfile.ZIP_DEFLATED) as z_out:
                             for item in z_in.infolist():
                                 item_bytes = z_in.read(item.filename)
+                                norm_item = item.filename.replace("\\", "/")
                                 if (
                                     item.filename == target_rel_path
-                                    or item.filename.replace("\\", "/") == target_rel_path
-                                    or item.filename.endswith("/" + target_rel_path)
-                                    or os.path.basename(item.filename) == os.path.basename(target_rel_path)
+                                    or norm_item == target_rel_path
+                                    or norm_item.endswith("/" + target_rel_path)
+                                    or os.path.basename(norm_item) == os.path.basename(target_rel_path)
                                 ):
                                     item_bytes = content
+                                    replaced_in_zip = True
+                                elif code_ref and code_ref.strip() and os.path.splitext(norm_item)[1].lower() in code_exts:
+                                    try:
+                                        txt = item_bytes.decode("utf-8", errors="ignore")
+                                        if code_ref.strip() in txt:
+                                            item_bytes = txt.replace(code_ref.strip(), new_code_asset_path).encode("utf-8")
+                                    except Exception:
+                                        pass
                                 z_out.writestr(item, item_bytes)
+                            if not replaced_in_zip:
+                                z_out.writestr(target_rel_path, content)
                     sf.data = new_zip_buffer.getvalue()
                     sf.size = len(sf.data)
                     await db.commit()
@@ -5378,7 +5559,15 @@ async def ai_debug_template_code(
                     healed = ai_debugger.sanitize_code_heuristics(code, ext)
                     
                     # If suspect syntax or defects detected, invoke Gemini AI Debugger
-                    if ");</" in code or ";</" in code or "export default" not in code or code.count("{") != code.count("}") or code.count("<div") != code.count("</div"):
+                    if (
+                        ");</" in code
+                        or ";</" in code
+                        or "export default" not in code
+                        or code.count("{") != code.count("}")
+                        or code.count("(") != code.count(")")
+                        or code.count("[") != code.count("]")
+                        or code.count("<div") != code.count("</div")
+                    ):
                         rel_path = os.path.relpath(fpath, preview_dir)
                         healed = await ai_debugger.debug_code_with_ai(
                             code=code,
@@ -5434,6 +5623,199 @@ async def ai_debug_template_code(
         "fixed_count": fixed_files_count,
         "ai_credits": remaining_tokens,
     }
+
+
+def _extract_preview_backend_seeds(template_id_str: str, template: Template, z_bytes: Optional[bytes]) -> Dict[str, Any]:
+    """Seed the per-template sandbox backend store from project MOCK_* / JSON data if available."""
+    import ast
+    seeds: Dict[str, Any] = {
+        "collections": {},
+        "orders": [],
+        "contacts": [],
+        "leads": [],
+        "newsletter": [],
+        "reservations": [],
+        "users": [],
+    }
+    text_blobs: List[Tuple[str, str]] = []
+    if z_bytes and zipfile.is_zipfile(io.BytesIO(z_bytes)):
+        try:
+            with zipfile.ZipFile(io.BytesIO(z_bytes), "r") as zf:
+                for zn in zf.namelist():
+                    if zn.lower().endswith((".ts", ".tsx", ".js", ".jsx", ".json")) and "node_modules" not in zn.lower():
+                        try:
+                            text_blobs.append((zn, zf.read(zn).decode("utf-8", errors="ignore")))
+                        except Exception:
+                            pass
+        except Exception:
+            pass
+    for _fname, content in text_blobs:
+        for m in re.finditer(r"export\s+const\s+MOCK_([A-Z0-9_]+)\s*(?::[^=]+)?=\s*(\[[\s\S]*?\n\]);", content):
+            col_name = m.group(1).lower()
+            raw_arr = m.group(2)
+            parsed = None
+            try:
+                py_expr = re.sub(r"(?<![:\"'])//[^\n]*", "", raw_arr)
+                py_expr = re.sub(r"new Date\(\)\.toISOString\(\)(?:\.split\([^)]*\)\[0\])?", "'2026-12-09'", py_expr)
+                py_expr = re.sub(r"new Date\(\)", "'2026-12-09'", py_expr)
+                py_expr = re.sub(r"\btrue\b", "True", py_expr)
+                py_expr = re.sub(r"\bfalse\b", "False", py_expr)
+                py_expr = re.sub(r"\bnull\b", "None", py_expr)
+                py_expr = re.sub(r"([\{,\n]\s*)([A-Za-z_][A-Za-z0-9_]*)\s*:", r'\1"\2":', py_expr)
+                parsed = ast.literal_eval(py_expr)
+            except Exception:
+                parsed = None
+            if isinstance(parsed, list):
+                seeds["collections"][col_name] = parsed
+                if col_name == "reservations":
+                    seeds["reservations"] = parsed
+    return seeds
+
+
+@router.api_route(
+    "/live/{template_id}/backend-api/{api_path:path}",
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+)
+async def preview_backend_api_bridge(
+    template_id: str,
+    api_path: str,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Live Full-Stack Backend Sandbox Runner for Demo & Preview Editor.
+    Routes frontend /api/... calls to an isolated per-template stateful store
+    seeded from the project's own mock/data files.
+    """
+    import tempfile
+    from app.repositories.template_repo import TemplateRepository
+    from app.core.storage import storage
+
+    raw_id, _, _cap = template_id.partition("~")
+    template = await TemplateRepository(db).get_by_id_or_slug(raw_id)
+    if not template:
+        raise HTTPException(status_code=404, detail="Template not found")
+
+    store_dir = Path(tempfile.gettempdir()) / "ai_site_studio" / "preview_backend_db"
+    store_dir.mkdir(parents=True, exist_ok=True)
+    store_file = store_dir / f"{template.id}.json"
+
+    if store_file.exists():
+        try:
+            store = json.loads(store_file.read_text(encoding="utf-8"))
+        except Exception:
+            store = None
+    else:
+        store = None
+
+    if not isinstance(store, dict):
+        z_bytes = None
+        z_url = (template.download_assets or {}).get("zip")
+        if z_url:
+            uuid_m = re.search(r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})", str(z_url))
+            if uuid_m:
+                try:
+                    st_tup = await storage.get_file(db, uuid.UUID(uuid_m.group(1)))
+                    z_bytes = st_tup[0] if st_tup else None
+                except Exception:
+                    pass
+        store = _extract_preview_backend_seeds(str(template.id), template, z_bytes)
+        store_file.write_text(json.dumps(store, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    clean_path = "/" + api_path.strip("/")
+    if clean_path.startswith("/api/"):
+        clean_path = clean_path[4:]
+    elif clean_path == "/api":
+        clean_path = "/"
+    method = request.method.upper()
+
+    body: Any = {}
+    if method in ("POST", "PUT", "PATCH"):
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        if not isinstance(body, dict):
+            body = {"value": body}
+
+    if clean_path in ("/health", "/"):
+        return {"status": "ok", "database": "connected", "mode": "studio-preview-backend", "service": template.slug}
+
+    if clean_path == "/stats":
+        cols = store.get("collections", {})
+        return {
+            "status": "ok",
+            "collections": {k: len(v) for k, v in cols.items() if isinstance(v, list)},
+            "orders": len(store.get("orders", [])),
+            "reservations": len(store.get("reservations", [])),
+            "contacts": len(store.get("contacts", [])),
+            "leads": len(store.get("leads", [])),
+            "newsletter_subscribers": len(store.get("newsletter", [])),
+        }
+
+    if clean_path in ("/auth/me", "/me"):
+        return {"id": "preview-user", "email": "user@example.com", "full_name": "Preview User", "role": "user"}
+    if clean_path in ("/auth/login", "/login"):
+        return {
+            "access_token": "preview-sandbox-token",
+            "token_type": "bearer",
+            "user": {"id": "preview-user", "email": body.get("email", "user@example.com"), "full_name": "Preview User", "role": "user"},
+        }
+    if clean_path in ("/auth/register", "/register", "/auth/signup"):
+        user_rec = {"id": str(uuid.uuid4()), "email": body.get("email", "user@example.com"), "full_name": body.get("full_name", "Preview User"), "role": "user"}
+        store.setdefault("users", []).append(user_rec)
+        store_file.write_text(json.dumps(store, ensure_ascii=False, indent=2), encoding="utf-8")
+        return {"access_token": "preview-sandbox-token", "token_type": "bearer", "user": user_rec}
+
+    if clean_path in ("/checkout", "/orders/checkout"):
+        order_rec = {"id": str(uuid.uuid4()), "status": "confirmed", "created_at": datetime.now(timezone.utc).isoformat(), **body}
+        store.setdefault("orders", []).append(order_rec)
+        store_file.write_text(json.dumps(store, ensure_ascii=False, indent=2), encoding="utf-8")
+        return {"ok": True, "order": order_rec, "checkout_url": "#/success"}
+
+    parts = [p for p in clean_path.split("/") if p]
+    if len(parts) >= 2 and parts[0].lower() in ("admin", "v1", "public"):
+        parts = parts[1:]
+    resource = parts[0].lower() if parts else "items"
+    item_id = parts[1] if len(parts) > 1 and parts[1].lower() not in ("availability", "checkout") else None
+
+    if resource in ("contact", "contacts", "leads", "newsletter", "reservations", "orders"):
+        bucket_key = "contacts" if resource in ("contact", "contacts") else resource
+        bucket = store.setdefault(bucket_key, [])
+    else:
+        bucket = store.setdefault("collections", {}).setdefault(resource, [])
+
+    if method == "GET":
+        if item_id:
+            found = next((it for it in bucket if isinstance(it, dict) and str(it.get("id")) == str(item_id)), None)
+            if not found:
+                raise HTTPException(status_code=404, detail=f"{resource} item not found")
+            return found
+        return bucket
+
+    if method == "POST":
+        new_item = {"id": str(body.get("id") or uuid.uuid4()), "created_at": datetime.now(timezone.utc).isoformat(), **body}
+        bucket.append(new_item)
+        store_file.write_text(json.dumps(store, ensure_ascii=False, indent=2), encoding="utf-8")
+        return new_item
+
+    if method in ("PUT", "PATCH") and item_id:
+        for idx, it in enumerate(bucket):
+            if isinstance(it, dict) and str(it.get("id")) == str(item_id):
+                bucket[idx] = {**it, **body}
+                store_file.write_text(json.dumps(store, ensure_ascii=False, indent=2), encoding="utf-8")
+                return bucket[idx]
+        raise HTTPException(status_code=404, detail=f"{resource} item not found")
+
+    if method == "DELETE" and item_id:
+        before = len(bucket)
+        bucket[:] = [it for it in bucket if not (isinstance(it, dict) and str(it.get("id")) == str(item_id))]
+        if len(bucket) == before:
+            raise HTTPException(status_code=404, detail=f"{resource} item not found")
+        store_file.write_text(json.dumps(store, ensure_ascii=False, indent=2), encoding="utf-8")
+        return {"ok": True, "deleted": item_id}
+
+    return {"ok": True}
 
 
 @router.api_route("/live/{template_id}", methods=["GET", "POST", "PUT", "DELETE", "OPTIONS", "HEAD", "PATCH"], response_class=Response)
@@ -5828,6 +6210,67 @@ async def serve_live_preview(
             if lower_fp.endswith(".css"):
                 return Response(content=b"", media_type="text/css")
             if lower_fp.endswith(static_asset_exts):
+                clean_req_fp = filepath.replace("\\", "/").lstrip("./").lstrip("/")
+                req_base = os.path.basename(clean_req_fp).lower()
+                guess_mime = mimetypes.guess_type(clean_req_fp)[0] or "application/octet-stream"
+                # 0a. Check extracted disk directories first (including public/ and src/ prefixes)
+                asset_scan_roots = [
+                    os.path.join(tempfile.gettempdir(), "ai_site_studio", "live_previews", str(raw_id)),
+                    os.path.join(tempfile.gettempdir(), "ai_site_studio", "live_previews", str(template.id)) if hasattr(template, "id") else "",
+                ]
+                try:
+                    from app.core.local_project_manager import local_project_manager
+                    for key_cand in (str(raw_id), str(getattr(template, "slug", "") or "")):
+                        if key_cand:
+                            lp = local_project_manager.get_local_project_dir(key_cand, version="latest")
+                            if lp:
+                                asset_scan_roots.append(str(lp))
+                except Exception:
+                    pass
+                for sroot in asset_scan_roots:
+                    if not sroot or not os.path.isdir(sroot):
+                        continue
+                    for cand_rel in (clean_req_fp, f"public/{clean_req_fp}", f"src/{clean_req_fp}", f"assets/{os.path.basename(clean_req_fp)}"):
+                        cand_abs = os.path.abspath(os.path.join(sroot, cand_rel))
+                        if cand_abs.startswith(os.path.abspath(sroot)) and os.path.isfile(cand_abs):
+                            with open(cand_abs, "rb") as _af:
+                                return Response(content=_af.read(), media_type=guess_mime, headers=security_scanner.get_secure_preview_headers())
+                    for r_d, d_ns, f_ns in os.walk(sroot):
+                        d_ns[:] = [d for d in d_ns if d not in ("node_modules", "dist", "build", ".git")]
+                        for fn in f_ns:
+                            if fn.lower() == req_base:
+                                with open(os.path.join(r_d, fn), "rb") as _af:
+                                    return Response(content=_af.read(), media_type=guess_mime, headers=security_scanner.get_secure_preview_headers())
+
+                # 0b. Check DB StoredFile ZIP directly for the requested asset
+                try:
+                    d_assets_f = template.download_assets or {}
+                    z_url_f = d_assets_f.get("zip")
+                    if z_url_f:
+                        uuid_mf = re.search(r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})", str(z_url_f))
+                        if uuid_mf:
+                            from app.core.storage import storage
+                            st_tup = await storage.get_file(db, uuid.UUID(uuid_mf.group(1)))
+                            z_bytes = st_tup[0] if st_tup else None
+                            if z_bytes and zipfile.is_zipfile(io.BytesIO(z_bytes)):
+                                with zipfile.ZipFile(io.BytesIO(z_bytes), "r") as zf_a:
+                                    names = zf_a.namelist()
+                                    matched_name = None
+                                    for zn in names:
+                                        zn_norm = zn.replace("\\", "/").lstrip("./").lstrip("/")
+                                        if zn_norm in (clean_req_fp, f"public/{clean_req_fp}", f"src/{clean_req_fp}", f"frontend/public/{clean_req_fp}", f"frontend/src/{clean_req_fp}") or zn_norm.endswith("/" + clean_req_fp):
+                                            matched_name = zn
+                                            break
+                                    if not matched_name:
+                                        for zn in names:
+                                            if os.path.basename(zn).lower() == req_base and not any(d in zn.lower().split("/") for d in ("node_modules", "dist", "__macosx")):
+                                                matched_name = zn
+                                                break
+                                    if matched_name:
+                                        return Response(content=zf_a.read(matched_name), media_type=guess_mime, headers=security_scanner.get_secure_preview_headers())
+                except Exception:
+                    pass
+
                 if lower_fp.endswith((".png", ".jpg", ".jpeg", ".svg", ".webp", ".gif", ".ico", ".avif")):
                     placeholder_svg = f'<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400" viewBox="0 0 600 400"><rect width="100%" height="100%" fill="#1e293b"/><text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle" fill="#64748b" font-family="sans-serif" font-size="16">{os.path.basename(filepath)}</text></svg>'
                     return Response(content=placeholder_svg.encode("utf-8"), media_type="image/svg+xml", headers=security_scanner.get_secure_preview_headers())
@@ -6056,35 +6499,38 @@ async def serve_live_preview(
                     )
 
                     # Strip CSS import statements (CSS is collected into <style> in <head>)
-                    c = re.sub(r"import\s+['\"][^'\"]+\.css['\"];? *\n?", "", c)
+                    c = re.sub(r"^\s*import\s+['\"][^'\"]+\.css['\"];? *\r?\n?", "", c, flags=re.MULTILINE)
 
-                    # Strip external package imports (React, motion, lucide, react-router are provided as globals)
-                    c = re.sub(r"import\s+[\s\S]*?from\s+['\"].*?['\"];? *\n?", "", c)
-                    c = re.sub(r"import\s+['\"].*?['\"];? *\n?", "", c)
+                    # Strip external package & relative imports (line-anchored so comments/strings aren't eaten)
+                    c = re.sub(r"^\s*import\s+(?:type\s+)?[\s\S]*?\s+from\s+['\"][^'\"]+['\"];? *\r?\n?", "", c, flags=re.MULTILINE)
+                    c = re.sub(r"^\s*import\s+['\"][^'\"]+['\"];? *\r?\n?", "", c, flags=re.MULTILINE)
 
                     # Strip any entry-point createRoot/ReactDOM render calls inside component files
                     c = re.sub(r"createRoot\([^)]+\)\.render\([\s\S]*?\);?", "", c)
                     c = re.sub(r"ReactDOM\.render\([\s\S]*?\);?", "", c)
 
                     # Transform anonymous default exports into named component declarations using var (prevents const redeclaration errors)
+                    c = re.sub(r"\bexport\s+default\s+async\s+function\s*\(", f"var {comp_var_name} = async function(", c)
                     c = re.sub(r"\bexport\s+default\s+function\s*\(", f"var {comp_var_name} = function(", c)
                     c = re.sub(r"\bexport\s+default\s+(?:\(([^)]*)\)|([a-zA-Z0-9_]+))\s*=>", rf"var {comp_var_name} = (\1\2) =>", c)
 
                     # Transform named export default at bottom: export default Identifier; -> var comp_var_name = Identifier;
-                    m_exp = re.search(r"^\s*export\s+default\s+([A-Za-z0-9_]+)\s*;\s*$", c, flags=re.MULTILINE)
+                    m_exp = re.search(r"^\s*export\s+default\s+([A-Za-z0-9_]+)\s*;?\s*$", c, flags=re.MULTILINE)
                     if m_exp:
                         default_name = m_exp.group(1)
-                        c = re.sub(r"^\s*export\s+default\s+[A-Za-z0-9_]+\s*;\s*$", f"var {comp_var_name} = {default_name};", c, flags=re.MULTILINE)
+                        if default_name not in ("function", "class", "async"):
+                            c = re.sub(r"^\s*export\s+default\s+[A-Za-z0-9_]+\s*;?\s*$", f"var {comp_var_name} = {default_name};", c, flags=re.MULTILINE)
 
-                    # Transform named function export: export default function Name -> function Name (plus var alias)
-                    m_fn = re.search(r"\bexport\s+default\s+function\s+([A-Za-z0-9_]+)", c)
+                    # Transform named function export: export default (async) function Name -> (async) function Name (plus var alias)
+                    m_fn = re.search(r"\bexport\s+default\s+(async\s+)?function\s+([A-Za-z0-9_]+)", c)
                     if m_fn:
-                        fn_name = m_fn.group(1)
-                        c = re.sub(r"\bexport\s+default\s+function\s+[A-Za-z0-9_]+", f"function {fn_name}", c)
+                        async_kw = m_fn.group(1) or ""
+                        fn_name = m_fn.group(2)
+                        c = re.sub(r"\bexport\s+default\s+(?:async\s+)?function\s+[A-Za-z0-9_]+", f"{async_kw}function {fn_name}", c)
                         if comp_var_name and comp_var_name != fn_name:
                             c += f"\nvar {comp_var_name} = {fn_name};"
                     else:
-                        c = re.sub(r"\bexport\s+default\s+function\s+([A-Za-z0-9_]+)", r"function \1", c)
+                        c = re.sub(r"\bexport\s+default\s+(async\s+)?function\s+([A-Za-z0-9_]+)", r"\1function \2", c)
 
                     # Transform named class export
                     m_cls = re.search(r"\bexport\s+default\s+class\s+([A-Za-z0-9_]+)", c)
@@ -6094,10 +6540,18 @@ async def serve_live_preview(
                         if comp_var_name and comp_var_name != cls_name:
                             c += f"\nvar {comp_var_name} = {cls_name};"
 
-                    # Strip remaining export keywords
-                    c = re.sub(r"\bexport\s+default\s+(?=class|const|let|var)", "", c)
-                    c = re.sub(r"\bexport\s+(?=function|class|const|let|var)", "", c)
-                    c = re.sub(r"export\s*\{[^}]*\};?", "", c)
+                    # Transform remaining export default <expr> (e.g. export default memo(App);)
+                    c = re.sub(r"^\s*export\s+default\s+(?!class\b|const\b|let\b|var\b|function\b|async\b)", f"var {comp_var_name} = ", c, flags=re.MULTILINE)
+
+                    # Strip remaining export keywords (including TS interface/type/enum and async function)
+                    c = re.sub(r"\bexport\s+default\s+(?=class|const|let|var|async|function)", "", c)
+                    c = re.sub(r"\bexport\s+(?=async\s+function|function|class|const|let|var|interface|type|enum)", "", c)
+                    c = re.sub(r"^\s*export\s+\*\s+from\s+['\"][^'\"]+['\"];? *\r?\n?", "", c, flags=re.MULTILINE)
+                    c = re.sub(r"^\s*export\s*\{[^}]*\}(?:\s*from\s+['\"][^'\"]+['\"])?;? *\r?\n?", "", c, flags=re.MULTILINE)
+
+                    # Replace Vite/ESM import.meta (not allowed outside ES modules) with runtime shim
+                    c = re.sub(r"\bimport\.meta\.env\b", "window.__STUDIO_IMPORT_META__.env", c)
+                    c = re.sub(r"\bimport\.meta\b", "window.__STUDIO_IMPORT_META__", c)
 
                     # Convert top-level or leading const/let to var to prevent "Identifier has already been declared" syntax errors when bundling multiple files into one scope
                     c = re.sub(r"^(?:const|let)\s+", "var ", c, flags=re.MULTILINE)
@@ -6150,15 +6604,25 @@ async def serve_live_preview(
 
                 full_bundled_jsx = f"{sub_components_code}\n\n// --- Primary Page Component ---\n{primary_cleaned}"
 
-                # 5. Pre-run check: Detect all JSX tags used and generate auto-fallbacks so no component crashes
-                used_tags = set(re.findall(r'<([A-Z][a-zA-Z0-9_]+)\b', full_bundled_jsx))
+                # 5. Pre-run check: Detect all JSX tags (including single-letter like <X />) and lucide-react imports so no component crashes
+                used_tags = set(re.findall(r'<([A-Z][a-zA-Z0-9_]*)\b', full_bundled_jsx))
+                for _raw_code in all_jsx_files.values():
+                    for _lm in re.finditer(r"import\s*\{([\s\S]*?)\}\s*from\s*['\"]lucide-react['\"]", _raw_code):
+                        for _part in _lm.group(1).split(","):
+                            _p = _part.strip()
+                            if not _p:
+                                continue
+                            if " as " in _p:
+                                _p = _p.split(" as ", 1)[1].strip()
+                            if re.match(r"^[A-Z][a-zA-Z0-9_]*$", _p):
+                                used_tags.add(_p)
                 standard_skip = {
                     "React", "Fragment", "Suspense", "StrictMode", "ErrorBoundary",
                     "Link", "NavLink", "BrowserRouter", "Router", "Routes", "Route", "Outlet",
                     "AnimatePresence"
                 }
 
-                defined_tags = set(re.findall(r'(?:function|const|let|var|class)\s+([A-Z][a-zA-Z0-9_]+)\b', full_bundled_jsx))
+                defined_tags = set(re.findall(r'(?:function|const|let|var|class)\s+([A-Z][a-zA-Z0-9_]*)\b', full_bundled_jsx))
 
                 missing_tags = [t for t in used_tags if t not in defined_tags and t not in standard_skip]
                 fallback_declarations = "\n".join([
@@ -6166,6 +6630,9 @@ async def serve_live_preview(
                     for tag in missing_tags
                 ])
 
+                safe_css = re.sub(r"</style", r"<\\/style", _css, flags=re.IGNORECASE)
+                safe_bundled_jsx = re.sub(r"</script", r"<\\/script", full_bundled_jsx, flags=re.IGNORECASE)
+                safe_primary_only_jsx = re.sub(r"</script", r"<\\/script", primary_cleaned, flags=re.IGNORECASE)
                 react_runner_html = (
                     "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n"
                     "  <meta charset=\"UTF-8\">\n"
@@ -6180,11 +6647,41 @@ async def serve_live_preview(
                     "  <script src=\"https://unpkg.com/@babel/standalone@7.24.0/babel.min.js\"></script>\n"
                     "  <script src=\"https://unpkg.com/lucide-react@0.451.0/dist/umd/lucide-react.js\"></script>\n"
                     "  <script>\n"
+                    "    window.__studioRenderError = function(msg) {\n"
+                    "      var root = document.getElementById('root');\n"
+                    "      if (!root) return;\n"
+                    "      var rawMsg = String(msg || 'Component verification notice');\n"
+                    "      var safeMsg = rawMsg.replace(/</g, '&lt;').replace(/>/g, '&gt;');\n"
+                    "      window.__studioLastError = rawMsg;\n"
+                    "      try {\n"
+                    "        if (window.parent && window.parent !== window) {\n"
+                    "          window.parent.postMessage({ type: 'STUDIO_PREVIEW_RUNTIME_ERROR', error: rawMsg }, '*');\n"
+                    "        }\n"
+                    "      } catch (_) {}\n"
+                    "      root.innerHTML = '<div style=\"padding:2.5rem;margin:1.5rem auto;max-width:680px;background:#0f172a;color:#f8fafc;border-radius:16px;border:1px solid rgba(239,68,68,0.4);font-family:system-ui,sans-serif;box-shadow:0 20px 40px rgba(0,0,0,0.5);\"><h3 style=\"color:#f87171;margin:0 0 0.75rem 0;font-size:18px;\">⚠️ Component Preview Notice</h3><p style=\"color:#94a3b8;font-size:14px;line-height:1.6;white-space:pre-wrap;\">' + safeMsg + '</p><div style=\"display:flex;gap:10px;flex-wrap:wrap;margin-top:1rem;\"><button id=\"studio-reload-btn\" type=\"button\" style=\"padding:8px 18px;background:#3b82f6;color:#fff;border:none;border-radius:8px;font-weight:600;cursor:pointer;\">Reload</button><button id=\"studio-ai-fix-btn\" type=\"button\" style=\"padding:8px 18px;background:#f97316;color:#fff;border:none;border-radius:8px;font-weight:600;cursor:pointer;\">✨ Auto-Fix with AI (2 Tokens)</button></div></div>';\n"
+                    "      var reloadBtn = document.getElementById('studio-reload-btn');\n"
+                    "      if (reloadBtn) reloadBtn.addEventListener('click', function() { location.reload(); });\n"
+                    "      var fixBtn = document.getElementById('studio-ai-fix-btn');\n"
+                    "      if (fixBtn) {\n"
+                    "        fixBtn.addEventListener('click', function() {\n"
+                    "          fixBtn.disabled = true;\n"
+                    "          fixBtn.textContent = 'Repairing with AI...';\n"
+                    "          try {\n"
+                    "            if (window.parent && window.parent !== window) {\n"
+                    "              window.parent.postMessage({ type: 'STUDIO_PREVIEW_REQUEST_AI_FIX', error: window.__studioLastError || '' }, '*');\n"
+                    "            } else {\n"
+                    "              fixBtn.disabled = false;\n"
+                    "              fixBtn.textContent = 'Open in Studio Editor to Auto-Fix';\n"
+                    "            }\n"
+                    "          } catch (_) {}\n"
+                    "        });\n"
+                    "      }\n"
+                    "    };\n"
                     "    window.addEventListener('error', function(e) {\n"
                     "      console.error('React Live Preview Script Notice:', e);\n"
                     "      var root = document.getElementById('root');\n"
-                    "      if (root && (!root.children || root.children.length === 0)) {\n"
-                    "        root.innerHTML = '<div style=\"padding:2.5rem;margin:1.5rem auto;max-width:680px;background:#0f172a;color:#f8fafc;border-radius:16px;border:1px solid rgba(239,68,68,0.4);font-family:system-ui,sans-serif;box-shadow:0 20px 40px rgba(0,0,0,0.5);\"><h3 style=\"color:#f87171;margin:0 0 0.75rem 0;font-size:18px;\">⚠️ Component Preview Notice</h3><p style=\"color:#94a3b8;font-size:14px;line-height:1.6;\">' + (e.message || 'Component verification notice') + '</p><button onclick=\"location.reload()\" style=\"margin-top:1rem;padding:8px 18px;background:#3b82f6;color:#fff;border:none;border-radius:8px;font-weight:600;cursor:pointer;\">Reload</button></div>';\n"
+                    "      if (root && (!root.children || root.children.length === 0 || root.getAttribute('data-loading') === '1')) {\n"
+                    "        window.__studioRenderError(e.message || 'Component verification notice');\n"
                     "      }\n"
                     "    });\n"
                     "  </script>\n"
@@ -6192,47 +6689,49 @@ async def serve_live_preview(
                     "    *, *::before, *::after { box-sizing: border-box; }\n"
                     "    body { margin: 0; font-family: 'Inter', system-ui, sans-serif; background: #090d16; color: #fff; }\n"
                     "    @keyframes studio-spin { to { transform: rotate(360deg); } }\n"
-                    f"    {_css}\n"
+                    f"    {safe_css}\n"
                     "  </style>\n"
                     "</head>\n<body>\n"
-                    "  <div id=\"root\">\n"
+                    "  <div id=\"root\" data-loading=\"1\">\n"
                     "    <div style=\"display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;background:#090d16;color:#94a3b8;font-family:system-ui,-apple-system,sans-serif;\">\n"
                     "      <div style=\"width:36px;height:36px;border:3px solid rgba(226,160,63,0.2);border-top-color:#e2a03f;border-radius:50%;animation:studio-spin 0.8s linear infinite;margin-bottom:14px;\"></div>\n"
                     "      <div style=\"font-size:14px;font-weight:700;color:#f1f5f9;\">Loading Live Preview...</div>\n"
                     "      <div style=\"font-size:12px;color:#64748b;margin-top:4px;\">Mounting React components</div>\n"
                     "    </div>\n"
                     "  </div>\n"
-                    "  <script type=\"text/babel\" data-presets=\"react,typescript\" data-filename=\"app.tsx\">\n"
+                    "  <script type=\"text/plain\" id=\"studio-react-runtime-preamble\">\n"
                     "    // 1. Environment & Node Globals\n"
                     "    window.process = window.process || { env: { NODE_ENV: 'production' } };\n"
                     "    window.global = window;\n"
                     "    window._components = window._components || {};\n"
+                    "    window.__STUDIO_IMPORT_META__ = { env: { MODE: 'production', DEV: false, PROD: true, BASE_URL: '/', VITE_API_URL: '' }, url: window.location.href, hot: undefined };\n"
                     "\n"
-                    "    // 1b. Mock API & Fetch Interceptor (prevents unauthenticated 401 redirects in preview runner)\n"
+                    "    // 1b. Full-Stack Backend API Bridge (routes /api/... & localhost:8000/api/... to live per-template sandbox)\n"
+                    f"    const _PREVIEW_BACKEND_URL = '/api/v1/preview/live/{template_id}/backend-api';\n"
+                    "    function _resolveBackendApiUrl(rawUrl) {\n"
+                    "      const s = String(rawUrl || '').trim();\n"
+                    "      if (!s) return null;\n"
+                    "      if (s.startsWith('/api/v1/preview/')) return null;\n"
+                    "      if (s.startsWith('/api/')) return _PREVIEW_BACKEND_URL + s.slice(4);\n"
+                    "      const m = s.match(/^https?:\\/\\/(?:localhost|127\\.0\\.0\\.1)(?::\\d+)?(\\/api\\/.*)$/i);\n"
+                    "      if (m) return _PREVIEW_BACKEND_URL + m[1].slice(4);\n"
+                    "      const mRoot = s.match(/^https?:\\/\\/(?:localhost|127\\.0\\.0\\.1):8000(\\/.*)$/i);\n"
+                    "      if (mRoot && !mRoot[1].startsWith('/api/v1/preview/')) return _PREVIEW_BACKEND_URL + mRoot[1];\n"
+                    "      return null;\n"
+                    "    }\n"
                     "    const _origFetch = window.fetch;\n"
                     "    window.fetch = async function(url, opts) {\n"
+                    "      const bridged = _resolveBackendApiUrl(url);\n"
+                    "      if (bridged) {\n"
+                    "        return await _origFetch(bridged, opts);\n"
+                    "      }\n"
                     "      const s = String(url || '');\n"
                     "      if (s.includes('/auth/me') || s.includes('/me')) {\n"
                     "        return new Response(JSON.stringify({\n"
                     "          id: 'demo-user',\n"
                     "          username: 'DemoUser',\n"
                     "          email: 'user@example.com',\n"
-                    "          platform: 'google',\n"
-                    "          guardian_email: 'guardian@example.com'\n"
-                    "        }), { status: 200, headers: { 'Content-Type': 'application/json' } });\n"
-                    "      }\n"
-                    "      if (s.includes('/get-guardian')) {\n"
-                    "        return new Response(JSON.stringify({ guardian_email: 'guardian@example.com' }), { status: 200, headers: { 'Content-Type': 'application/json' } });\n"
-                    "      }\n"
-                    "      if (s.includes('/analyze') || s.includes('/api/')) {\n"
-                    "        return new Response(JSON.stringify({\n"
-                    "          ok: true,\n"
-                    "          ml_label: 'LOW',\n"
-                    "          suicide_risk: 0.05,\n"
-                    "          threat_risk: 0.08,\n"
-                    "          sentiment: 'Positive & Safe',\n"
-                    "          crisis_keywords: [],\n"
-                    "          model_type: 'Standard Transformer Ensemble'\n"
+                    "          platform: 'google'\n"
                     "        }), { status: 200, headers: { 'Content-Type': 'application/json' } });\n"
                     "      }\n"
                     "      try {\n"
@@ -6309,35 +6808,122 @@ async def serve_live_preview(
                     "    });\n"
                     "    const AnimatePresence = function(props) { return (props && props.children) ? props.children : null; };\n"
                     "\n"
-                    "    // 4. React Router DOM Universal Mocks\n"
+                    "    // 4. React Router DOM Universal Reactive Mocks + Preview Image & Link Guards\n"
+                    f"    const _PREVIEW_BASE = '/api/v1/preview/live/{template_id}/';\n"
+                    "    function _resolvePreviewAssetSrc(raw) {\n"
+                    "      if (!raw || typeof raw !== 'string') return raw;\n"
+                    "      const s = raw.trim();\n"
+                    "      if (!s || s.startsWith('http://') || s.startsWith('https://') || s.startsWith('data:') || s.startsWith('blob:') || s.startsWith('/api/')) return s;\n"
+                    "      if (s.startsWith('./')) return _PREVIEW_BASE + s.slice(2);\n"
+                    "      if (s.startsWith('/')) return _PREVIEW_BASE + s.slice(1);\n"
+                    "      if (/\\.(png|jpe?g|webp|svg|gif|ico|avif|mp4|webm)(\\?.*)?$/i.test(s) || s.startsWith('assets/') || s.startsWith('images/') || s.startsWith('img/')) {\n"
+                    "        return _PREVIEW_BASE + s;\n"
+                    "      }\n"
+                    "      return s;\n"
+                    "    }\n"
+                    "    (function() {\n"
+                    "      function patchImgs(rootEl) {\n"
+                    "        if (!rootEl || !rootEl.querySelectorAll) return;\n"
+                    "        var imgs = rootEl.querySelectorAll('img[src]');\n"
+                    "        for (var i = 0; i < imgs.length; i++) {\n"
+                    "          var raw = imgs[i].getAttribute('src');\n"
+                    "          var fixed = _resolvePreviewAssetSrc(raw);\n"
+                    "          if (fixed && fixed !== raw) imgs[i].setAttribute('src', fixed);\n"
+                    "        }\n"
+                    "      }\n"
+                    "      var obs = new MutationObserver(function(muts) {\n"
+                    "        for (var i = 0; i < muts.length; i++) {\n"
+                    "          patchImgs(muts[i].target);\n"
+                    "          if (muts[i].addedNodes) {\n"
+                    "            for (var j = 0; j < muts[i].addedNodes.length; j++) {\n"
+                    "              patchImgs(muts[i].addedNodes[j]);\n"
+                    "            }\n"
+                    "          }\n"
+                    "        }\n"
+                    "      });\n"
+                    "      if (document.body) obs.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['src'] });\n"
+                    "      setTimeout(function() { patchImgs(document.body); }, 50);\n"
+                    "    })();\n"
+                    "    const _RouterCtx = createContext({ path: '/', navigate: function() {} });\n"
+                    "    function _normRoute(to) {\n"
+                    "      if (!to) return '/';\n"
+                    "      const s = String(to).replace(/^#/, '');\n"
+                    "      return s.startsWith('/') ? s : '/' + s;\n"
+                    "    }\n"
+                    "    window.__studioNavigate = function(to) {\n"
+                    "      const next = _normRoute(to);\n"
+                    "      window.location.hash = '#' + next;\n"
+                    "      window.dispatchEvent(new HashChangeEvent('hashchange'));\n"
+                    "      window.scrollTo({ top: 0, behavior: 'smooth' });\n"
+                    "    };\n"
+                    "    document.addEventListener('click', function(e) {\n"
+                    "      const a = e.target && e.target.closest ? e.target.closest('a[href]') : null;\n"
+                    "      if (!a) return;\n"
+                    "      const href = (a.getAttribute('href') || '').trim();\n"
+                    "      if (!href || href === '#') { e.preventDefault(); return; }\n"
+                    "      if (href.startsWith('mailto:') || href.startsWith('tel:') || href.startsWith('http://') || href.startsWith('https://')) return;\n"
+                    "      if (href.startsWith('/api/')) return;\n"
+                    "      if (href.startsWith('#')) {\n"
+                    "        const id = href.slice(1).replace(/^\\//, '');\n"
+                    "        const el = id ? document.getElementById(id) : null;\n"
+                    "        if (el) { e.preventDefault(); el.scrollIntoView({ behavior: 'smooth', block: 'start' }); }\n"
+                    "        return;\n"
+                    "      }\n"
+                    "      e.preventDefault();\n"
+                    "      window.__studioNavigate(href.replace(/\\.html$/i, ''));\n"
+                    "    }, true);\n"
                     "    const Link = React.forwardRef(function(props, ref) {\n"
                     "      const p = props || {};\n"
+                    "      const target = p.to || p.href || '#';\n"
                     "      const rest = {};\n"
-                    "      for (const k in p) { if (k !== 'to' && k !== 'href') rest[k] = p[k]; }\n"
+                    "      for (const k in p) { if (k !== 'to' && k !== 'href' && k !== 'onClick') rest[k] = p[k]; }\n"
                     "      rest.ref = ref;\n"
-                    "      rest.href = p.to || p.href || '#';\n"
+                    "      rest.href = (typeof target === 'string' && !target.startsWith('#') && !target.startsWith('http')) ? ('#' + _normRoute(target)) : target;\n"
+                    "      rest.onClick = function(e) {\n"
+                    "        if (typeof p.onClick === 'function') p.onClick(e);\n"
+                    "        if (!e.defaultPrevented && typeof target === 'string' && !target.startsWith('http')) {\n"
+                    "          e.preventDefault();\n"
+                    "          window.__studioNavigate(target);\n"
+                    "        }\n"
+                    "      };\n"
                     "      return React.createElement('a', rest, p.children);\n"
                     "    });\n"
                     "    const NavLink = Link;\n"
                     "    const useNavigate = function() {\n"
-                    "      return function(to) { if (typeof to === 'string') window.location.hash = to; };\n"
+                    "      return function(to) { if (typeof to === 'string') window.__studioNavigate(to); };\n"
                     "    };\n"
                     "    const useLocation = function() {\n"
-                    "      return { pathname: window.location.pathname, search: window.location.search, hash: window.location.hash, state: null };\n"
+                    "      const ctx = useContext(_RouterCtx);\n"
+                    "      return { pathname: (ctx && ctx.path) || '/', search: window.location.search, hash: window.location.hash, state: null };\n"
                     "    };\n"
                     "    const useParams = function() { return {}; };\n"
                     "    const useSearchParams = function() { return [new URLSearchParams(window.location.search), function() {}]; };\n"
-                    "    const BrowserRouter = function(props) { return (props && props.children) ? props.children : null; };\n"
+                    "    const BrowserRouter = function(props) {\n"
+                    "      const [path, setPath] = useState(function() {\n"
+                    "        const h = (window.location.hash || '').replace(/^#/, '');\n"
+                    "        return h ? _normRoute(h) : '/';\n"
+                    "      });\n"
+                    "      useEffect(function() {\n"
+                    "        const onHash = function() {\n"
+                    "          const h = (window.location.hash || '').replace(/^#/, '');\n"
+                    "          setPath(h ? _normRoute(h) : '/');\n"
+                    "        };\n"
+                    "        window.addEventListener('hashchange', onHash);\n"
+                    "        return function() { window.removeEventListener('hashchange', onHash); };\n"
+                    "      }, []);\n"
+                    "      return React.createElement(_RouterCtx.Provider, { value: { path: path, navigate: window.__studioNavigate } }, (props && props.children) ? props.children : null);\n"
+                    "    };\n"
                     "    const Router = BrowserRouter;\n"
                     "    const Routes = function(props) {\n"
+                    "      const ctx = useContext(_RouterCtx);\n"
                     "      if (!props || !props.children) return null;\n"
                     "      const children = React.Children.toArray(props.children);\n"
-                    "      const hash = (window.location.hash || '').replace('#', '').toLowerCase().replace(/^\\//, '');\n"
-                    "      if (hash) {\n"
+                    "      const current = ((ctx && ctx.path) || (window.location.hash || '').replace(/^#/, '') || '/').toLowerCase().replace(/^\\//, '');\n"
+                    "      if (current) {\n"
                     "        for (let i = 0; i < children.length; i++) {\n"
                     "          const r = children[i];\n"
                     "          const p = (r && r.props && r.props.path || '').toLowerCase().replace(/^\\//, '');\n"
-                    "          if (p === hash) return r;\n"
+                    "          if (p && p === current) return r;\n"
                     "        }\n"
                     "      }\n"
                     "      for (let i = 0; i < children.length; i++) {\n"
@@ -6355,6 +6941,7 @@ async def serve_live_preview(
                     "      const p = props || {};\n"
                     "      const rest = Object.assign({}, p);\n"
                     "      delete rest.priority; delete rest.fill;\n"
+                    "      if (rest.src) rest.src = _resolvePreviewAssetSrc(rest.src);\n"
                     "      rest.ref = ref;\n"
                     "      return React.createElement('img', rest);\n"
                     "    });\n"
@@ -6398,10 +6985,49 @@ async def serve_live_preview(
                     "      };\n"
                     "    }\n"
                     "    const confetti = function() {};\n"
-                    "    const axios = {\n"
-                    "      get: function() { return Promise.resolve({ data: {} }); },\n"
-                    "      post: function() { return Promise.resolve({ data: {} }); }\n"
-                    "    };\n"
+                    "    function _createAxiosInstance(baseCfg) {\n"
+                    "      var cfgBase = (baseCfg && baseCfg.baseURL) ? String(baseCfg.baseURL).replace(/\\/+$/, '') : '';\n"
+                    "      var doReq = async function(method, urlOrCfg, dataOrCfg, maybeCfg) {\n"
+                    "        var reqCfg = typeof urlOrCfg === 'object' ? Object.assign({}, urlOrCfg) : Object.assign({ url: urlOrCfg, method: method }, maybeCfg || (method === 'GET' || method === 'DELETE' || method === 'HEAD' ? dataOrCfg : { data: dataOrCfg }) || {});\n"
+                    "        var m = (reqCfg.method || method || 'GET').toUpperCase();\n"
+                    "        var rawPath = String(reqCfg.url || '');\n"
+                    "        var fullUrl = /^https?:\\/\\//i.test(rawPath) ? rawPath : (cfgBase ? cfgBase + (rawPath.startsWith('/') ? rawPath : '/' + rawPath) : rawPath);\n"
+                    "        var bridged = _resolveBackendApiUrl(fullUrl) || _resolveBackendApiUrl('/api/' + rawPath.replace(/^\\//, ''));\n"
+                    "        if (bridged) {\n"
+                    "          var fetchOpts = { method: m, headers: Object.assign({ 'Content-Type': 'application/json' }, reqCfg.headers || {}) };\n"
+                    "          if (m !== 'GET' && m !== 'HEAD' && reqCfg.data !== undefined) {\n"
+                    "            fetchOpts.body = typeof reqCfg.data === 'string' ? reqCfg.data : JSON.stringify(reqCfg.data);\n"
+                    "          }\n"
+                    "          var resp = await _origFetch(bridged, fetchOpts);\n"
+                    "          var parsed = {};\n"
+                    "          try { parsed = await resp.json(); } catch (_) {}\n"
+                    "          if (!resp.ok) { var err = new Error('Request failed with status ' + resp.status); err.response = { status: resp.status, data: parsed }; throw err; }\n"
+                    "          return { data: parsed, status: resp.status, statusText: resp.statusText || 'OK', headers: {}, config: reqCfg };\n"
+                    "        }\n"
+                    "        return { data: {}, status: 200, statusText: 'OK', headers: {}, config: reqCfg };\n"
+                    "      };\n"
+                    "      var inst = function(cfg) { return doReq((cfg && cfg.method) || 'GET', cfg); };\n"
+                    "      inst.defaults = Object.assign({ headers: { common: {}, get: {}, post: {} } }, baseCfg || {});\n"
+                    "      inst.interceptors = {\n"
+                    "        request: { use: function() { return 0; }, eject: function() {} },\n"
+                    "        response: { use: function() { return 0; }, eject: function() {} }\n"
+                    "      };\n"
+                    "      inst.get = function(u, c) { return doReq('GET', u, c); };\n"
+                    "      inst.post = function(u, d, c) { return doReq('POST', u, d, c); };\n"
+                    "      inst.put = function(u, d, c) { return doReq('PUT', u, d, c); };\n"
+                    "      inst.patch = function(u, d, c) { return doReq('PATCH', u, d, c); };\n"
+                    "      inst.delete = function(u, c) { return doReq('DELETE', u, c); };\n"
+                    "      inst.head = function(u, c) { return doReq('HEAD', u, c); };\n"
+                    "      inst.options = function(u, c) { return doReq('OPTIONS', u, c); };\n"
+                    "      inst.request = function(c) { return doReq((c && c.method) || 'GET', c); };\n"
+                    "      inst.create = function(cfg) { return _createAxiosInstance(cfg); };\n"
+                    "      inst.isCancel = function() { return false; };\n"
+                    "      inst.CancelToken = { source: function() { return { token: {}, cancel: function() {} }; } };\n"
+                    "      inst.all = function(arr) { return Promise.all(arr || []); };\n"
+                    "      inst.spread = function(cb) { return function(arr) { return cb.apply(null, arr); }; };\n"
+                    "      return inst;\n"
+                    "    }\n"
+                    "    const axios = _createAxiosInstance();\n"
                     "\n"
                     "    // 7. Universal CommonJS require shim\n"
                     "    window.require = function(mod) {\n"
@@ -6412,6 +7038,7 @@ async def serve_live_preview(
                     "      if (mod === 'react-router-dom' || mod === 'react-router') return { Link, NavLink, useNavigate, useLocation, useParams, useSearchParams, BrowserRouter, Routes, Route, Outlet };\n"
                     "      if (mod === 'clsx' || mod === '@/lib/utils' || mod === 'tailwind-merge') return { cn, clsx, twMerge, default: cn };\n"
                     "      if (mod === 'class-variance-authority') return { cva };\n"
+                    "      if (mod === 'axios') return axios;\n"
                     "      return {};\n"
                     "    };\n"
                     "\n"
@@ -6465,17 +7092,21 @@ async def serve_live_preview(
                     "\n"
                     "    // 7. Auto-declare used tags so no missing imports crash Babel\n"
                     f"    {fallback_declarations}\n"
-                    "\n"
-                    "    // 8. Bundled Component Code\n"
-                    f"    {full_bundled_jsx}\n"
-                    "\n"
+                    "  </script>\n"
+                    "  <script type=\"text/plain\" id=\"studio-react-full-source\">\n"
+                    f"    {safe_bundled_jsx}\n"
+                    "  </script>\n"
+                    "  <script type=\"text/plain\" id=\"studio-react-primary-source\">\n"
+                    f"    {safe_primary_only_jsx}\n"
+                    "  </script>\n"
+                    "  <script type=\"text/plain\" id=\"studio-react-mount\">\n"
                     "    // 9. Verified Mount\n"
                     "    try {\n"
                     "      const container = document.getElementById('root');\n"
+                    "      container.removeAttribute('data-loading');\n"
                     "      const reactRoot = ReactDOM.createRoot(container);\n"
                     f"      let targetComp = (typeof PageComponent !== 'undefined') ? PageComponent : ((typeof {comp_name} !== 'undefined') ? {comp_name} : (typeof App !== 'undefined' ? App : null));\n"
                     "      if (!targetComp) {\n"
-                    "        // Fallback: look for any defined component function\n"
                     "        const keys = Object.keys(window).filter(k => /^[A-Z][a-zA-Z0-9]+$/.test(k) && typeof window[k] === 'function');\n"
                     "        if (keys.length > 0) targetComp = window[keys[0]];\n"
                     "      }\n"
@@ -6486,14 +7117,55 @@ async def serve_live_preview(
                     "      }\n"
                     "    } catch (e) {\n"
                     "      console.error('React mount error:', e);\n"
-                    "      const root = document.getElementById('root');\n"
-                    "      if (root) {\n"
-                    "        root.innerHTML = '<div style=\"padding:2rem;font-family:sans-serif;color:#f87171;\"><h3>React Preview Ready</h3><p>' + (e && e.message || 'Rendered') + '</p></div>';\n"
-                    "      }\n"
+                    "      window.__studioRenderError(e && e.message || 'React mount error');\n"
                     "    }\n"
                     "\n"
                     "    // 10. Live Editor Synchronization Listener (Updates React DOM in real-time)\n"
                     f"    {get_studio_live_sync_js()}\n"
+                    "  </script>\n"
+                    "  <script>\n"
+                    "    (function() {\n"
+                    "      function loadScript(src) {\n"
+                    "        return new Promise(function(resolve, reject) {\n"
+                    "          var s = document.createElement('script');\n"
+                    "          s.src = src;\n"
+                    "          s.onload = resolve;\n"
+                    "          s.onerror = function() { reject(new Error('Failed to load ' + src)); };\n"
+                    "          document.head.appendChild(s);\n"
+                    "        });\n"
+                    "      }\n"
+                    "      async function ensureDeps() {\n"
+                    "        if (!window.React) await loadScript('https://cdn.jsdelivr.net/npm/react@18/umd/react.production.min.js');\n"
+                    "        if (!window.ReactDOM) await loadScript('https://cdn.jsdelivr.net/npm/react-dom@18/umd/react-dom.production.min.js');\n"
+                    "        if (!window.Babel) await loadScript('https://cdn.jsdelivr.net/npm/@babel/standalone@7.24.0/babel.min.js');\n"
+                    "        window.react = window.React;\n"
+                    "      }\n"
+                    "      async function bootReactPreview() {\n"
+                    "        try {\n"
+                    "          await ensureDeps();\n"
+                    "          var preamble = (document.getElementById('studio-react-runtime-preamble') || {}).textContent || '';\n"
+                    "          var fullSrc = (document.getElementById('studio-react-full-source') || {}).textContent || '';\n"
+                    "          var primarySrc = (document.getElementById('studio-react-primary-source') || {}).textContent || '';\n"
+                    "          var mountSrc = (document.getElementById('studio-react-mount') || {}).textContent || '';\n"
+                    "          var compiled = null;\n"
+                    "          try {\n"
+                    "            compiled = window.Babel.transform(preamble + '\\n' + fullSrc + '\\n' + mountSrc, { presets: ['react', 'typescript'], filename: 'app.tsx' }).code;\n"
+                    "          } catch (bundleErr) {\n"
+                    "            console.warn('Full bundle Babel transform failed, retrying primary component:', bundleErr);\n"
+                    "            compiled = window.Babel.transform(preamble + '\\n' + primarySrc + '\\n' + mountSrc, { presets: ['react', 'typescript'], filename: 'app.tsx' }).code;\n"
+                    "          }\n"
+                    "          (0, eval)(compiled);\n"
+                    "        } catch (err) {\n"
+                    "          console.error('React preview boot failed:', err);\n"
+                    "          window.__studioRenderError(err && err.message ? err.message : 'Unable to compile React preview.');\n"
+                    "        }\n"
+                    "      }\n"
+                    "      if (document.readyState === 'loading') {\n"
+                    "        document.addEventListener('DOMContentLoaded', bootReactPreview);\n"
+                    "      } else {\n"
+                    "        bootReactPreview();\n"
+                    "      }\n"
+                    "    })();\n"
                     "  </script>\n"
                     f"  {watermark_payload}\n"
                     "</body>\n</html>"

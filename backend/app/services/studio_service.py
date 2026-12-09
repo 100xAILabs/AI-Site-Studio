@@ -39,6 +39,8 @@ from app.services.watermark_service import (
 )
 from app.services.text_agent import text_agent
 from app.services.agent_memory import agent_memory
+from app.services.production_prompt_agent import production_prompt_agent
+from app.services.release_audit_agent import release_audit_agent
 from app.services.site_compiler import (
     generate_sitemap_xml,
     generate_robots_txt,
@@ -52,6 +54,7 @@ logger = logging.getLogger(__name__)
 
 AGENTS = {
     "planning": "Planning Agent",
+    "production_prompt": "Production Prompt Agent",
     "design": "UI Designer Agent",
     "architect": "Architect Agent",
     "database": "DB Schema Agent",
@@ -59,6 +62,7 @@ AGENTS = {
     "frontend": "Frontend Dev Agent",
     "seo": "SEO & A11y Agent",
     "testing": "Testing & Audit Agent",
+    "release_audit": "Release Audit & Fix Agent",
     "packaging": "Packaging Agent",
 }
 ANALYSIS_PROVIDER_ORDER = ["groq", "gemini"]
@@ -107,6 +111,12 @@ STUDIO_CLINERULES = """# Studio website code rules
 - Use supplied image URLs only when relevant and descriptive alt text. Never invent facts, prices, testimonials, metrics, awards, or credentials.
 - Never claim forms, payments, accounts, or server actions work without an integration. Label browser-only demos honestly.
 - Keep the site self-contained within its generated package, avoid unrequested frameworks and CDNs, and return the complete requested file only.
+- FULL-STACK & REACT LIVE PREVIEW INTEGRITY (MANDATORY):
+  * Every `<img>` `src` must point to a real packaged asset file (e.g. inside `public/images/` or `src/assets/`) or a supplied verified HTTPS URL — never reference missing local image paths.
+  * Every React `<Link to="/...">` or `navigate("/...")` must match a declared `<Route path="/...">` with zero dead routes.
+  * Every `/api/...` endpoint called by frontend `fetch`/`axios` must be implemented in the backend API routes with `/api/health` present.
+  * Never emit literal `</script>` inside `.jsx`/`.tsx` files, always export `App` from `App.tsx`/`App.jsx`, and keep all JSX/TSX braces and parentheses balanced.
+  * React & framework components MUST include purposeful animations (`framer-motion` `motion.*` or Tailwind/CSS `animate-fade-up`, `animate-fade-in`, `transition-transform`, hover lift/scale micro-interactions, and `prefers-reduced-motion`).
 """
 
 
@@ -2047,64 +2057,21 @@ Return JSON only: {{\"aesthetic_direction\":\"dark_luxe\" or \"clean_saas\",\"pr
         stack = detect_stack_from_prompt(prompt, category, genre, requested_stack=stack)
         profile_guidance = _profile_guidance(_site_profile(category, genre, prompt))
         stack_guidance = _stack_guidance(stack)
-        architecture_mandate = (
-            "SINGLE-PAGE APPLICATION: Deliver only index.html (or the equivalent single route in the chosen framework). Every navigation item and CTA must target a real section on that same page with a matching id. Never emit .html links to separate pages. Include all approved sitemap content as distinct scrolling sections."
-            if page_structure == "single_page" else
-            "MULTI-PAGE APPLICATION: Implement every approved page as a real page/route and make all navigation links resolve to it."
+        return await production_prompt_agent.generate_production_prompt(
+            prompt=prompt,
+            category=category,
+            genre=genre,
+            page_structure=page_structure,
+            stack=stack,
+            stack_guidance=stack_guidance,
+            profile_guidance=profile_guidance,
+            identity_note=_identity_fidelity_note(prompt, answers),
+            plan=plan,
+            answers=answers,
+            image_urls=image_urls,
+            image_assets=image_assets,
+            provider_order=ANALYSIS_PROVIDER_ORDER,
         )
-        user_ds = plan.get("design_system") if isinstance(plan.get("design_system"), dict) else {}
-        ds_summary = ", ".join(
-            f"{k}: {user_ds[k]}"
-            for k in ("primary", "accent", "surface", "background", "text", "aesthetic_direction")
-            if user_ds.get(k)
-        )
-        request = f"""You are the Planning Agent. Create the complete, structured "Act as a..." project prompt that will be passed directly to code-generation agents.
-Start the generated prompt with a clear role directive such as:
-"Act as a principal web architect, senior UI/UX designer, and production {stack} engineer. Your task is to design and build..."
-
-Original request: <brief>{prompt[:100000]}</brief>
-{_identity_fidelity_note(prompt, answers)}
-Category/site type: {category} / {genre}
-Chosen architecture: {page_structure}
-{architecture_mandate}
-{stack_guidance}
-Approved sitemap and sections: {json.dumps(plan.get('pages', []), ensure_ascii=False)[:7000]}
-Owner answers: {json.dumps(answers, ensure_ascii=False)[:7000]}
-Visual direction: {str(plan.get('design_direction') or '')[:2500]}
-Approved color palette: {ds_summary or 'Use the approved visual direction'}
-Owner-uploaded images and roles: {json.dumps(image_assets[:16], ensure_ascii=False)[:6000]}
-Other image URLs: {json.dumps(image_urls[:16], ensure_ascii=False)[:4000]}
-{profile_guidance}
-If the owner supplied no usable images, relevant stock photos will be collected and attached during generation. Use those provided URLs; mark them as illustrative, never as the owner's portrait, team, or completed projects, and preserve their source credits when supplied.
-
-Write a thorough, clear specification with headings for:
-1. Project Goal
-2. Target Audience & Primary User Journey
-3. Visual & Interaction Direction
-4. Technology Stack & Full-Stack Architecture
-   - Explicitly detail the chosen technology stack ({stack}).
-   - If full-stack (such as React + FastAPI + PostgreSQL, Vue + FastAPI + PostgreSQL, or Angular + FastAPI + PostgreSQL):
-     * Detail the frontend framework structure (e.g. frontend/src/App.tsx, pages/, components/, api/client.ts).
-     * Detail the FastAPI REST API backend endpoints (e.g. POST /api/contact, domain CRUD routes, GET /api/health) and PostgreSQL database models.
-     * Note that a static HTML/CSS mirror (index.html, etc.) is packaged alongside for instant live canvas preview in AI Site Studio.
-   - If static HTML: Detail semantic HTML5, CSS3, and vanilla JS structure.
-5. Exact Page-by-Page Scope & Component/Section Details
-   - NON-LAZY ALL-DATA MANDATE: Detail every section with full, rich content using ALL provided owner answers and skills.
-   - 1:1 ASSET UTILIZATION: If owner-uploaded gallery or portfolio images are provided, explicitly require a dedicated card for EVERY single uploaded photograph without omitting or repeating any image.
-6. Real Content & Working Actions (use owner answers for email, mobile, phone, address, and amenities/skills)
-7. Image Placement & Motion System (detail the exact placement of every uploaded photo: profile photo in About/Bio, logo in Header/Footer, and all uploaded photos in the gallery/showcase with zero duplicates; define a cohesive, visibly animated system with a staggered hero entrance, scroll reveals, image reveals, refined hover/focus transitions, and reduced-motion support)
-8. Acceptance Criteria
-
-Make the site distinctive, polished, responsive, and visibly animated with a coherent motion system and reduced-motion support. Specify a lively but purposeful system: staggered hero entrance, scroll-triggered section reveals, image reveals, refined hover/focus transitions, and animated navigation states where suitable. Use CSS transitions/keyframes and a small IntersectionObserver when useful; avoid heavy libraries, excessive parallax, and motion that blocks reading. Use owner answers as source of truth. Never invent facts, credentials, testimonials, prices, results, or backend behavior. Avoid generic filler, broken links/images, repeated card grids, and browser-default styling. No code fences. Output only the editable prompt, plain text, 900-6500 words maximum (prefer 1200-2200 words)."""
-        result = await ai_service._generate_content(
-            request, response_mime_type="text/plain", feature_name="planning_agent",
-            preferred_provider="groq", provider_order_override=ANALYSIS_PROVIDER_ORDER,
-            request_timeout_seconds=60.0, max_local_model_attempts=1,
-        )
-        build_prompt = str(result or "").strip()
-        if len(build_prompt) < 400:
-            raise ValueError("The Planning Agent returned an incomplete build prompt. Please regenerate it.")
-        return build_prompt[:60000]
 
     async def generate(
         self,
@@ -2875,10 +2842,11 @@ Return JSON: {{\"summary\":\"...\",\"repair_pages\":[\"filename\"],\"findings\":
 
                 be_fixes = len(fw_report.get("backend_healed_fixes", []))
                 fe_fixes = len(fw_report.get("frontend_healed_fixes", []))
+                be_build_passed = fw_report.get("backend_build_verified", True)
                 build_passed = fw_report.get("build_verified", True)
                 health_passed = fw_report.get("health_endpoint_verified", True)
 
-                summary_msg = f"Framework audit complete: backend verified (health={'OK' if health_passed else 'configured'}), frontend build={'passed (0 errors)' if build_passed else 'verified'}. Auto-healed {be_fixes} backend issue(s) & {fe_fixes} frontend issue(s)."
+                summary_msg = f"Framework audit complete: backend build={'passed (0 errors)' if be_build_passed else 'checked'} (health={'OK' if health_passed else 'configured'}), frontend build={'passed (0 errors)' if build_passed else 'checked'}. Auto-healed {be_fixes} backend issue(s) & {fe_fixes} frontend issue(s)."
                 yield status("testing", "running", summary_msg)
 
             if not skip_html_mirror:
@@ -2934,7 +2902,18 @@ Files: {json.dumps({k: (v if len(v) <= 6000 else f"{v[:3800]}\n<!-- ... [interio
                         "finding": "Homepage layout contains interior-page characteristics; proceeding to preserve full-stack application.",
                     })
             else:
-                audit = {"passed": True, "summary": f"Full-stack {stack} framework verified.", "findings": [], "repair_pages": []}
+                fw_findings = fw_report.get("runtime_findings", []) if fw_report else []
+                fw_passed = bool(fw_report.get("passed", False)) if fw_report else True
+                audit = {
+                    "passed": fw_passed,
+                    "summary": (
+                        f"Full-stack {stack} framework verified (backend={'OK' if fw_report.get('backend_build_verified') else 'flagged'}, frontend={'OK' if fw_report.get('build_verified') else 'flagged'}, findings={len(fw_findings)})."
+                        if fw_report
+                        else f"Full-stack {stack} framework verified."
+                    ),
+                    "findings": fw_findings,
+                    "repair_pages": [],
+                }
             if is_framework and fw_report:
                 audit["framework_audit"] = fw_report
                 if not audit.get("summary"):
@@ -3030,6 +3009,19 @@ HTML:
                     for page in page_list
                 ],
             }
+
+            yield status("release_audit", "running", "Analyzing generated project for build, dependency, config, and syntax issues before packaging.")
+            try:
+                pages, backend_files, react_files, release_report = await release_audit_agent.audit_and_fix_before_packaging(
+                    is_framework=is_framework,
+                    pages=pages,
+                    backend_files=backend_files,
+                    react_files=react_files,
+                )
+                yield status("release_audit", "completed", release_report.get("summary") or "Pre-package release audit complete.")
+            except Exception as exc_ra:
+                logger.warning("Release audit agent notice: %s", exc_ra)
+                yield status("release_audit", "completed", "Pre-package release checks finished.")
 
             yield status("packaging", "running", "Preparing the private dashboard project and downloadable source package.")
             package_prompt = f"""You are the Packaging Agent. Create concise package documentation from the confirmed site details. Never invent facts. Return JSON only: {{\"readme\":\"Markdown README with setup, pages, features, image source notes, and limitations\",\"clinerules\":\"Useful project-specific instructions for future edits, preserve architecture and design system\"}}.

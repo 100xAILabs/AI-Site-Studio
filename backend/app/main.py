@@ -234,6 +234,29 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
         print(f"[DemoSession] Startup check notice: {e_demo}")
 
+    # Recover orphaned in-progress deployments left in 'building'/'queued' by a server restart
+    try:
+        from app.core.database import AsyncSessionLocal
+        from app.models.deployment import Deployment
+        from sqlalchemy import select
+        from datetime import datetime, timezone
+
+        async with AsyncSessionLocal() as session:
+            stale_res = await session.execute(
+                select(Deployment).where(Deployment.status.in_(["building", "queued"]))
+            )
+            stale_deps = stale_res.scalars().all()
+            if stale_deps:
+                now_str = datetime.now(timezone.utc).strftime("%H:%M:%S")
+                for dep in stale_deps:
+                    dep.status = "failed"
+                    dep.health_status = "unhealthy"
+                    dep.logs = (dep.logs or "").rstrip() + f"\n[{now_str}] [ERROR] Build interrupted by server restart. Click Redeploy or Auto-Heal to rebuild."
+                await session.commit()
+                print(f"🧹 [Deployments] Marked {len(stale_deps)} interrupted deployment(s) as failed on server startup.")
+    except Exception as e_dep_cleanup:
+        print(f"[Deployments] Startup cleanup notice: {e_dep_cleanup}")
+
 
 
     # Warm up Ultra-Fast In-Memory Catalog Engine in the background

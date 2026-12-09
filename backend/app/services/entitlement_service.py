@@ -80,6 +80,7 @@ class EntitlementService:
                         sub.plan_id = "free"
                         sub.status = "expired"
                         self.db.add(sub)
+                    await sync_extreme_seller_templates(self.db, user)
                     await self.db.flush()
 
         if not sub:
@@ -130,6 +131,7 @@ class EntitlementService:
                     sub.status = "expired"
                     self.db.add(user)
                     self.db.add(sub)
+                    await sync_extreme_seller_templates(self.db, user)
                     await self.db.flush()
 
         plan_cfg = get_plan_config(plan_id)
@@ -758,4 +760,62 @@ class EntitlementService:
             metadata={"autonomous": True},
         )
         await self.db.flush()
+
+
+EXTREME_PAUSE_REASON = "Paused: Extreme subscription inactive. Reactivate Extreme to restore listing."
+
+
+async def sync_extreme_seller_templates(db: AsyncSession, user: User) -> int:
+    """
+    Block (suspend, never delete) Extreme seller marketplace/storefront templates when
+    their Extreme subscription is inactive/cancelled, and restore them to PUBLISHED
+    when Extreme is reactivated.
+    """
+    from app.models.template import Template, TemplateStatus
+
+    tier = str(getattr(user, "subscription_tier", "free") or "free").lower()
+    role = str(getattr(user, "role", "") or "").lower()
+    is_extreme = (
+        role in ("admin", "super_admin")
+        or bool(getattr(user, "is_extreme_subscriber", False))
+        or tier in ("extreme", "agency", "enterprise")
+    )
+
+    changed = 0
+    if not is_extreme:
+        stmt = select(Template).where(
+            Template.seller_id == user.id,
+            Template.is_deleted.is_(False),
+            Template.status == TemplateStatus.PUBLISHED,
+        )
+        res = await db.execute(stmt)
+        for tmpl in res.scalars().all():
+            tags = [str(t).lower() for t in (tmpl.tags or [])]
+            if tmpl.is_marketplace or "retailed" in tags or "extreme-creator" in tags:
+                tmpl.status = TemplateStatus.SUSPENDED
+                tmpl.rejection_reason = EXTREME_PAUSE_REASON
+                db.add(tmpl)
+                changed += 1
+    else:
+        stmt = select(Template).where(
+            Template.seller_id == user.id,
+            Template.is_deleted.is_(False),
+            Template.status == TemplateStatus.SUSPENDED,
+        )
+        res = await db.execute(stmt)
+        for tmpl in res.scalars().all():
+            if str(tmpl.rejection_reason or "").startswith("Paused: Extreme subscription inactive"):
+                tmpl.status = TemplateStatus.PUBLISHED
+                tmpl.rejection_reason = None
+                db.add(tmpl)
+                changed += 1
+
+    if changed:
+        await db.flush()
+        try:
+            from app.services.fast_catalog import fast_catalog
+            fast_catalog.invalidate()
+        except Exception:
+            pass
+    return changed
 

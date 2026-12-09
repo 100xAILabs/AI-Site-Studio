@@ -51,6 +51,8 @@ class SubscriptionService:
             user.subscription_tier = "free"
             user.subscription_status = "active"
             user.ai_credits = max(0, user.purchased_ai_credits or 0)
+            from app.services.entitlement_service import sync_extreme_seller_templates
+            await sync_extreme_seller_templates(self.db, user)
             await self.db.commit()
             return {
                 "status": "completed",
@@ -323,6 +325,8 @@ class SubscriptionService:
         user_sub.payment_provider = provider
         user_sub.provider_subscription_id = provider_sub_id or user_sub.provider_subscription_id
         user_sub.status = "active"
+        from app.services.entitlement_service import sync_extreme_seller_templates
+        await sync_extreme_seller_templates(self.db, user)
         user_sub.current_period_start = now
         user_sub.current_period_end = now + timedelta(days=cycle_days)
         user_sub.next_billing_date = now + timedelta(days=cycle_days)

@@ -1323,12 +1323,16 @@ async def get_me(
 
     if user_updated:
         try:
-            from app.services.entitlement_service import EntitlementService
+            from app.services.entitlement_service import (
+                EntitlementService,
+                sync_extreme_seller_templates,
+            )
             ent_svc = EntitlementService(db)
             sub = await ent_svc.get_or_create_user_subscription(current_user)
             sub.plan_id = "free"
             sub.status = "expired"
             db.add(sub)
+            await sync_extreme_seller_templates(db, current_user)
         except Exception as e_sub:
             logger.warning(f"Failed to sync subscription record in /me: {e_sub}")
         db.add(current_user)
@@ -1859,6 +1863,8 @@ async def delete_my_account(
     current_user.subscription_tier = "free"
     current_user.subscription_status = "cancelled"
     current_user.subscription_expires_at = None
+    from app.services.entitlement_service import sync_extreme_seller_templates
+    await sync_extreme_seller_templates(db, current_user)
     current_user.auto_renew = False
     current_user.free_domain_claimed = False
     current_user.pro_auto_heal_deployment_id = None

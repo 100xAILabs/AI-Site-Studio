@@ -17,8 +17,10 @@ import {
   ExternalLink,
   Crown,
   Zap,
+  ImagePlus,
 } from "lucide-react";
 import { api } from "@/lib/api";
+import { API_BASE } from "@/lib/apiBase";
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import "./RetailTemplateModal.css";
@@ -58,6 +60,8 @@ export default function RetailTemplateModal({
 
   const [retailPrice, setRetailPrice] = useState("29");
   const [title, setTitle] = useState("");
+  const [thumbnailUrl, setThumbnailUrl] = useState("");
+  const [uploadingThumbnail, setUploadingThumbnail] = useState(false);
   const [categoryId, setCategoryId] = useState("");
   const [shortDesc, setShortDesc] = useState("");
   const [tags, setTags] = useState("");
@@ -91,12 +95,44 @@ export default function RetailTemplateModal({
         : "";
       setTags(initialTags || "modern, responsive, fast");
       setRetailPrice(template.price && Number(template.price) > 0 ? String(template.price) : "29");
+      setThumbnailUrl(template.thumbnail_url || "");
+      setUploadingThumbnail(false);
       setRetailedResult(null);
       setErrorMsg("");
     }
   }, [template, categories]);
 
   if (!isOpen || !template) return null;
+
+  const handleThumbnailUpload = async (event) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      setErrorMsg("Please select a valid image file (PNG, JPG, WEBP).");
+      return;
+    }
+    setUploadingThumbnail(true);
+    setErrorMsg("");
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const response = await fetch(`${API_BASE}/files/upload`, {
+        method: "POST",
+        headers: authToken ? { Authorization: `Bearer ${authToken}` } : {},
+        body: form,
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok || !result.url) {
+        throw new Error(result.detail || "Could not upload cover image.");
+      }
+      setThumbnailUrl(result.url);
+    } catch (err) {
+      setErrorMsg(err?.message || "Failed to upload cover image.");
+    } finally {
+      setUploadingThumbnail(false);
+      event.target.value = "";
+    }
+  };
 
   const handlePublish = async (e) => {
     e?.preventDefault();
@@ -127,6 +163,7 @@ export default function RetailTemplateModal({
         description: template.description || shortDesc.trim(),
         tags: cleanTags,
         industry: template.industry || "Technology",
+        thumbnail_url: thumbnailUrl.trim() || undefined,
       };
 
       const res = await api.post("/templates/retail", payload, authToken);
@@ -391,6 +428,43 @@ export default function RetailTemplateModal({
                 className="rtm-text-input"
                 placeholder="e.g. Apex Strategy - Modern Consulting SaaS"
               />
+            </div>
+
+            {/* Cover / Thumbnail Image Upload */}
+            <div className="rtm-field-group">
+              <label className="rtm-label">
+                <span>Template Cover Image</span>
+                <span className="rtm-label-sub">Upload your best screenshot or preview image</span>
+              </label>
+              <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3">
+                {thumbnailUrl && (
+                  <img
+                    src={thumbnailUrl}
+                    alt={title || "Template preview"}
+                    className="w-24 h-16 rounded-lg object-cover border border-white/15 shrink-0"
+                  />
+                )}
+                <div className="flex-1 w-full space-y-2">
+                  <label className="rtm-btn-secondary inline-flex items-center gap-2 cursor-pointer text-xs">
+                    {uploadingThumbnail ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ImagePlus className="w-3.5 h-3.5" />}
+                    <span>{uploadingThumbnail ? "Uploading image..." : "Upload Cover Image"}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      disabled={uploadingThumbnail}
+                      onChange={handleThumbnailUpload}
+                    />
+                  </label>
+                  <input
+                    type="url"
+                    value={thumbnailUrl}
+                    onChange={(e) => setThumbnailUrl(e.target.value)}
+                    className="rtm-text-input text-xs"
+                    placeholder="Or paste image URL (https://...)"
+                  />
+                </div>
+              </div>
             </div>
 
             {/* Category Selector */}

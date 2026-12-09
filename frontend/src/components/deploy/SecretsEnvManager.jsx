@@ -26,6 +26,30 @@ export default function SecretsEnvManager({
   const [envValues, setEnvValues] = useState({ ...initialEnv });
   const [showSecrets, setShowSecrets] = useState({});
   const [isExpanded, setIsExpanded] = useState(true);
+  const [customKey, setCustomKey] = useState("");
+  const [customValue, setCustomValue] = useState("");
+
+  const handleAddCustomVar = () => {
+    const cleanKey = customKey.trim().toUpperCase().replace(/[^A-Z0-9_]/g, "_");
+    if (!cleanKey) return;
+    handleChange(cleanKey, customValue);
+    if (!specs.some((s) => s.key === cleanKey)) {
+      setSpecs((prev) => [
+        ...prev,
+        {
+          key: cleanKey,
+          description: "Custom .env variable stored encrypted and scoped strictly to your deployment.",
+          provider_name: "Custom .env",
+          is_secret: true,
+          is_required: false,
+          has_default: false,
+          placeholder: `Enter ${cleanKey}...`,
+        },
+      ]);
+    }
+    setCustomKey("");
+    setCustomValue("");
+  };
 
   // Fetch detected environment requirements
   useEffect(() => {
@@ -124,14 +148,14 @@ export default function SecretsEnvManager({
           onClick={() => setIsExpanded(!isExpanded)}
           className="flex items-center gap-2 font-bold text-foreground hover:text-primary transition-colors cursor-pointer bg-transparent border-none p-0"
         >
-          <Shield className="w-4 h-4 text-[#dfb180]" />
+          <Shield className="w-4 h-4 text-[#f94406]" />
           <span>Environment &amp; Secrets Manager</span>
           {missingCount > 0 ? (
-            <span className="px-2 py-0.5 rounded-full bg-amber-500/10 border border-amber-500/30 text-[10px] text-amber-300 font-semibold">
+            <span className="px-2 py-0.5 rounded-full bg-amber-100 border border-amber-300 text-[10px] text-amber-800 font-bold">
               {missingCount} Missing Required
             </span>
           ) : (
-            <span className="px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-[10px] text-emerald-400 font-semibold flex items-center gap-1">
+            <span className="px-2 py-0.5 rounded-full bg-emerald-100 border border-emerald-300 text-[10px] text-emerald-800 font-bold flex items-center gap-1">
               <CheckCircle2 className="w-3 h-3" />
               <span>Ready</span>
             </span>
@@ -142,7 +166,7 @@ export default function SecretsEnvManager({
         <button
           type="button"
           onClick={handleApplyDefaults}
-          className="text-[10px] font-semibold text-[#dfb180] hover:underline flex items-center gap-1 bg-transparent border-none cursor-pointer"
+          className="text-[11px] font-bold text-[#c2410c] hover:text-[#9a3412] hover:underline flex items-center gap-1 bg-transparent border-none cursor-pointer"
           title="Fill safe development defaults into variables that support them"
         >
           <Sparkles className="w-3 h-3" />
@@ -177,12 +201,12 @@ export default function SecretsEnvManager({
                       {spec.key}
                     </span>
                     {spec.is_required && (
-                      <span className="text-[9px] px-1.5 py-0.2 rounded bg-red-500/20 text-red-300 font-semibold uppercase">
+                      <span className="text-[9px] px-1.5 py-0.5 rounded bg-rose-100 border border-rose-200 text-rose-700 font-bold uppercase">
                         Required
                       </span>
                     )}
                     {spec.has_default && (
-                      <span className="text-[9px] px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 font-semibold uppercase">
+                      <span className="text-[9px] px-1.5 py-0.5 rounded bg-emerald-100 border border-emerald-200 text-emerald-800 font-bold uppercase">
                         Default Available
                       </span>
                     )}
@@ -193,7 +217,7 @@ export default function SecretsEnvManager({
                       href={spec.provider_url}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="text-[10px] text-[#dfb180] hover:underline flex items-center gap-1 shrink-0"
+                      className="text-[11px] font-semibold text-[#c2410c] hover:text-[#9a3412] hover:underline flex items-center gap-1 shrink-0"
                     >
                       <span>Get key from {spec.provider_name}</span>
                       <ExternalLink className="w-2.5 h-2.5" />
@@ -226,14 +250,42 @@ export default function SecretsEnvManager({
                 </div>
 
                 {isMissing && (
-                  <div className="flex items-center gap-1 mt-1 text-[10px] text-amber-400">
-                    <AlertCircle className="w-3 h-3 shrink-0" />
+                  <div className="flex items-center gap-1 mt-1.5 text-[11px] font-semibold text-amber-800">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0 text-amber-700" />
                     <span>This credential is required to deploy this template.</span>
                   </div>
                 )}
               </div>
             );
           })}
+
+          {/* Add any custom .env key-value pair */}
+          <div className="p-3 rounded-lg bg-background/40 border border-dashed border-border/80 space-y-2">
+            <div className="text-[11px] font-semibold text-foreground">Add Custom .env Variable</div>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                value={customKey}
+                onChange={(e) => setCustomKey(e.target.value)}
+                placeholder="KEY_NAME (e.g. SMTP_PASSWORD)"
+                className="flex-1 px-2.5 py-1.5 rounded bg-background border border-border/80 focus:border-primary focus:outline-none text-foreground font-mono text-[11px]"
+              />
+              <input
+                type="password"
+                value={customValue}
+                onChange={(e) => setCustomValue(e.target.value)}
+                placeholder="Value (encrypted at rest)"
+                className="flex-1 px-2.5 py-1.5 rounded bg-background border border-border/80 focus:border-primary focus:outline-none text-foreground font-mono text-[11px]"
+              />
+              <button
+                type="button"
+                onClick={handleAddCustomVar}
+                className="px-3 py-1.5 rounded bg-primary text-primary-foreground text-[11px] font-semibold hover:opacity-90 cursor-pointer shrink-0"
+              >
+                + Add .env
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

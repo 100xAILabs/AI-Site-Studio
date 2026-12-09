@@ -48,6 +48,7 @@ import {
 } from "lucide-react";
 import { motion } from "framer-motion";
 import Navbar from "@/components/layout/Navbar";
+import SecretsEnvManager from "@/components/deploy/SecretsEnvManager";
 import { useAppAuth } from "@/lib/auth";
 import { api, API_URL } from "@/lib/api";
 import { toast } from "sonner";
@@ -505,6 +506,25 @@ export default function DeployedWebsiteDetailsPage() {
   const [error, setError] = useState(null);
   const [siteData, setSiteData] = useState(null);
   const [activeTab, setActiveTab] = useState("overview");
+  const [envDraft, setEnvDraft] = useState({});
+  const [savingEnv, setSavingEnv] = useState(false);
+
+  const handleSaveEnvVars = async () => {
+    if (!id || !authToken) return;
+    setSavingEnv(true);
+    try {
+      const res = await api.patch(`/deployments/${id}/env`, { env_vars: envDraft }, authToken);
+      if (res?.env_vars) {
+        setSiteData((prev) => (prev ? { ...prev, env_vars: res.env_vars } : prev));
+        setEnvDraft(res.env_vars);
+      }
+      toast.success("API keys & environment variables encrypted and saved privately.");
+    } catch (err) {
+      toast.error(err?.message || "Failed to save private environment variables.");
+    } finally {
+      setSavingEnv(false);
+    }
+  };
 
   // Live Canvas Viewport State
   const [canvasDevice, setCanvasDevice] = useState("desktop");
@@ -519,6 +539,7 @@ export default function DeployedWebsiteDetailsPage() {
   // Action / Mutation Loading States
   const [isHealing, setIsHealing] = useState(false);
   const [isRedeploying, setIsRedeploying] = useState(false);
+  const [isCancelling, setIsCancelling] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [copiedLogs, setCopiedLogs] = useState(false);
 
@@ -530,6 +551,39 @@ export default function DeployedWebsiteDetailsPage() {
   // Tracking Tag Modal State
   const [isTrackingModalOpen, setIsTrackingModalOpen] = useState(false);
   const [trackingTagInput, setTrackingTagInput] = useState("");
+  const [fixingChecklistId, setFixingChecklistId] = useState(null);
+
+  const handleFixChecklistItem = async (item) => {
+    if (!item) return;
+    if (item.action_type === "add_analytics") {
+      setIsTrackingModalOpen(true);
+      return;
+    }
+    if (item.action_type === "domain_setup") {
+      setActiveTab("domain");
+      return;
+    }
+    setFixingChecklistId(item.id);
+    try {
+      const token = await getToken();
+      const res = await api.post(
+        `/deployments/${deploymentId}/fix-checklist-item`,
+        { item_id: item.id },
+        token
+      );
+      toast.success(res?.message || `Fixed ${item.title} (-15 tokens)`);
+      await fetchDeploymentDetails(true);
+    } catch (err) {
+      if (err?.status === 402 || String(err?.message || "").toLowerCase().includes("credit")) {
+        toast.error(err?.message || "Insufficient AI tokens (15 tokens required).");
+        setIsTokenModalOpen(true);
+      } else {
+        toast.error(err?.message || `Failed to fix ${item.title}`);
+      }
+    } finally {
+      setFixingChecklistId(null);
+    }
+  };
 
   // Fetch Full Deployment Details
   const fetchDeploymentDetails = async (silent = false) => {
@@ -780,6 +834,22 @@ export default function DeployedWebsiteDetailsPage() {
     }
   };
 
+  // Cancel Deployment
+  const handleCancelDeployment = async () => {
+    if (isCancelling) return;
+    setIsCancelling(true);
+    try {
+      const token = await getToken();
+      await api.post(`/deployments/${deploymentId}/cancel`, {}, token);
+      toast.success("Deployment cancelled.");
+      fetchDeploymentDetails(true);
+    } catch (e) {
+      toast.error(e?.message || "Failed to cancel deployment.");
+    } finally {
+      setIsCancelling(false);
+    }
+  };
+
   // Purchase / Top-up AI Tokens via one-time checkout (no subscription required)
   const handleBuyTokensConfirm = () => {
     setTokenPurchasing(true);
@@ -901,6 +971,19 @@ export default function DeployedWebsiteDetailsPage() {
               <RefreshCw className={`w-3.5 h-3.5 ${isRedeploying ? "animate-spin" : ""}`} />
               <span>{isRedeploying ? "Redeploying..." : "Redeploy"}</span>
             </button>
+
+            {siteData?.status !== "cancelled" && (
+              <button
+                type="button"
+                onClick={handleCancelDeployment}
+                disabled={isCancelling}
+                className="deploy-btn-secondary border-rose-500/40 text-rose-400 hover:bg-rose-500/10"
+                title="Cancel and take this deployment offline"
+              >
+                <Pause className="w-3.5 h-3.5" />
+                <span>{isCancelling ? "Cancelling..." : "Cancel Deployment"}</span>
+              </button>
+            )}
 
             <a
               href={liveUrl}
@@ -1101,6 +1184,17 @@ export default function DeployedWebsiteDetailsPage() {
             <Globe className="w-4 h-4" />
             <span>Domain &amp; Renewal</span>
           </button>
+
+          {siteData?.is_owner !== false && (
+            <button
+              type="button"
+              onClick={() => setActiveTab("secrets")}
+              className={`deploy-tab-btn ${activeTab === "secrets" ? "active" : ""}`}
+            >
+              <Lock className="w-4 h-4" />
+              <span>Private API Keys</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -1891,6 +1985,43 @@ export default function DeployedWebsiteDetailsPage() {
           </div>
         )}
 
+        {/* ── TAB 7: PRIVATE API KEYS & ENVIRONMENT VARIABLES (OWNER ONLY) ─── */}
+        {activeTab === "secrets" && siteData?.is_owner !== false && (
+          <div className="deploy-tab-pane">
+            <div className="deploy-detail-card">
+              <div className="deploy-card-header">
+                <div className="deploy-card-title-wrap">
+                  <Lock className="w-4 h-4 text-[#f94406]" />
+                  <div>
+                    <h3 className="deploy-card-title">Private Payment &amp; API Keys</h3>
+                    <p className="deploy-card-sub">
+                      Encrypted at rest and strictly scoped to your account. Other users cannot view or access your keys.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleSaveEnvVars}
+                  disabled={savingEnv}
+                  className="inline-flex items-center gap-2 rounded-lg bg-[#f94406] px-4 py-2 text-xs font-semibold text-white hover:bg-[#e03d05] disabled:opacity-50"
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                  <span>{savingEnv ? "Encrypting & Saving..." : "Save Keys Securely"}</span>
+                </button>
+              </div>
+
+              <div className="mt-4">
+                <SecretsEnvManager
+                  templateId={siteData?.template?.id}
+                  stackKey={siteData?.framework?.framework}
+                  initialEnv={siteData?.env_vars || {}}
+                  onChange={(vals) => setEnvDraft(vals)}
+                />
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* ── TAB 7: LAUNCH CHECKLIST & MISSED ITEMS ───────────────────── */}
         {activeTab === "checklist" && (
           <div className="deploy-tab-pane">
@@ -1934,14 +2065,15 @@ export default function DeployedWebsiteDetailsPage() {
                       {item.status === "reminder" && (
                         <button
                           type="button"
-                          onClick={() => {
-                            if (item.action_type === "add_analytics") setIsTrackingModalOpen(true);
-                            else if (item.action_type === "domain_setup") setActiveTab("domain");
-                            else toast.info(`Configuring ${item.title}...`);
-                          }}
-                          className="deploy-check-action-btn"
+                          disabled={fixingChecklistId === item.id}
+                          onClick={() => handleFixChecklistItem(item)}
+                          className="deploy-check-action-btn disabled:opacity-60"
                         >
-                          {item.action_label || "Configure Now →"}
+                          {fixingChecklistId === item.id
+                            ? "Fixing (-15 tokens)..."
+                            : item.action_type === "domain_setup" || item.action_type === "add_analytics"
+                              ? (item.action_label || "Configure Now →")
+                              : `${item.action_label || "Auto-Fix Now →"} (-15 tokens)`}
                         </button>
                       )}
                     </div>

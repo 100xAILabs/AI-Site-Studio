@@ -442,12 +442,43 @@ DEBUGGING & REPAIR INSTRUCTIONS:
             logger.info(f"🔍 [AI Debugger] Identified {len(failing_files)} potentially failing file(s): {failing_files}")
 
             def run_build_check():
-                from app.services.studio_runtime import studio_runtime
-                return studio_runtime.run_project_build_sync(
-                    project_root,
-                    script_name=build_script_name,
-                    timeout_seconds=int(getattr(settings, "STUDIO_BUILD_TIMEOUT_SECONDS", 900)),
-                )
+                from types import SimpleNamespace
+                from app.services.studio_runtime import studio_runtime, StudioRuntimeError
+                try:
+                    return studio_runtime.run_project_build_sync(
+                        project_root,
+                        script_name=build_script_name,
+                        timeout_seconds=int(getattr(settings, "STUDIO_BUILD_TIMEOUT_SECONDS", 900)),
+                    )
+                except StudioRuntimeError:
+                    if getattr(settings, "ENVIRONMENT", "development").lower() == "production":
+                        raise
+                    import shutil
+                    import subprocess
+                    npm_bin = shutil.which("npm")
+                    if not npm_bin:
+                        raise
+                    bin_dir = os.path.join(project_root, "node_modules", ".bin")
+                    has_tsc = os.path.exists(os.path.join(bin_dir, "tsc")) or os.path.exists(os.path.join(bin_dir, "tsc.cmd"))
+                    has_vite = os.path.exists(os.path.join(bin_dir, "vite")) or os.path.exists(os.path.join(bin_dir, "vite.cmd"))
+                    if not os.path.isdir(os.path.join(project_root, "node_modules")) or (not has_tsc and not has_vite):
+                        subprocess.run(
+                            [npm_bin, "install", "--include=dev", "--prefer-offline", "--no-audit", "--no-fund"],
+                            cwd=project_root,
+                            env={**os.environ, "NODE_ENV": "development"},
+                            capture_output=True,
+                            text=True,
+                            timeout=300,
+                        )
+                    proc = subprocess.run(
+                        [npm_bin, "run", build_script_name],
+                        cwd=project_root,
+                        capture_output=True,
+                        text=True,
+                        timeout=300,
+                    )
+                    combined = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+                    return SimpleNamespace(exit_code=proc.returncode, logs=combined)
 
             # Step 1: Fast Heuristic AST Repair pass (instant syntax healing without LLM latency)
             heuristic_repaired = False

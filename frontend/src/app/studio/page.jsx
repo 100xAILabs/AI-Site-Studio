@@ -44,7 +44,7 @@ const STUDIO_TAXONOMY = [
 
 const AGENTS = [
   "Planning Agent", "UI Designer Agent", "Architect Agent", "DB Schema Agent", "Backend Dev Agent",
-  "Frontend Dev Agent", "SEO & A11y Agent", "Testing & Audit Agent", "Packaging Agent",
+  "Frontend Dev Agent", "SEO & A11y Agent", "Testing & Audit Agent", "Release Audit & Fix Agent", "Packaging Agent",
 ];
 
 const STACK_LABELS = {

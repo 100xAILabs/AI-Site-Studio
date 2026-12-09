@@ -879,6 +879,9 @@ export default function PreviewPage() {
       if (!draftId || !authToken) throw new Error("Sign in to edit this asset. Your changes are saved to a private draft.");
       const formData = new FormData();
       formData.append("target_rel_path", selectedAssetForUpload.rel_path);
+      if (selectedAssetForUpload.code_ref) {
+        formData.append("code_ref", selectedAssetForUpload.code_ref);
+      }
       formData.append("file", file);
       const res = await fetch(`${API_BASE}/preview/live/${draftId}/assets/replace`, {
         method: "POST",
@@ -2154,10 +2157,14 @@ export default function PreviewPage() {
   };
 
   const handleRunAIDebugger = async () => {
-    const targetId = customDraftId || activeTemplateId;
+    let targetId = customDraftId || activeTemplateId;
     if (!targetId || targetId === "default") return;
     setIsDebugging(true);
     try {
+      if (!customDraftId && templateData?.status !== "draft") {
+        const forkedId = await ensureUserDraftCopy();
+        if (forkedId) targetId = forkedId;
+      }
       const res = await api.post(`/preview/live/${targetId}/ai-debug`, {});
       if (typeof res?.ai_credits === "number") {
         setUserTokens(res.ai_credits);
@@ -2176,6 +2183,43 @@ export default function PreviewPage() {
       setTimeout(() => setNotice(""), 6000);
     }
   };
+
+  const autoDebugAttemptedRef = useRef(new Set());
+  const handleRunAIDebuggerRef = useRef(null);
+  handleRunAIDebuggerRef.current = handleRunAIDebugger;
+
+  useEffect(() => {
+    const onPreviewMessage = (event) => {
+      const data = event?.data;
+      if (!data || typeof data !== "object") return;
+      const targetId = customDraftId || activeTemplateId;
+      if (!targetId || targetId === "default") return;
+
+      if (data.type === "STUDIO_PREVIEW_REQUEST_AI_FIX") {
+        if (!isDebugging && typeof handleRunAIDebuggerRef.current === "function") {
+          handleRunAIDebuggerRef.current();
+        }
+        return;
+      }
+
+      if (data.type === "STUDIO_PREVIEW_RUNTIME_ERROR") {
+        const isEditableDraft = Boolean(customDraftId) || templateData?.status === "draft";
+        if (
+          isEditableDraft &&
+          !isDebugging &&
+          userTokens >= 2 &&
+          !autoDebugAttemptedRef.current.has(targetId) &&
+          typeof handleRunAIDebuggerRef.current === "function"
+        ) {
+          autoDebugAttemptedRef.current.add(targetId);
+          setNotice("Detected a preview error — automatically repairing with AI (2 tokens)...");
+          handleRunAIDebuggerRef.current();
+        }
+      }
+    };
+    window.addEventListener("message", onPreviewMessage);
+    return () => window.removeEventListener("message", onPreviewMessage);
+  }, [customDraftId, activeTemplateId, templateData?.status, isDebugging, userTokens]);
 
   // Filter sections by search query
   const filteredSections = sections.filter(
@@ -3526,7 +3570,11 @@ export default function PreviewPage() {
                         <div className="w-14 h-14 rounded-lg overflow-hidden bg-[#f7f7f5] border border-zinc-200 flex items-center justify-center shrink-0">
                           <img
                             key={`${asset.rel_path}-${assetTimestamp}-${asset.timestamp || ""}`}
-                            src={`${API_BASE}/preview/live/${templateId}/${asset.rel_path}?t=${asset.timestamp || assetTimestamp}`}
+                            src={
+                              asset.preview_url && /^https?:\/\//i.test(asset.preview_url)
+                                ? asset.preview_url
+                                : `${API_BASE}/preview/live/${templateId}/${asset.rel_path}?t=${asset.timestamp || assetTimestamp}`
+                            }
                             alt={asset.filename}
                             className="w-full h-full object-cover"
                             onError={(e) => { e.target.style.display = 'none'; }}
@@ -3534,7 +3582,9 @@ export default function PreviewPage() {
                         </div>
                         <div className="min-w-0 flex-1">
                           <p className="text-xs font-bold text-foreground truncate">{asset.filename}</p>
-                          <p className="text-[10px] text-muted-foreground truncate font-mono">{asset.rel_path}</p>
+                          <p className="text-[10px] text-muted-foreground truncate font-mono">
+                            {asset.found_in ? `${asset.rel_path} · ${asset.found_in}` : asset.rel_path}
+                          </p>
                           <div className="flex items-center gap-2 mt-1 text-[10px] text-muted-foreground">
                             {asset.width && asset.height && <span>{asset.width} × {asset.height}</span>}
                             <span className="capitalize px-1.5 py-0.2 rounded bg-muted text-muted-foreground font-semibold">{asset.role || "Image"}</span>

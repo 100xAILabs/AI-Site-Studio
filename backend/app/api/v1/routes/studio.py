@@ -164,6 +164,8 @@ async def _check_user_can_plan_or_generate(user: User, db: AsyncSession, action:
             user.subscription_status = "expired"
             user.ai_credits = purchased_topups
             db.add(user)
+            from app.services.entitlement_service import sync_extreme_seller_templates
+            await sync_extreme_seller_templates(db, user)
             await db.flush()
     elif tier == "free" and getattr(user, "subscription_status", "") in ("expired", "canceled"):
         capped = purchased_topups
@@ -246,7 +248,7 @@ async def create_studio_build_prompt(
             image_assets=[asset.model_dump() for asset in request.image_assets],
             stack=request.stack,
         )
-        return {"agent": "Planning Agent", "build_prompt": build_prompt}
+        return {"agent": "Production Prompt Agent", "build_prompt": build_prompt}
     except (RuntimeError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
@@ -282,6 +284,8 @@ async def get_studio_quota(
             current_user.subscription_status = "expired"
             current_user.ai_credits = purchased_topups
             db.add(current_user)
+            from app.services.entitlement_service import sync_extreme_seller_templates
+            await sync_extreme_seller_templates(db, current_user)
             await db.commit()
             await db.refresh(current_user)
             tier = "free"

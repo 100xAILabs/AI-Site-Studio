@@ -6,36 +6,49 @@
 
 ## 1. Executive Summary & Objective
 
-**AI Site Studio** is a next-generation website template marketplace. Traditional template marketplaces sell static codebase skeletons which developers must manually download, configure, populate with custom copy, and styling assets. 
+**AI Site Studio** is an **AI Website Builder, Template Marketplace, and Cloud Hosting Platform**. Traditional template marketplaces sell static codebases that users must manually download, configure, populate with custom copy, and deploy on their own.
 
-**AI Site Studio solves this by integrating AI inline:**
-*   **Discovery:** Users can perform semantic searches using natural language to retrieve matched templates.
-*   **Customization:** Users can preview templates on the fly, custom-populate website texts using generative AI copywriters, and generate tailored color palettes for specific business industries and moods.
-*   **Admin/Creator Ingestion:** Automated scanners parse uploaded ZIPs or Git repositories to verify template compatibility, auto-tag features, identify dependencies, and predict performance/accessibility metrics using generative AI.
+**AI Site Studio solves this by combining an end-to-end AI Website Builder with a live marketplace:**
+*   **AI Website Builder (Studio):** Users describe their website in natural language, review an AI-generated sitemap and color palette, and let specialized AI agents build a responsive, animated website ready for live preview, download, or one-click hosting.
+*   **Discovery:** Users can perform semantic searches using natural language to find matched templates.
+*   **Customization:** Users can preview templates live, populate website copy using **Smart Fill** (AI Fill), and apply tailored color palettes for their brand and industry.
+*   **Hosting & Auto-Heal:** Users can deploy built or customized websites in one click with managed TLS, custom domains, visitor telemetry, and automated **Auto-Heal** repairs.
+*   **Admin/Creator Ingestion:** Automated scanners parse uploaded ZIPs or Git repositories to verify template quality, auto-tag features, and generate metadata.
 
 ---
 
 ## 2. Product Features & Scope
 
-### A. Template Discovery & Semantic Vector Search
-*   **Keyword & Taxonomy Search:** Traditional text-based search filtering by framework (React, NextJS, Vue, Svelte, HTML), tags, price, and category.
-*   **AI Semantic Search:** Users search with semantic intent (e.g. *"dark-mode SaaS dashboard with cyber aesthetic"*).
-*   **LLM Re-ranking:** A RankGemini pipeline filters semantic candidates and sorts them based on high-level relevance to the search query.
+### A. AI Website Builder (`/studio`)
+*   **Guided Natural-Language Planning:** Users enter unlimited project details, select single-page or multi-page structure, choose a category/site type, and receive a structured sitemap with customizable sections and color palette.
+*   **Multi-Agent Website Generation:** Coordinated AI agents (Planning, UI Designer, Architect, Frontend Dev, SEO & A11y, Testing & Audit, Packaging) stream live progress while generating responsive, visibly animated websites with zero-dependency motion and mobile-first layouts.
+*   **Live Preview & Export:** Generated websites can be previewed immediately in the browser, exported as clean `.zip` packages, deployed to live hosting, or listed on the marketplace.
 
-### B. Interactive Preview Builder & AI Fill
-*   **Live Preview Canvas:** Renders templates inside an iframe or browser canvas with live-preview data bindings.
-*   **AI-Powered Copywriting:** Generating headlines, taglines, "about us" sections, service descriptions, and primary/secondary CTAs dynamically adjusted to the buyer's business industry.
-*   **Color Palette Suggestions:** Generating cohesive hex codes for primary, secondary, text, accent, and background options fitting the business context.
-*   **Pre-purchase Protection:** Applying diagonal, tiled watermarks dynamically overlaying preview screenshot assets.
+### B. Template Discovery & Semantic Vector Search
+*   **Keyword & Taxonomy Search:** Filter templates by framework (`React`, `NextJS`, `Vue`, `Svelte`, `Angular`, `HTML`), tags, price, and category.
+*   **AI Semantic Search:** Users search with natural-language intent (e.g. *"dark-mode SaaS dashboard with clean typography"*).
+*   **LLM Re-ranking:** A Gemini re-ranking pipeline orders semantic candidates by relevance to the user's query.
 
-### C. Developer & Admin Portal
-*   **Project Uploader:** Upload template files via custom file uploader (ZIP format) or Git Clone pipeline.
-*   **Automated Quality Audit:** Validates codebases to verify they contain web templates (rejecting backend-only structures like Node/Python scripts).
-*   **AI Metadata Tagging:** Scans source code and utilizes LLMs to generate titles, descriptions, categories, features list, and code improvement suggestions.
+### C. Interactive Preview Builder & Smart Fill
+*   **Live Preview Canvas:** Renders HTML and modern framework templates inside an interactive browser canvas with desktop, tablet, and mobile viewport toggles.
+*   **AI-Powered Copywriting:** Generates headlines, taglines, service descriptions, and CTAs tailored to the user's business.
+*   **Color Palette Suggestions:** Generates cohesive hex color palettes (primary, accent, surface, background, text) matching the selected mood.
+*   **Pre-purchase Protection:** Applies dynamic watermarks on preview assets prior to purchase or Pro/Extreme licensing.
 
-### D. Billing, Order Management, and Licensing
-*   **Dual Payments Gateways:** Integrating Stripe and Razorpay processing pipelines.
-*   **Licensing Rules:** Offering "Regular" and "Extended" usage licenses for developer files.
+### D. Cloud Hosting, Custom Domains & Auto-Heal (`/deployments`)
+*   **One-Click Hosting:** Publishes websites to platform subdomains (`*.aisitestudio.com`) or connected custom domains with managed TLS.
+*   **Production Diagnostics & Telemetry:** Tracks live visitor counts, device/referrer breakdowns, deployment logs, and production readiness checks.
+*   **Autonomous Auto-Heal:** Detects broken assets or layout/runtime issues and applies automated patches (consuming 5 AI credits per repair).
+
+### E. Developer & Admin Portal
+*   **Project Uploader:** Upload website templates via ZIP archive or Git Clone pipeline.
+*   **Automated Quality Audit:** Validates uploaded archives, checks responsiveness and link integrity, and prevents unsafe files.
+*   **AI Metadata Tagging:** Scans template source code to generate titles, descriptions, categories, feature lists, and improvement suggestions.
+
+### F. Billing, Plans, AI Credits & Licensing
+*   **Dual Payment Gateways:** Supports **Stripe** and **Razorpay** with live FX currency conversion and location-aware currency preferences.
+*   **Subscription Plans & Token Packs:** Supports Free, **Pro**, and **Extreme** tiers along with one-time AI credit packs for Website Builder generations, Smart Fill, and Auto-Heal.
+*   **Licensing Rules:** Offers "Regular" and "Extended" usage licenses for marketplace templates.
 
 ---
 
@@ -43,12 +56,12 @@
 
 | Layer | Technologies Used |
 | :--- | :--- |
-| **Frontend Framework** | React 18, Vite 5, React Router DOM, Zustand (State Management) |
-| **Styles & Animations** | Vanilla CSS, Framer Motion |
+| **Frontend Framework** | React 19, Vite 8, React Router DOM, Zustand (State Management) |
+| **Styles & Animations** | Vanilla CSS, Tailwind CSS, Framer Motion |
 | **Backend API Gateway** | FastAPI, SQLAlchemy (asyncpg), Alembic, Pydantic, Celery |
 | **Databases** | PostgreSQL (Supabase persistent layer), Redis (Caching & Job Broker) |
 | **Vector DB** | Qdrant (supports dense semantic vector storage) |
-| **AI Integration** | Gemini (1.5-flash / text-embedding-004), OpenAI (GPT-4o) |
+| **AI Integration** | Google Gemini, Groq, Cline/Ollama local fallback |
 | **Image Processing** | Pillow (image watermarking overlays) |
 
 ---
@@ -93,9 +106,11 @@ ai-site-studio/
     │   ├── App.jsx                      # Router routes configuration
     │   ├── main.jsx                     # SPA Entrypoint React hydration
     │   ├── app/                         # App pages
+    │   │   ├── studio/                  # AI Website Builder workflow & live agent stream
     │   │   ├── marketplace/             # Template gallery & search page
     │   │   ├── preview/                 # Iframe sandbox custom preview UI
-    │   │   ├── dashboard/               # Purchased orders and history views
+    │   │   ├── deployments/             # Live hosting, domains, logs & Auto-Heal console
+    │   │   ├── dashboard/               # Projects, orders, profile & billing views
     │   │   └── globals.css              # Typography & styling tokens design system
     │   ├── components/                  # Global re-usable UI components
     │   │   └── support/                 # Customer care chatbot controls

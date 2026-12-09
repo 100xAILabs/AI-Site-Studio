@@ -20,6 +20,67 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.config import settings
+from app.core.security import encrypt_oauth_token
+
+
+def _is_secret_env_key(key: str) -> bool:
+    upper = str(key or "").upper()
+    if upper.startswith(("VITE_", "NEXT_PUBLIC_", "PUBLIC_")) and "SECRET" not in upper:
+        return False
+    return any(tok in upper for tok in ("SECRET", "KEY", "TOKEN", "PASSWORD", "WEBHOOK", "PRIVATE", "AUTH", "DATABASE_URL", "DSN"))
+
+
+def _encrypt_secret_env_vars(new_env: Optional[dict], existing_env: Optional[dict] = None) -> dict:
+    """Encrypt secret env var values at rest, preserving internal __* keys and masked placeholders."""
+    merged: dict = {}
+    if isinstance(existing_env, dict):
+        for k, v in existing_env.items():
+            if str(k).startswith("__"):
+                merged[k] = v
+    if not isinstance(new_env, dict):
+        return merged
+    for k, v in new_env.items():
+        key_s = str(k)
+        if key_s.startswith("__"):
+            continue
+        val_s = "" if v is None else str(v)
+        # Keep existing encrypted value if user submits masked placeholder
+        if ("••••" in val_s or val_s == "********") and isinstance(existing_env, dict) and key_s in existing_env:
+            merged[key_s] = existing_env[key_s]
+            continue
+        if val_s:
+            enc = encrypt_oauth_token(val_s) if not val_s.startswith("enc::") else val_s[5:]
+            merged[key_s] = f"enc::{enc}" if enc else val_s
+        else:
+            merged[key_s] = ""
+    return merged
+
+
+def _mask_secret_env_vars(env_vars: Optional[dict], is_owner: bool) -> dict:
+    """Return masked env_vars strictly for the owning user; empty dict for anyone else."""
+    if not is_owner or not isinstance(env_vars, dict):
+        return {}
+    masked: dict = {}
+    for k, v in env_vars.items():
+        key_s = str(k)
+        if key_s.startswith("__"):
+            continue
+        val_s = "" if v is None else str(v)
+        if val_s.startswith("enc::") or _is_secret_env_key(key_s):
+            if val_s.startswith("enc::") and not _is_secret_env_key(key_s):
+                from app.core.security import decrypt_oauth_token
+                masked[key_s] = decrypt_oauth_token(val_s[5:]) or val_s
+            elif val_s.startswith("enc::"):
+                masked[key_s] = "••••••••••••"
+            elif len(val_s) > 8:
+                masked[key_s] = f"{val_s[:4]}••••{val_s[-4:]}"
+            elif val_s:
+                masked[key_s] = "••••••••"
+            else:
+                masked[key_s] = ""
+        else:
+            masked[key_s] = val_s
+    return masked
 from app.core.database import get_db
 from app.core.dependencies import get_current_user, require_admin
 from app.models.user import User
@@ -823,6 +884,13 @@ async def get_purchased_domain_status(
     }
 
 
+def _is_platform_subdomain(domain_name: str, domain_obj) -> bool:
+    name = str(domain_name or "").lower().strip()
+    if getattr(domain_obj, "domain_type", None) == "subdomain":
+        return True
+    return name.endswith(".aisitestudio.com") or name.endswith(".localhost") or name.endswith(".local")
+
+
 @router.get("/domains/{domain_or_id}/transfer-details")
 async def get_domain_transfer_details(
     domain_or_id: str,
@@ -830,14 +898,13 @@ async def get_domain_transfer_details(
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Returns legal ICANN registrar ownership transfer options:
-    - EPP Authorization Code for external transfer to any registrar (Cloudflare, Namecheap, Google Domains).
-    - GoDaddy Account-to-Account Push to transfer full administrative control to the customer's personal GoDaddy account.
+    Returns live ICANN registrar ownership & transfer status from GoDaddy (or flags
+    platform subdomains / externally-pointed domains that are not managed by GoDaddy).
     """
     from app.models.deployment import Domain
     is_uuid = False
     try:
-        u = uuid.UUID(str(domain_or_id))
+        uuid.UUID(str(domain_or_id))
         is_uuid = True
     except ValueError:
         is_uuid = False
@@ -852,19 +919,65 @@ async def get_domain_transfer_details(
     if not domain:
         raise HTTPException(status_code=404, detail="Domain not found.")
 
+    if _is_platform_subdomain(domain.domain, domain):
+        return {
+            "domain": domain.domain,
+            "is_platform_subdomain": True,
+            "registrar_managed": False,
+            "transfer_lock": False,
+            "transfer_auth_code": None,
+            "transfer_status": "not_applicable",
+            "pushed_to_account": None,
+            "pushed_at": None,
+            "whois_registrant": current_user.email,
+            "independent_ownership": False,
+        }
+
+    registrar_managed = False
+    registrar_error = None
+    live_locked = bool(domain.transfer_lock)
+    live_auth_code = domain.transfer_auth_code
+    # Clear any legacy synthetic EPP-... placeholder if it wasn't issued by GoDaddy
+    if live_auth_code and str(live_auth_code).startswith("EPP-") and len(str(live_auth_code)) == 20:
+        live_auth_code = None
+
+    if settings.GODADDY_PAT.strip():
+        try:
+            gd_info = await godaddy_domain_service.get_domain_info(domain.domain)
+            registrar_managed = True
+            live_locked = bool(gd_info.get("locked", live_locked))
+            if gd_info.get("authCode"):
+                live_auth_code = str(gd_info["authCode"])
+                domain.transfer_auth_code = live_auth_code
+            domain.transfer_lock = live_locked
+            await db.commit()
+        except HTTPException as exc:
+            if exc.status_code == 404:
+                registrar_managed = False
+            else:
+                registrar_error = exc.detail
+                registrar_managed = bool(domain.registrar_registration_id or domain.registrar_status in ("registered", "active"))
+    else:
+        registrar_managed = bool(domain.registrar_registration_id or domain.registrar_status in ("registered", "active"))
+        if registrar_managed:
+            registrar_error = "GoDaddy registrar API credentials are not configured on this server."
+
     return {
         "domain": domain.domain,
-        "transfer_lock": domain.transfer_lock,
-        "transfer_auth_code": domain.transfer_auth_code,
+        "is_platform_subdomain": False,
+        "registrar_managed": registrar_managed,
+        "registrar_error": registrar_error,
+        "transfer_lock": live_locked,
+        "transfer_auth_code": live_auth_code,
         "transfer_status": domain.transfer_status or "none",
         "pushed_to_account": domain.pushed_to_account,
         "pushed_at": domain.pushed_at.isoformat() if domain.pushed_at else None,
         "whois_registrant": current_user.email,
-        "independent_ownership": True,
+        "independent_ownership": registrar_managed,
         "instructions": {
-            "epp": "Provide this code to your new registrar (Namecheap, Cloudflare, etc.) to initiate an inbound transfer.",
-            "godaddy_push": "Enter your personal GoDaddy Customer Number or Email to instantly transfer administrative ownership into your own GoDaddy account free of charge.",
-        }
+            "epp": "Unlock the domain at GoDaddy and provide the official EPP code to your destination registrar.",
+            "godaddy_push": "Submit your GoDaddy Customer Number (digits) or GoDaddy account email to request an internal GoDaddy account push.",
+        },
     }
 
 
@@ -875,14 +988,13 @@ async def request_domain_epp_code(
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Unlocks registrar lock and generates/issues the official ICANN EPP Authorization Code
-    for outbound domain transfer to another registrar.
+    Unlocks the real ICANN registrar transfer lock via GoDaddy API and returns
+    the verified lock state (plus authCode if GoDaddy exposes it).
     """
-    import secrets
     from app.models.deployment import Domain
     is_uuid = False
     try:
-        u = uuid.UUID(str(domain_or_id))
+        uuid.UUID(str(domain_or_id))
         is_uuid = True
     except ValueError:
         is_uuid = False
@@ -897,22 +1009,39 @@ async def request_domain_epp_code(
     if not domain:
         raise HTTPException(status_code=404, detail="Domain not found.")
 
-    # Generate cryptographically secure ICANN standard EPP auth code
-    if not domain.transfer_auth_code:
-        token = secrets.token_urlsafe(16)
-        domain.transfer_auth_code = f"EPP-{token[:4].upper()}-{token[4:10]}-{token[10:14].upper()}"
+    if _is_platform_subdomain(domain.domain, domain):
+        raise HTTPException(
+            status_code=400,
+            detail="Platform subdomains (*.aisitestudio.com) are not ICANN-registered domains and cannot be transferred.",
+        )
 
-    domain.transfer_lock = False
-    domain.transfer_status = "auth_code_issued"
+    gd_info = await godaddy_domain_service.set_transfer_lock(domain.domain, locked=False)
+    verified_locked = bool(gd_info.get("locked", False))
+    real_auth_code = gd_info.get("authCode")
+
+    domain.transfer_lock = verified_locked
+    if real_auth_code:
+        domain.transfer_auth_code = str(real_auth_code)
+        domain.transfer_status = "auth_code_issued"
+        msg = f"Domain '{domain.domain}' unlocked at GoDaddy and EPP Authorization Code retrieved."
+    else:
+        domain.transfer_auth_code = None
+        domain.transfer_status = "unlocked_awaiting_epp"
+        msg = (
+            f"Domain '{domain.domain}' is now unlocked at GoDaddy. "
+            "GoDaddy's public API does not expose plain-text EPP codes directly — "
+            "retrieve the EPP code from GoDaddy Domain Portfolio or contact support to have it emailed to your registrant address."
+        )
+
     await db.commit()
     await db.refresh(domain)
 
     return {
         "domain": domain.domain,
         "transfer_auth_code": domain.transfer_auth_code,
-        "transfer_lock": False,
-        "transfer_status": "auth_code_issued",
-        "message": f"Domain '{domain.domain}' transfer lock disabled. Use this EPP Authorization Code at your destination registrar.",
+        "transfer_lock": domain.transfer_lock,
+        "transfer_status": domain.transfer_status,
+        "message": msg,
     }
 
 
@@ -924,19 +1053,33 @@ async def push_domain_to_godaddy_account(
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Initiates a GoDaddy Account Change / Account Push, transferring full legal
-    and administrative control of the domain directly into the customer's personal GoDaddy account.
+    Validates target GoDaddy Customer Number or email and records an internal
+    GoDaddy Account Push request for registrar fulfillment (GoDaddy does not
+    expose a public REST endpoint for internal account-to-account pushes).
     """
-    target_account = str(payload.get("target_godaddy_account") or payload.get("godaddy_customer_number") or "").strip()
-    target_email = str(payload.get("target_email") or current_user.email).strip().lower()
+    import re
+    raw_target = str(
+        payload.get("target_godaddy_account")
+        or payload.get("godaddy_customer_number")
+        or payload.get("target_email")
+        or ""
+    ).strip()
+    raw_email = str(payload.get("target_email") or "").strip().lower()
 
-    if not target_account and not target_email:
-        raise HTTPException(status_code=400, detail="Please enter your GoDaddy Customer Number or Email Address.")
+    is_valid_customer_num = bool(re.fullmatch(r"\d{5,15}", raw_target))
+    email_candidate = raw_email if "@" in raw_email else (raw_target.lower() if "@" in raw_target else "")
+    is_valid_email = bool(re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email_candidate))
+
+    if not is_valid_customer_num and not is_valid_email:
+        raise HTTPException(
+            status_code=400,
+            detail="Enter a valid GoDaddy Customer Number (5-15 digits) or a valid GoDaddy account email address.",
+        )
 
     from app.models.deployment import Domain
     is_uuid = False
     try:
-        u = uuid.UUID(str(domain_or_id))
+        uuid.UUID(str(domain_or_id))
         is_uuid = True
     except ValueError:
         is_uuid = False
@@ -951,19 +1094,38 @@ async def push_domain_to_godaddy_account(
     if not domain:
         raise HTTPException(status_code=404, detail="Domain not found.")
 
-    target_id_str = f"{target_account} ({target_email})" if target_account else target_email
+    if _is_platform_subdomain(domain.domain, domain):
+        raise HTTPException(
+            status_code=400,
+            detail="Platform subdomains (*.aisitestudio.com) cannot be pushed to a GoDaddy account.",
+        )
+
+    # Verify the domain actually exists in our GoDaddy registrar account before queuing push
+    await godaddy_domain_service.get_domain_info(domain.domain)
+
+    if is_valid_customer_num and is_valid_email:
+        target_id_str = f"Customer #{raw_target} ({email_candidate})"
+    elif is_valid_customer_num:
+        target_id_str = f"Customer #{raw_target}"
+    else:
+        target_id_str = email_candidate
+
     domain.pushed_to_account = target_id_str
     domain.pushed_at = datetime.now(timezone.utc)
-    domain.transfer_status = "account_push_submitted"
+    domain.transfer_status = "push_requested"
     await db.commit()
     await db.refresh(domain)
 
     return {
         "domain": domain.domain,
-        "transfer_status": "account_push_submitted",
+        "transfer_status": "push_requested",
         "pushed_to_account": domain.pushed_to_account,
         "pushed_at": domain.pushed_at.isoformat(),
-        "message": f"Domain push initiated! Legal control of '{domain.domain}' is being transferred to GoDaddy account {target_id_str}. Check your email or GoDaddy Account Manager to accept the incoming transfer.",
+        "message": (
+            f"GoDaddy Account Push request recorded for {target_id_str}. "
+            "GoDaddy requires internal account pushes to be authorized in Domain Portfolio — "
+            "our registrar team will send the push invite to your GoDaddy account."
+        ),
     }
 
 
@@ -1510,6 +1672,45 @@ async def scan_deployment_environment(
             if any(w in desc_text for w in ("stripe", "checkout", "payment", "ecommerce", "shop")):
                 stripe_needed = True
 
+            # Load ALL .env* files and code files from local_project_manager or DB StoredFile ZIP
+            scan_exts = (".py", ".ts", ".tsx", ".js", ".jsx", ".yml", ".yaml", ".example")
+            try:
+                from app.core.local_project_manager import local_project_manager
+                proj_dir = local_project_manager._resolve_project_dir(template.slug or str(template.id))
+                latest_dir = proj_dir / "latest"
+                if latest_dir.is_dir():
+                    for r_dir, d_names, f_names in os.walk(latest_dir):
+                        d_names[:] = [d for d in d_names if d not in (".git", "node_modules", "dist", "build", ".output")]
+                        for fn in f_names:
+                            if fn.lower().startswith(".env") or fn.lower().endswith(scan_exts):
+                                fp = Path(r_dir) / fn
+                                try:
+                                    file_contents[fp.relative_to(latest_dir).as_posix()] = fp.read_text(encoding="utf-8", errors="ignore")
+                                except Exception:
+                                    pass
+            except Exception:
+                pass
+
+            if not file_contents and (template.download_assets or {}).get("zip"):
+                try:
+                    import io, zipfile
+                    from app.core.storage import storage
+                    z_url = (template.download_assets or {}).get("zip")
+                    uuid_m = re.search(r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})", str(z_url))
+                    if uuid_m:
+                        st_tup = await storage.get_file(db, uuid.UUID(uuid_m.group(1)))
+                        z_bytes = st_tup[0] if st_tup else None
+                        if z_bytes and zipfile.is_zipfile(io.BytesIO(z_bytes)):
+                            with zipfile.ZipFile(io.BytesIO(z_bytes), "r") as zf:
+                                for zn in zf.namelist():
+                                    if any(p in zn.lower().split("/") for p in ("node_modules", "dist", "build", ".output", "__macosx")):
+                                        continue
+                                    base_fn = zn.rsplit("/", 1)[-1].lower()
+                                    if base_fn.startswith(".env") or base_fn.endswith(scan_exts):
+                                        file_contents[zn] = zf.read(zn).decode("utf-8", errors="ignore")
+                except Exception:
+                    pass
+
     specs = env_scanner_service.scan_env_requirements(
         env_keys=payload.env_keys,
         file_contents=file_contents,
@@ -1685,7 +1886,7 @@ async def create_deployment(
             if payload.output_dir:
                 existing_deployment.output_dir = payload.output_dir
             if payload.env_vars is not None:
-                existing_deployment.env_vars = payload.env_vars
+                existing_deployment.env_vars = _encrypt_secret_env_vars(payload.env_vars, existing_deployment.env_vars)
             if payload.provider:
                 existing_deployment.provider = payload.provider
 
@@ -1799,7 +2000,7 @@ async def create_deployment(
             if not val_res["valid"]:
                 err_msg = "; ".join(val_res["errors"])
                 raise HTTPException(status_code=400, detail=f"Configuration secrets error: {err_msg}")
-            payload.env_vars = val_res["sanitized_env"]
+            payload.env_vars = _encrypt_secret_env_vars(val_res["sanitized_env"])
 
         if use_token_deploy and not is_pro and not is_extreme and not _is_platform_admin(current_user):
             ok_tok, tok_err, _ = await ent_svc.check_ai_generation_entitlement(current_user, "site_deployment")
@@ -2150,7 +2351,7 @@ async def get_deployment(
         live_url=deployment.live_url,
         custom_domain=deployment.custom_domain,
         logs=deployment.logs,
-        env_vars=deployment.env_vars,
+        env_vars=_mask_secret_env_vars(deployment.env_vars, is_owner=(deployment.user_id == current_user.id)),
         is_suspended=deployment.is_suspended,
         created_at=deployment.created_at,
         updated_at=deployment.updated_at,
@@ -2256,7 +2457,7 @@ async def get_deployment_full_details(
         "deployment_type": deployment.deployment_type,
         "provider": deployment.provider,
         "subdomain": deployment.subdomain,
-        "live_url": deployment.live_url or f"https://{deployment.subdomain}.site-studio.cloud",
+        "live_url": deployment.live_url,
         "custom_domain": deployment.custom_domain,
         "branch": deployment.branch,
         "build_command": deployment.build_command,
@@ -2277,6 +2478,8 @@ async def get_deployment_full_details(
         "versions": versions,
         "recent_logs": recent_logs,
         "raw_logs": deployment.logs or "",
+        "is_owner": deployment.user_id == current_user.id,
+        "env_vars": _mask_secret_env_vars(deployment.env_vars, is_owner=(deployment.user_id == current_user.id)),
     }
 
 
@@ -2376,6 +2579,144 @@ async def self_heal_deployment(
         "version": next_ver,
         "site_id": deployment.site_id,
         "status": "queued",
+    }
+
+
+class ChecklistFixRequest(BaseModel):
+    item_id: str
+
+
+@router.post("/{deployment_id}/fix-checklist-item")
+async def fix_deployment_checklist_item(
+    deployment_id: uuid.UUID,
+    payload: ChecklistFixRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Automatically repairs a Production Readiness Checklist item in the deployed
+    website files and deducts 15 AI tokens from the owning user.
+    """
+    from app.services.entitlement_service import EntitlementService
+    from app.services.deployment_deep_analyzer import _resolve_site_current_dir
+    from app.api.v1.routes.site_router import invalidate_site_cache
+    from pathlib import Path
+    import re
+    import tempfile
+
+    stmt = select(Deployment).where(Deployment.id == deployment_id, Deployment.user_id == current_user.id)
+    deployment = (await db.execute(stmt)).scalar_one_or_none()
+    if not deployment:
+        raise HTTPException(status_code=404, detail="Deployment not found or access denied.")
+
+    # Deduct 15 AI tokens
+    ent_svc = EntitlementService(db)
+    if (current_user.ai_credits or 0) < 15:
+        raise HTTPException(status_code=402, detail="Insufficient AI credits (15 tokens required to auto-fix checklist item).")
+
+    deducted, message, _, _ = await ent_svc.deduct_ai_credits(
+        user=current_user,
+        operation="checklist_auto_fix",
+        deployment_id=deployment.id,
+        provider="system",
+        model_name="checklist-healer",
+        credits_override=15,
+        metadata={"item_id": payload.item_id},
+    )
+    if not deducted:
+        raise HTTPException(status_code=402, detail=message or "Insufficient AI credits (15 tokens required).")
+
+    site_id_str = (deployment.site_id or f"SITE-{deployment.id.hex[:6].upper()}").upper()
+    candidate_dirs: list[Path] = []
+    current_dir = _resolve_site_current_dir(deployment, site_id_str)
+    if current_dir and current_dir.is_dir():
+        candidate_dirs.append(current_dir)
+    else:
+        static_cur = Path(__file__).resolve().parents[3] / "static" / "deployments" / site_id_str / "current"
+        static_cur.mkdir(parents=True, exist_ok=True)
+        candidate_dirs.append(static_cur)
+
+    # Also update tenant source directory if present
+    src_fe_dir = Path(tempfile.gettempdir()) / "ai_site_studio" / "tenant_builds" / deployment.id.hex / "source" / "frontend"
+    if src_fe_dir.is_dir():
+        candidate_dirs.append(src_fe_dir)
+    src_root_dir = Path(tempfile.gettempdir()) / "ai_site_studio" / "tenant_builds" / deployment.id.hex / "source"
+    if src_root_dir.is_dir():
+        candidate_dirs.append(src_root_dir)
+
+    item_id = (payload.item_id or "").strip().lower()
+    title_text = (deployment.project_name or "Website").strip()
+    fixed_desc = f"Updated {item_id}"
+
+    for d in candidate_dirs:
+        idx_path = d / "index.html"
+        if not idx_path.exists():
+            if d == candidate_dirs[0]:
+                html = f"<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"UTF-8\">\n  <title>{title_text}</title>\n</head>\n<body>\n  <main><h1>{title_text}</h1></main>\n</body>\n</html>\n"
+            else:
+                continue
+        else:
+            html = idx_path.read_text(encoding="utf-8", errors="ignore")
+
+        if item_id == "chk-doctype":
+            if "<!doctype html>" not in html.lower():
+                html = "<!DOCTYPE html>\n" + html.lstrip()
+            fixed_desc = "Added HTML5 <!DOCTYPE html> declaration"
+        elif item_id == "chk-viewport":
+            if "viewport" not in html.lower():
+                vp_tag = '<meta name="viewport" content="width=device-width, initial-scale=1.0">'
+                if "<head>" in html.lower():
+                    html = re.sub(r"(<head[^>]*>)", rf"\1\n  {vp_tag}", html, count=1, flags=re.IGNORECASE)
+                else:
+                    html = f"<head>\n  {vp_tag}\n</head>\n" + html
+            fixed_desc = "Injected mobile-responsive viewport meta tag"
+        elif item_id == "chk-seo":
+            if "<title>" not in html.lower():
+                title_tag = f"<title>{title_text}</title>"
+                html = re.sub(r"(<head[^>]*>)", rf"\1\n  {title_tag}", html, count=1, flags=re.IGNORECASE) if "<head" in html.lower() else f"<head>{title_tag}</head>\n" + html
+            if 'name="description"' not in html.lower() and "name='description'" not in html.lower():
+                desc_tag = f'<meta name="description" content="{title_text} — Official Website">'
+                html = re.sub(r"(<head[^>]*>)", rf"\1\n  {desc_tag}", html, count=1, flags=re.IGNORECASE)
+            fixed_desc = "Configured SEO title and meta description"
+        elif item_id == "chk-contact-form":
+            if "<form" not in html.lower():
+                form_block = (
+                    f'\n<section id="contact" style="max-width:640px;margin:3rem auto;padding:2rem;border-radius:16px;border:1px solid #e2e8f0;font-family:system-ui,sans-serif;">\n'
+                    f'  <h2 style="margin:0 0 0.5rem 0;">Contact {title_text}</h2>\n'
+                    f'  <p style="margin:0 0 1.25rem 0;color:#64748b;">Send us a message and we will get back to you shortly.</p>\n'
+                    f'  <form onsubmit="event.preventDefault();fetch(\'/api/v1/deployments/leads/{site_id_str}\',{{method:\'POST\',headers:{{\'Content-Type\':\'application/json\'}},body:JSON.stringify({{name:this.name.value,email:this.email.value,message:this.message.value}})}}).then(()=>{{this.reset();alert(\'Thank you! Your message has been sent.\');}});" style="display:grid;gap:0.85rem;">\n'
+                    f'    <input name="name" type="text" required placeholder="Your Name" style="padding:0.75rem;border:1px solid #cbd5e1;border-radius:8px;min-height:44px;" />\n'
+                    f'    <input name="email" type="email" required placeholder="Your Email" style="padding:0.75rem;border:1px solid #cbd5e1;border-radius:8px;min-height:44px;" />\n'
+                    f'    <textarea name="message" rows="3" required placeholder="How can we help?" style="padding:0.75rem;border:1px solid #cbd5e1;border-radius:8px;"></textarea>\n'
+                    f'    <button type="submit" style="padding:0.85rem 1.25rem;background:#f94406;color:#fff;border:none;border-radius:8px;font-weight:600;cursor:pointer;min-height:44px;">Send Message</button>\n'
+                    f'  </form>\n'
+                    f'</section>\n'
+                )
+                if "</body>" in html.lower():
+                    html = re.sub(r"</body>", form_block + "</body>", html, count=1, flags=re.IGNORECASE)
+                else:
+                    html += form_block
+            fixed_desc = "Added responsive Contact & Lead Capture form"
+        else:
+            try:
+                from app.services.deployment_readiness_auditor import deployment_readiness_auditor
+                deployment_readiness_auditor.heal_pre_build(str(d))
+            except Exception:
+                pass
+            fixed_desc = f"Applied automated readiness fix for {item_id}"
+
+        idx_path.write_text(html, encoding="utf-8")
+
+    deployment.logs = (deployment.logs or "") + f"[{datetime.now().strftime('%H:%M:%S')}] [CHECKLIST-FIX] ✨ {fixed_desc} (-15 tokens).\n"
+    await DeploymentService(db).log_event(deployment.id, "SUCCESS", f"Checklist auto-fix: {fixed_desc} (-15 tokens).")
+    await db.commit()
+    invalidate_site_cache(site_id=deployment.site_id, subdomain=deployment.subdomain, domain=deployment.custom_domain)
+
+    return {
+        "success": True,
+        "item_id": item_id,
+        "message": f"{fixed_desc} (-15 tokens).",
+        "ai_credits": current_user.ai_credits,
     }
 
 
@@ -2494,6 +2835,43 @@ async def resume_deployment(
     from app.api.v1.routes.site_router import invalidate_site_cache
     invalidate_site_cache(site_id=deployment.site_id, subdomain=deployment.subdomain, domain=deployment.custom_domain)
     return {"message": f"Deployment {deployment.site_id} is now active.", "live_url": deployment.live_url}
+
+
+@router.post("/{deployment_id}/cancel", status_code=status.HTTP_200_OK)
+async def cancel_deployment(
+    deployment_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Cancels an in-progress (queued/building) or active deployment, taking it offline
+    without deleting its configuration or purchased domain records.
+    """
+    stmt = select(Deployment).where(Deployment.id == deployment_id, Deployment.user_id == current_user.id)
+    deployment = (await db.execute(stmt)).scalar_one_or_none()
+    if not deployment:
+        raise HTTPException(status_code=404, detail="Deployment not found.")
+
+    try:
+        provider = get_deployment_provider(deployment.provider)
+        await provider.stop(deployment.site_id)
+    except Exception:
+        pass
+
+    deployment.status = "cancelled"
+    deployment.is_suspended = True
+    deployment.health_status = "offline"
+    deployment.logs = (deployment.logs or "") + f"[{datetime.now().strftime('%H:%M:%S')}] [CANCEL] Deployment cancelled by user.\n"
+    await DeploymentService(db).log_event(deployment.id, "WARN", "Deployment cancelled by user.")
+    await db.commit()
+
+    from app.api.v1.routes.site_router import invalidate_site_cache
+    invalidate_site_cache(site_id=deployment.site_id, subdomain=deployment.subdomain, domain=deployment.custom_domain)
+    return {
+        "success": True,
+        "status": deployment.status,
+        "message": f"Deployment {deployment.site_id} has been cancelled.",
+    }
 
 
 @router.delete("/{deployment_id}", status_code=status.HTTP_200_OK)
@@ -2921,12 +3299,16 @@ async def update_environment_variables(
     if not deployment:
         raise HTTPException(status_code=404, detail="Deployment not found.")
 
-    deployment.env_vars = payload.env_vars
+    deployment.env_vars = _encrypt_secret_env_vars(payload.env_vars, deployment.env_vars)
     await db.commit()
     await db.refresh(deployment)
     from app.api.v1.routes.site_router import invalidate_site_cache
     invalidate_site_cache(site_id=deployment.site_id, subdomain=deployment.subdomain, domain=deployment.custom_domain)
-    return deployment
+    deployment_out = deployment
+    return {
+        **DeploymentResponse.model_validate(deployment_out).model_dump(),
+        "env_vars": _mask_secret_env_vars(deployment_out.env_vars, is_owner=True),
+    }
 
 
 @router.options("/telemetry/{site_identifier}", include_in_schema=False)

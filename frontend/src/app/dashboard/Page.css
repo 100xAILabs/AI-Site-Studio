@@ -1440,9 +1440,9 @@
   background-color: rgba(0, 0, 0, 0.7);
   backdrop-filter: blur(8px);
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: center;
-  z-index: 1000;
+  z-index: 99999 !important;
   padding: 1.5rem 1rem;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
@@ -1839,8 +1839,9 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 1000;
-  padding: 1.5rem;
+  z-index: 99999 !important;
+  padding: 1.5rem !important;
+  overflow-y: auto !important;
 }
 
 .modal-content-opaque {
@@ -1853,7 +1854,8 @@
   padding: 1.75rem !important;
   box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.8) !important;
   position: relative;
-  overflow: hidden;
+  max-height: calc(100dvh - 3rem) !important;
+  overflow-y: auto !important;
 }
 
 .modal-input-solid {

@@ -16,12 +16,14 @@ import logging
 import os
 import re
 import shutil
+import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from app.core.config import settings
-from app.services.ai_service import ai_service
+from app.services.ai_service import ai_service, repair_truncated_jsx
 from app.services.debugger_service import ai_debugger
 
 logger = logging.getLogger(__name__)
@@ -39,6 +41,17 @@ class FrameworkAuditor:
     # -------------------------------------------------------------------------
     # 1. Deterministic Backend Auto-Healers (FastAPI / SQLAlchemy 2.0 / Python)
     # -------------------------------------------------------------------------
+
+    @staticmethod
+    def _prepend_python_import(code: str, import_line: str) -> str:
+        """Insert an import line safely after any module docstring and `from __future__` imports."""
+        if import_line in code:
+            return code
+        future_matches = list(re.finditer(r"^\s*from\s+__future__\s+import\s+[^\n]+\r?\n?", code, flags=re.MULTILINE))
+        if future_matches:
+            pos = future_matches[-1].end()
+            return code[:pos] + import_line + "\n" + code[pos:]
+        return import_line + "\n" + code
 
     def heal_fastapi_backend(self, backend_files: Dict[str, str]) -> Tuple[Dict[str, str], List[Dict[str, Any]]]:
         """
@@ -137,7 +150,7 @@ class FrameworkAuditor:
 
                 # 1. Missing UUID or typing imports
                 if "UUID" in code and not re.search(r'\bfrom\s+uuid\s+import\s+[^;\n]*\bUUID\b', code):
-                    code = "from uuid import UUID\n" + code
+                    code = self._prepend_python_import(code, "from uuid import UUID")
                     findings.append({"file": fpath, "fix": "Added missing `from uuid import UUID` in crud.py"})
 
                 missing_typing = [t for t in ["Optional", "List", "Dict", "Any"] if re.search(rf'\b{t}\b', code) and not re.search(rf'\bfrom\s+typing\s+import\s+[^;\n]*\b{t}\b', code)]
@@ -177,11 +190,11 @@ class FrameworkAuditor:
                     code = "from sqlalchemy.ext.asyncio import AsyncSession\n" + code
                     findings.append({"file": fpath, "fix": "Added missing `from sqlalchemy.ext.asyncio import AsyncSession`"})
                 if "UUID" in code and not re.search(r'\bimport\s+[^;\n]*\bUUID\b', code):
-                    code = "from uuid import UUID\n" + code
+                    code = self._prepend_python_import(code, "from uuid import UUID")
                     findings.append({"file": fpath, "fix": "Added missing `from uuid import UUID`"})
                 missing_typing = [t for t in ["List", "Optional", "Dict", "Any"] if re.search(rf'\b{t}\b', code) and not re.search(rf'\bfrom\s+typing\s+import\s+[^;\n]*\b{t}\b', code)]
                 if missing_typing:
-                    code = f"from typing import {', '.join(missing_typing)}\n" + code
+                    code = self._prepend_python_import(code, f"from typing import {', '.join(missing_typing)}")
                     findings.append({"file": fpath, "fix": f"Added missing typing imports: {', '.join(missing_typing)}"})
                 
                 # Replace invalid placeholder UUID("some_uuid") with uuid.uuid4()
@@ -328,7 +341,7 @@ async def health_check():
                 # Fix Pydantic v2 string validation errors when models return UUID
                 if "id: str" in code:
                     if "from uuid import UUID" not in code:
-                        code = "from uuid import UUID\n" + code
+                        code = self._prepend_python_import(code, "from uuid import UUID")
                     match_typ = re.search(r'from\s+typing\s+import\s+([^\n]+)', code)
                     if match_typ:
                         if "Union" not in match_typ.group(1):
@@ -372,17 +385,39 @@ async def health_check():
             healed[vite_env_path] = '/// <reference types="vite/client" />\n'
             findings.append({"file": vite_env_path, "fix": "Generated missing vite-env.d.ts for Vite import.meta.env typing"})
 
-        # 2. Clean bogus `export default App;` in non-App components
+        # 1b. Guarantee tsconfig.node.json if tsconfig.json references it
+        tsconfig_entry = next((p for p in healed if p.endswith("tsconfig.json")), None)
+        if tsconfig_entry and "tsconfig.node.json" in healed[tsconfig_entry] and not any(p.endswith("tsconfig.node.json") for p in healed):
+            ts_node_path = os.path.dirname(tsconfig_entry).rstrip("/") + "/tsconfig.node.json"
+            if ts_node_path.startswith("/"):
+                ts_node_path = "tsconfig.node.json"
+            healed[ts_node_path] = (
+                '{\n  "compilerOptions": {\n    "composite": true,\n    "skipLibCheck": true,\n'
+                '    "module": "ESNext",\n    "moduleResolution": "bundler",\n'
+                '    "allowSyntheticDefaultImports": true,\n    "strict": true\n  },\n'
+                '  "include": ["vite.config.ts"]\n}\n'
+            )
+            findings.append({"file": ts_node_path, "fix": "Generated missing tsconfig.node.json referenced by tsconfig.json"})
+
+        # 2. Clean bogus `export default App;` in non-App components & sanitize JSX/TSX syntax
         for fpath, code in list(healed.items()):
             if fpath.endswith((".tsx", ".jsx", ".ts", ".js")):
+                orig = code
+                ext = os.path.splitext(fpath)[1].lower()
                 basename = os.path.basename(fpath).split(".")[0]
                 if basename != "App":
-                    orig = code
                     # If file has export default App; but does NOT define App
                     if re.search(r'export\s+default\s+App\s*;', code) and "function App" not in code and "const App" not in code:
                         code = re.sub(r'\n*export\s+default\s+App\s*;?\s*$', '', code).strip() + "\n"
-                        healed[fpath] = code
                         findings.append({"file": fpath, "fix": f"Removed invalid `export default App;` from {basename}"})
+                sanitized = ai_debugger.sanitize_code_heuristics(code, ext)
+                if ext in (".tsx", ".jsx"):
+                    sanitized = repair_truncated_jsx(sanitized)
+                if sanitized != code:
+                    code = sanitized
+                    findings.append({"file": fpath, "fix": f"Sanitized JSX/TSX syntax and balanced tags in {os.path.basename(fpath)}"})
+                if code != orig:
+                    healed[fpath] = code
 
         # 3. Guarantee postcss.config.js for Tailwind processing
         has_postcss = any(p.endswith(("postcss.config.js", "postcss.config.cjs", "postcss.config.mjs")) for p in healed)
@@ -401,6 +436,33 @@ async def health_check():
                 if fpath.endswith("index.css") and "@tailwind" not in code:
                     code = "@tailwind base;\n@tailwind components;\n@tailwind utilities;\n\n" + code
                     findings.append({"file": fpath, "fix": "Added missing `@tailwind` directives to index.css"})
+                if fpath.endswith("index.css") and "@keyframes" not in code:
+                    code += (
+                        "\n/* Studio Motion & Animation System */\n"
+                        "html { scroll-behavior: smooth; }\n"
+                        "@keyframes studioFadeUp {\n"
+                        "  from { opacity: 0; transform: translateY(20px); }\n"
+                        "  to { opacity: 1; transform: translateY(0); }\n"
+                        "}\n"
+                        "@keyframes studioFloat {\n"
+                        "  0%, 100% { transform: translateY(0px); }\n"
+                        "  50% { transform: translateY(-6px); }\n"
+                        "}\n"
+                        ".animate-fade-in, .animate-fade-up {\n"
+                        "  animation: studioFadeUp 0.7s cubic-bezier(0.16, 1, 0.3, 1) both;\n"
+                        "}\n"
+                        ".animate-float {\n"
+                        "  animation: studioFloat 4s ease-in-out infinite;\n"
+                        "}\n"
+                        "@media (prefers-reduced-motion: reduce) {\n"
+                        "  *, *::before, *::after {\n"
+                        "    animation-duration: 0.01ms !important;\n"
+                        "    transition-duration: 0.01ms !important;\n"
+                        "    scroll-behavior: auto !important;\n"
+                        "  }\n"
+                        "}\n"
+                    )
+                    findings.append({"file": fpath, "fix": "Injected keyframe animations and reduced-motion rules into index.css"})
                 if code != orig:
                     healed[fpath] = code
 
@@ -434,6 +496,155 @@ async def health_check():
                         "text": str(e.text or "").strip()
                     })
         return syntax_errors
+
+    async def verify_backend_build(
+        self,
+        backend_files: Dict[str, str],
+        stack_key: str = "react-fastapi",
+        max_attempts: int = 2,
+    ) -> Tuple[bool, str, Dict[str, str]]:
+        """
+        Verify backend build/compilation in an isolated temp directory:
+        - Python (FastAPI / Django): AST parse + `python -m compileall -q`
+        - Node (Express / NestJS): `node --check` on .js/.mjs or `npm run build` for TS
+        Auto-heals failing files with AIDebuggerService and re-verifies.
+        """
+        current_files = dict(backend_files)
+        if not current_files:
+            return True, "No backend files to verify.", current_files
+
+        is_node_backend = any(k in stack_key.lower() for k in ("express", "nest", "node")) or (
+            any(p.endswith("package.json") for p in current_files) and not any(p.endswith(".py") for p in current_files)
+        )
+
+        temp_dir = tempfile.mkdtemp(prefix="studio_backend_build_")
+        try:
+            for attempt in range(1, max_attempts + 1):
+                target_root = Path(temp_dir).resolve()
+                for rel_path, content in current_files.items():
+                    clean_rel = rel_path.replace("\\", "/").lstrip("/")
+                    if clean_rel.startswith("backend/"):
+                        clean_rel = clean_rel[len("backend/"):]
+                    target = (target_root / clean_rel).resolve()
+                    if not target.is_relative_to(target_root):
+                        return False, "Generated backend contains an unsafe file path.", current_files
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text(content, encoding="utf-8")
+
+                if not is_node_backend:
+                    syntax_errors = self.check_python_syntax(current_files)
+                    if not syntax_errors:
+                        proc = await asyncio.to_thread(
+                            subprocess.run,
+                            [sys.executable, "-m", "compileall", "-q", str(target_root)],
+                            capture_output=True,
+                            text=True,
+                            timeout=60,
+                        )
+                        if proc.returncode == 0:
+                            return True, "Backend Python AST & compileall verified (0 errors).", current_files
+                        err_msg = (proc.stderr or proc.stdout or "compileall failed").strip()
+                    else:
+                        err_msg = "; ".join(f"{e['file']}:{e['line']} {e['message']}" for e in syntax_errors)
+
+                    if attempt < max_attempts:
+                        for err in syntax_errors:
+                            fpath = err["file"]
+                            if fpath in current_files:
+                                fixed = await ai_debugger.debug_code_with_ai(
+                                    code=current_files[fpath],
+                                    filename=fpath,
+                                    error_message=f"SyntaxError at line {err['line']}: {err['message']} in code: {err['text']}",
+                                    framework="python",
+                                )
+                                if fixed:
+                                    current_files[fpath] = fixed
+                        continue
+                    return False, f"Backend Python build check failed: {err_msg}", current_files
+
+                # Node / TypeScript backend check
+                has_ts_build = any(p.endswith("tsconfig.json") for p in current_files)
+                pkg_entry = next((current_files[p] for p in current_files if p.endswith("package.json")), "")
+                has_build_script = False
+                if pkg_entry:
+                    try:
+                        has_build_script = "build" in (json.loads(pkg_entry).get("scripts") or {})
+                    except Exception:
+                        pass
+
+                if has_ts_build and has_build_script:
+                    from app.services.studio_runtime import studio_runtime
+                    build_res = await asyncio.to_thread(
+                        studio_runtime.run_project_build_sync,
+                        temp_dir,
+                        script_name="build",
+                        timeout_seconds=int(getattr(settings, "STUDIO_BUILD_TIMEOUT_SECONDS", 900)),
+                    )
+                    if build_res.exit_code == 0:
+                        return True, "Backend TypeScript `npm run build` verified (0 errors).", current_files
+                    if attempt < max_attempts:
+                        success, final_log, repaired = await ai_debugger.debug_project_build(
+                            project_root=temp_dir,
+                            build_cmd=["npm", "run", "build"],
+                            initial_error_log=build_res.logs or "Backend build failed",
+                            max_attempts=1,
+                            framework="node",
+                        )
+                        for rel_repaired, fixed_content in repaired.items():
+                            norm = rel_repaired.replace("\\", "/")
+                            for candidate in (f"backend/{norm}", norm):
+                                if candidate in current_files:
+                                    current_files[candidate] = fixed_content
+                        if success:
+                            return True, "Backend TypeScript build repaired and verified.", current_files
+                        continue
+                    return False, f"Backend TypeScript build failed: {(build_res.logs or '')[:400]}", current_files
+
+                # Plain JS syntax check via `node --check`
+                node_bin = shutil.which("node")
+                if not node_bin:
+                    return True, "Backend Node files staged (node binary unavailable for syntax check).", current_files
+
+                js_errors: List[Tuple[str, str]] = []
+                for rel_path in current_files:
+                    if rel_path.endswith((".js", ".mjs", ".cjs")):
+                        clean_rel = rel_path.replace("\\", "/").lstrip("/")
+                        if clean_rel.startswith("backend/"):
+                            clean_rel = clean_rel[len("backend/"):]
+                        file_on_disk = (target_root / clean_rel).resolve()
+                        if file_on_disk.exists():
+                            proc = await asyncio.to_thread(
+                                subprocess.run,
+                                [node_bin, "--check", str(file_on_disk)],
+                                capture_output=True,
+                                text=True,
+                                timeout=20,
+                            )
+                            if proc.returncode != 0:
+                                js_errors.append((rel_path, (proc.stderr or proc.stdout or "Syntax error").strip()))
+
+                if not js_errors:
+                    return True, "Backend Node.js syntax check verified (0 errors).", current_files
+
+                if attempt < max_attempts:
+                    for rel_path, err_text in js_errors:
+                        fixed = await ai_debugger.debug_code_with_ai(
+                            code=current_files[rel_path],
+                            filename=rel_path,
+                            error_message=err_text,
+                            framework="javascript",
+                        )
+                        if fixed:
+                            current_files[rel_path] = fixed
+                    continue
+                return False, f"Backend Node.js syntax check failed: {js_errors[0][0]}: {js_errors[0][1][:300]}", current_files
+
+            return False, "Backend build verification did not pass.", current_files
+        except Exception as exc:
+            logger.error("Backend build verification error: %s", exc)
+            return False, f"Backend build verification failed: {exc}", current_files
+        finally:
+            shutil.rmtree(temp_dir, ignore_errors=True)
 
     # -------------------------------------------------------------------------
     # 4. Frontend Build Check (npm run build)
@@ -545,35 +756,28 @@ async def health_check():
             "backend_healed_fixes": [],
             "frontend_healed_fixes": [],
             "syntax_errors_found": [],
+            "backend_build_verified": False,
+            "backend_build_log": "",
             "build_verified": False,
             "build_log": "",
             "health_endpoint_verified": False,
         }
 
-        # Step 1: Backend Healing
+        # Step 1: Backend Healing & Build Check
         if backend_files:
             if status_callback:
-                await status_callback("Auditing backend database models, SQLAlchemy 2.0 async queries, and route prefixes.")
+                await status_callback("Auditing backend database models, API routes, and verifying backend build.")
             
             backend_files, be_fixes = self.heal_fastapi_backend(backend_files)
             audit_report["backend_healed_fixes"] = be_fixes
 
-            # AST syntax check
             syntax_errors = self.check_python_syntax(backend_files)
             audit_report["syntax_errors_found"] = syntax_errors
-            if syntax_errors:
-                logger.warning("[Framework Auditor] Detected %d Python syntax error(s). Healing...", len(syntax_errors))
-                for err in syntax_errors:
-                    fpath = err["file"]
-                    if fpath in backend_files:
-                        fixed_code = await ai_debugger.debug_code_with_ai(
-                            code=backend_files[fpath],
-                            filename=fpath,
-                            error_message=f"SyntaxError at line {err['line']}: {err['message']} in code: {err['text']}",
-                            framework="python"
-                        )
-                        if fixed_code:
-                            backend_files[fpath] = fixed_code
+            be_ok, be_log, backend_files = await self.verify_backend_build(
+                backend_files, stack_key=stack_key, max_attempts=2
+            )
+            audit_report["backend_build_verified"] = be_ok
+            audit_report["backend_build_log"] = be_log[:1000]
 
             # Verify /api/health route presence
             has_health = any("/api/health" in content or "read_health" in content or "health_check" in content for content in backend_files.values())
@@ -600,9 +804,208 @@ async def health_check():
                 if success:
                     await status_callback("Frontend build verified successfully (`npm run build` passed with 0 errors).")
                 else:
-                    await status_callback("Frontend build self-healing completed.")
+                    await status_callback("Frontend build verification flagged issues; running deep runtime & asset audit.")
+
+        # Step 3: Deep Runtime, Image, Route, and API Contract Audit + Auto-Repair
+        runtime_findings = self.audit_fullstack_runtime_and_assets(backend_files, react_files, stack_key)
+        fe_issue_files = {
+            f["file"] for f in runtime_findings
+            if f.get("category") in ("jsx_syntax", "preview_compat", "missing_asset", "dead_route", "missing_animations")
+            and f.get("file") in react_files
+        }
+        fe_modified = False
+        for fpath in fe_issue_files:
+            issue_msgs = "; ".join(f["message"] for f in runtime_findings if f.get("file") == fpath)
+            fixed_fe = await ai_debugger.debug_code_with_ai(
+                code=react_files[fpath],
+                filename=fpath,
+                error_message=(
+                    f"{issue_msgs}. Fix all listed issues: balance JSX/TSX braces/parens, "
+                    "replace missing local image paths with valid project assets or verified placeholder URLs, "
+                    "and ensure all <Link to> routes match declared <Route> paths."
+                ),
+                framework="react",
+            )
+            if fixed_fe and fixed_fe != react_files[fpath]:
+                react_files[fpath] = fixed_fe
+                fe_modified = True
+                audit_report["frontend_healed_fixes"].append({"file": fpath, "fix": f"AI repaired runtime/asset/route issue: {issue_msgs[:120]}"})
+
+        api_mismatches = [f for f in runtime_findings if f.get("category") == "api_mismatch"]
+        be_modified = False
+        if api_mismatches and backend_files:
+            be_target = next(
+                (p for p in backend_files if p.endswith(("app/main.py", "main.py", "routes.py", "server.js", "app.js", "index.js"))),
+                next(iter(backend_files)),
+            )
+            missing_endpoints = "; ".join(sorted({f["message"] for f in api_mismatches}))
+            be_fw = "javascript" if be_target.endswith((".js", ".mjs", ".cjs")) else "python"
+            fixed_be = await ai_debugger.debug_code_with_ai(
+                code=backend_files[be_target],
+                filename=be_target,
+                error_message=f"Add missing backend API routes required by frontend: {missing_endpoints}",
+                framework=be_fw,
+            )
+            if fixed_be and fixed_be != backend_files[be_target]:
+                backend_files[be_target] = fixed_be
+                be_modified = True
+                audit_report["backend_healed_fixes"].append({"file": be_target, "fix": f"AI added missing API routes: {missing_endpoints[:120]}"})
+
+        if be_modified and backend_files:
+            be_ok, be_log, backend_files = await self.verify_backend_build(backend_files, stack_key=stack_key, max_attempts=2)
+            audit_report["backend_build_verified"] = be_ok
+            audit_report["backend_build_log"] = be_log[:1000]
+
+        if fe_modified and react_files:
+            fe_fw = "vue" if stack_key.startswith("vue-") else "angular" if stack_key.startswith("angular-") else "react"
+            success, build_log, react_files = await self.verify_frontend_build(react_files, max_attempts=2, framework=fe_fw)
+            audit_report["build_verified"] = success
+            audit_report["build_log"] = build_log[:1000]
+
+        if fe_issue_files or api_mismatches:
+            runtime_findings = self.audit_fullstack_runtime_and_assets(backend_files, react_files, stack_key)
+
+        audit_report["runtime_findings"] = runtime_findings
+        has_critical = any(f.get("severity") == "critical" for f in runtime_findings)
+        audit_report["passed"] = bool(
+            (not backend_files or audit_report["backend_build_verified"])
+            and (not react_files or audit_report["build_verified"])
+            and not has_critical
+        )
 
         return backend_files, react_files, audit_report
+
+    def audit_fullstack_runtime_and_assets(
+        self,
+        backend_files: Dict[str, str],
+        react_files: Dict[str, str],
+        stack_key: str = "react-fastapi",
+    ) -> List[Dict[str, str]]:
+        """
+        Deterministic multi-angle audit across frontend + backend:
+        1. Broken/missing local image paths in JSX/TSX/CSS/HTML
+        2. Dead internal <Link to> / navigate() routes vs declared <Route path>
+        3. Frontend /api/... calls vs declared backend routes
+        4. Live-preview compatibility (unbalanced braces/parens, missing App default export)
+        """
+        findings: List[Dict[str, str]] = []
+        if not react_files:
+            return findings
+
+        norm_fe_paths = {p.replace("\\", "/").lstrip("./").lstrip("/"): p for p in react_files}
+        norm_fe_basenames = {os.path.basename(p).lower() for p in norm_fe_paths}
+
+        declared_routes: set[str] = {"/"}
+        linked_routes: List[Tuple[str, str]] = []
+        called_api_paths: List[Tuple[str, str]] = []
+
+        route_decl_re = re.compile(r"""<Route\b[^>]*\bpath\s*=\s*["']([^"']+)["']""", re.IGNORECASE)
+        link_to_re = re.compile(r"""<(?:Link|NavLink)\b[^>]*\bto\s*=\s*["'](/[^"'?#]*)["']""", re.IGNORECASE)
+        img_local_re = re.compile(r"""<img\b[^>]*?\bsrc\s*=\s*["'](/[^"'\s>]+|\./[^"'\s>]+)["']""", re.IGNORECASE)
+        api_call_re = re.compile(r"""(?:fetch|axios\.(?:get|post|put|patch|delete)|api\.(?:get|post|put|patch|delete))\(\s*["'`](/api/[^"'`?$\s]+)["'`]""", re.IGNORECASE)
+
+        for fpath, code in react_files.items():
+            ext = os.path.splitext(fpath)[1].lower()
+            if ext not in (".tsx", ".jsx", ".ts", ".js", ".html", ".css"):
+                continue
+
+            for m in route_decl_re.finditer(code):
+                declared_routes.add("/" + m.group(1).strip().lstrip("/").rstrip("/") or "/")
+
+            for m in link_to_re.finditer(code):
+                target = "/" + m.group(1).strip().lstrip("/").rstrip("/")
+                linked_routes.append((fpath, target or "/"))
+
+            for m in api_call_re.finditer(code):
+                called_api_paths.append((fpath, m.group(1).strip()))
+
+            for m in img_local_re.finditer(code):
+                raw_src = m.group(1).strip()
+                if raw_src.startswith("/api/"):
+                    continue
+                clean_src = raw_src.lstrip("./").lstrip("/")
+                if not clean_src:
+                    continue
+                candidates = {
+                    clean_src,
+                    f"public/{clean_src}",
+                    f"src/{clean_src}",
+                    f"frontend/public/{clean_src}",
+                    f"frontend/src/{clean_src}",
+                }
+                if not any(c in norm_fe_paths for c in candidates) and os.path.basename(clean_src).lower() not in norm_fe_basenames:
+                    findings.append({
+                        "severity": "warning",
+                        "category": "missing_asset",
+                        "file": fpath,
+                        "message": f"Image reference '{raw_src}' has no matching local asset file in the project.",
+                    })
+
+            if ext in (".tsx", ".jsx"):
+                if "</script>" in code.lower():
+                    findings.append({
+                        "severity": "critical",
+                        "category": "preview_compat",
+                        "file": fpath,
+                        "message": "File contains literal '</script>' which can break inline preview compilation.",
+                    })
+                if os.path.basename(fpath).lower() in ("app.tsx", "app.jsx") and "export default" not in code and "export const App" not in code and "export function App" not in code:
+                    findings.append({
+                        "severity": "critical",
+                        "category": "jsx_syntax",
+                        "file": fpath,
+                        "message": "Root App component is missing an App export (`export default` or `export const App`).",
+                    })
+                # Check basic bracket balance outside strings/comments is non-trivial, so flag severe mismatches
+                if abs(code.count("{") - code.count("}")) > 2 or abs(code.count("(") - code.count(")")) > 2:
+                    findings.append({
+                        "severity": "critical",
+                        "category": "jsx_syntax",
+                        "file": fpath,
+                        "message": f"Unbalanced braces or parentheses detected ({{={code.count('{')}/{code.count('}')}, (={code.count('(')}/{code.count(')')}).",
+                    })
+
+        # Check dead internal <Link to="/...">
+        if len(declared_routes) > 1:
+            for fpath, route_target in linked_routes:
+                norm_target = route_target.rstrip("/") or "/"
+                if norm_target not in declared_routes and not any(r.endswith("/*") and norm_target.startswith(r[:-1]) for r in declared_routes):
+                    findings.append({
+                        "severity": "warning",
+                        "category": "dead_route",
+                        "file": fpath,
+                        "message": f"Navigation link '{route_target}' does not match any declared <Route path>.",
+                    })
+
+        # Check frontend /api/... calls against backend routes
+        if backend_files and called_api_paths:
+            backend_blob = "\n".join(backend_files.values())
+            for fpath, api_path in called_api_paths:
+                tail = api_path.rstrip("/").split("/")[-1]
+                if api_path not in backend_blob and f"/{tail}" not in backend_blob:
+                    findings.append({
+                        "severity": "warning",
+                        "category": "api_mismatch",
+                        "file": fpath,
+                        "message": f"Frontend calls '{api_path}' which was not found in generated backend routes.",
+                    })
+
+        # Check that React templates include motion/animations
+        has_animations = any(
+            ("@keyframes" in code or "motion." in code or "animate-" in code or "transition-" in code)
+            for p, code in react_files.items()
+            if p.endswith((".tsx", ".jsx", ".css", ".scss"))
+        )
+        if not has_animations:
+            app_entry = next((p for p in react_files if os.path.basename(p).lower() in ("app.tsx", "app.jsx", "home.tsx", "home.jsx")), next(iter(react_files)))
+            findings.append({
+                "severity": "warning",
+                "category": "missing_animations",
+                "file": app_entry,
+                "message": "Template lacks entrance/hover animations. Add smooth fade-up entrance animations and hover transitions.",
+            })
+
+        return findings
 
 
 # Singleton instance

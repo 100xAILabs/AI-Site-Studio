@@ -177,47 +177,229 @@ class LocalDeploymentProvider(DeploymentProvider):
             cmd_parts = ["npm", "run", "build"]
 
         script_name = cmd_parts[2] if len(cmd_parts) >= 3 and cmd_parts[1] in ("run", "run-script") else "build"
-        logs.append(f"📦 Installing dependencies and building '{script_name}' in the isolated Studio runtime...")
         try:
-            from app.services.studio_runtime import studio_runtime
-            runtime_result = await asyncio.to_thread(
-                studio_runtime.run_project_build_sync,
-                project_root,
-                script_name=script_name,
-                timeout_seconds=int(getattr(settings, "STUDIO_BUILD_TIMEOUT_SECONDS", 900)),
-                output_dir=output_dir,
-                env_vars=tenant_build_env,
-            )
-            logs.extend("  " + line for line in runtime_result.logs.splitlines())
+            from app.services.deployment_readiness_auditor import deployment_readiness_auditor
+            deployment_readiness_auditor.heal_pre_build(project_root)
+        except Exception as e_pre:
+            logger.info("Pre-build heal skipped: %s", e_pre)
 
-            if runtime_result.exit_code != 0:
-                try:
-                    from app.services.deployment_readiness_auditor import deployment_readiness_auditor
-                    heal_result = deployment_readiness_auditor.diagnose_and_heal_build_failure(
-                        source_path=project_root,
-                        build_logs=runtime_result.logs,
-                    )
-                    if heal_result.get("healed"):
-                        logs.append("🔄 Re-attempting the isolated build after automated healing...")
-                        runtime_result = await asyncio.to_thread(
-                            studio_runtime.run_project_build_sync,
-                            project_root,
-                            script_name=script_name,
-                            timeout_seconds=int(getattr(settings, "STUDIO_BUILD_TIMEOUT_SECONDS", 900)),
-                            output_dir=output_dir,
-                            env_vars=tenant_build_env,
+        logs.append(f"📦 Installing dependencies and building '{script_name}'...")
+        try:
+            from app.services.studio_runtime import studio_runtime, StudioRuntimeError
+            try:
+                runtime_result = await asyncio.to_thread(
+                    studio_runtime.run_project_build_sync,
+                    project_root,
+                    script_name=script_name,
+                    timeout_seconds=int(getattr(settings, "STUDIO_BUILD_TIMEOUT_SECONDS", 900)),
+                    output_dir=output_dir,
+                    env_vars=tenant_build_env,
+                )
+                logs.extend("  " + line for line in runtime_result.logs.splitlines())
+
+                if runtime_result.exit_code != 0:
+                    try:
+                        from app.services.deployment_readiness_auditor import deployment_readiness_auditor
+                        heal_result = deployment_readiness_auditor.diagnose_and_heal_build_failure(
+                            source_path=project_root,
+                            build_logs=runtime_result.logs,
                         )
-                        logs.extend("  " + line for line in runtime_result.logs.splitlines())
-                except Exception as heal_error:
-                    logger.info("Isolated build repair skipped: %s", type(heal_error).__name__)
+                        if heal_result.get("healed"):
+                            logs.append("🔄 Re-attempting the isolated build after automated healing...")
+                            runtime_result = await asyncio.to_thread(
+                                studio_runtime.run_project_build_sync,
+                                project_root,
+                                script_name=script_name,
+                                timeout_seconds=int(getattr(settings, "STUDIO_BUILD_TIMEOUT_SECONDS", 900)),
+                                output_dir=output_dir,
+                                env_vars=tenant_build_env,
+                            )
+                            logs.extend("  " + line for line in runtime_result.logs.splitlines())
+                    except Exception as heal_error:
+                        logger.info("Isolated build repair skipped: %s", type(heal_error).__name__)
 
-            if runtime_result.exit_code != 0:
-                logs.append(f"❌ Isolated build failed with exit code {runtime_result.exit_code}")
-                return False, "\n".join(logs), ""
-            logs.append("✓ Build completed successfully.")
+                if runtime_result.exit_code != 0:
+                    logs.append(f"❌ Isolated build failed with exit code {runtime_result.exit_code}")
+                    return False, "\n".join(logs), ""
+                logs.append("✓ Build completed successfully.")
+            except StudioRuntimeError as sre:
+                if getattr(settings, "ENVIRONMENT", "development").lower() == "production":
+                    raise
+                import subprocess
+                npm_bin = shutil.which("npm")
+                if not npm_bin:
+                    raise sre
+                logs.append("⚠️ Isolated Docker runtime unavailable in local dev; running local npm build fallback...")
+                local_env = {**os.environ, **{k: str(v) for k, v in (tenant_build_env or {}).items()}}
+                # Ensure npm install always installs devDependencies (typescript/tsc, vite) even if NODE_ENV=production
+                install_env = {**local_env, "NODE_ENV": "development"}
+
+                def _missing_pkg_json_deps(root_dir: str) -> list[str]:
+                    pkg_file = os.path.join(root_dir, "package.json")
+                    nm_dir = os.path.join(root_dir, "node_modules")
+                    if not os.path.isdir(nm_dir):
+                        return ["*"]
+                    if not os.path.isfile(pkg_file):
+                        return []
+                    try:
+                        with open(pkg_file, "r", encoding="utf-8", errors="ignore") as pf:
+                            pdata = json.load(pf)
+                        deps = {}
+                        deps.update(pdata.get("dependencies") or {})
+                        deps.update(pdata.get("devDependencies") or {})
+                        missing = []
+                        for dep_name in deps.keys():
+                            dep_path = os.path.join(nm_dir, *dep_name.split("/"))
+                            if not os.path.exists(dep_path):
+                                missing.append(dep_name)
+                        bin_dir = os.path.join(nm_dir, ".bin")
+                        if "typescript" in deps and not (os.path.exists(os.path.join(bin_dir, "tsc")) or os.path.exists(os.path.join(bin_dir, "tsc.cmd"))):
+                            missing.append("typescript")
+                        if "vite" in deps and not (os.path.exists(os.path.join(bin_dir, "vite")) or os.path.exists(os.path.join(bin_dir, "vite.cmd"))):
+                            missing.append("vite")
+                        return missing
+                    except Exception:
+                        return []
+
+                def _extract_missing_modules(err_text: str) -> list[str]:
+                    if not err_text:
+                        return []
+                    found = set()
+                    for pat in (
+                        r"Cannot find module ['\"]([^'\"./][^'\"]*)['\"]",
+                        r"Cannot find package ['\"]([^'\"./][^'\"]*)['\"]",
+                        r'Could not resolve ["\']([^"\'./][^"\']*)["\']',
+                    ):
+                        for m in re_lib.findall(pat, err_text):
+                            pkg = m.split("/")[0] if not m.startswith("@") else "/".join(m.split("/")[:2])
+                            if pkg and pkg not in ("fs", "path", "os", "url", "crypto", "http", "https", "stream", "util", "events", "buffer"):
+                                found.add(pkg)
+                    if "'tsc' is not recognized" in err_text or "tsc: not found" in err_text or "tsc: command not found" in err_text:
+                        found.add("typescript")
+                    if "'vite' is not recognized" in err_text or "vite: not found" in err_text or "vite: command not found" in err_text:
+                        found.add("vite")
+                    return sorted(found)
+
+                async def _ensure_npm_deps(extra_pkgs: list[str] | None = None) -> bool:
+                    missing_existing = await asyncio.to_thread(_missing_pkg_json_deps, project_root)
+                    ran_install = False
+                    if missing_existing:
+                        logs.append(f"📦 Installing missing dependencies ({len(missing_existing)} package(s))...")
+                        inst_proc = await asyncio.to_thread(
+                            subprocess.run,
+                            [npm_bin, "install", "--include=dev", "--prefer-offline", "--no-audit", "--no-fund"],
+                            cwd=project_root,
+                            env=install_env,
+                            capture_output=True,
+                            text=True,
+                            timeout=300,
+                        )
+                        ran_install = True
+                        if inst_proc.returncode != 0 and inst_proc.stderr:
+                            logs.extend("  " + ln for ln in inst_proc.stderr.splitlines()[-15:])
+                    if extra_pkgs:
+                        pkg_file = os.path.join(project_root, "package.json")
+                        declared = set()
+                        if os.path.isfile(pkg_file):
+                            try:
+                                with open(pkg_file, "r", encoding="utf-8", errors="ignore") as pf:
+                                    pd = json.load(pf)
+                                declared.update((pd.get("dependencies") or {}).keys())
+                                declared.update((pd.get("devDependencies") or {}).keys())
+                            except Exception:
+                                pass
+                        to_add = [p for p in extra_pkgs if p not in declared]
+                        if to_add:
+                            logs.append(f"📦 Auto-installing undeclared package(s): {', '.join(to_add)}")
+                            add_proc = await asyncio.to_thread(
+                                subprocess.run,
+                                [npm_bin, "install", *to_add, "--save", "--include=dev", "--prefer-offline", "--no-audit", "--no-fund"],
+                                cwd=project_root,
+                                env=install_env,
+                                capture_output=True,
+                                text=True,
+                                timeout=300,
+                            )
+                            ran_install = True
+                            if add_proc.returncode != 0 and add_proc.stderr:
+                                logs.extend("  " + ln for ln in add_proc.stderr.splitlines()[-15:])
+                    return ran_install
+
+                await _ensure_npm_deps()
+
+                async def _run_local_build():
+                    return await asyncio.to_thread(
+                        subprocess.run,
+                        [npm_bin, "run", script_name],
+                        cwd=project_root,
+                        env=local_env,
+                        capture_output=True,
+                        text=True,
+                        timeout=300,
+                    )
+
+                build_proc = await _run_local_build()
+                combined_out = ((build_proc.stdout or "") + "\n" + (build_proc.stderr or "")).strip()
+                if combined_out:
+                    logs.extend("  " + ln for ln in combined_out.splitlines()[-40:])
+
+                # Iterative Auto-Fix Loop: keeps repairing dependencies, deterministic issues, and AI code issues until build passes
+                for repair_round in range(1, 4):
+                    if build_proc.returncode == 0:
+                        break
+                    logs.append(f"🩺 Build failed — Auto-Heal pass {repair_round}/3...")
+                    changed = False
+
+                    # 1) Auto-install any missing npm packages detected in compiler/bundler output
+                    missing_mods = _extract_missing_modules(combined_out)
+                    if missing_mods or await asyncio.to_thread(_missing_pkg_json_deps, project_root):
+                        if await _ensure_npm_deps(missing_mods):
+                            changed = True
+
+                    # 2) Deterministic pre-build & failure auditor
+                    try:
+                        from app.services.deployment_readiness_auditor import deployment_readiness_auditor
+                        heal_res = deployment_readiness_auditor.diagnose_and_heal_build_failure(
+                            source_path=project_root,
+                            build_logs=combined_out,
+                        )
+                        if heal_res and heal_res.get("healed"):
+                            changed = True
+                    except Exception:
+                        pass
+
+                    if changed:
+                        build_proc = await _run_local_build()
+                        combined_out = ((build_proc.stdout or "") + "\n" + (build_proc.stderr or "")).strip()
+                        if build_proc.returncode == 0:
+                            break
+
+                    # 3) AI Code Debugger loop (AST heuristics + LLM multi-attempt file repair)
+                    try:
+                        from app.services.debugger_service import ai_debugger
+                        healed_ok, ai_log, _ = await ai_debugger.debug_project_build(
+                            project_root=project_root,
+                            build_cmd=[npm_bin, "run", script_name],
+                            initial_error_log=combined_out,
+                            max_attempts=3,
+                            framework="react",
+                        )
+                        if ai_log:
+                            logs.extend("  " + ln for ln in ai_log.splitlines()[-20:])
+                        build_proc = await _run_local_build()
+                        combined_out = ((build_proc.stdout or "") + "\n" + (build_proc.stderr or "")).strip()
+                        if healed_ok or build_proc.returncode == 0:
+                            break
+                    except Exception as ai_err:
+                        logger.warning("AI deployment build healer error: %s", ai_err)
+
+                if build_proc.returncode != 0:
+                    logs.append(f"❌ Local build failed with exit code {build_proc.returncode}")
+                    return False, "\n".join(logs), ""
+                logs.append("✓ Local build & self-heal completed successfully.")
         except Exception as e:
-            logger.exception("Isolated project build could not start for %s", project_root)
-            logs.append(f"❌ Isolated build error: {type(e).__name__}: {e}")
+            logger.exception("Project build could not start for %s", project_root)
+            logs.append(f"❌ Build error: {type(e).__name__}: {e}")
             return False, "\n".join(logs), ""
 
         # 5. Locate compiled artifact directory containing index.html

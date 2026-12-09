@@ -1312,6 +1312,8 @@ async def _fulfill_order_licenses(db: AsyncSession, order: Order, user_email: Op
             sub.next_billing_date = target_user.subscription_expires_at
             sub.last_successful_payment_at = now_utc
             sub.grace_period_end = None
+            from app.services.entitlement_service import sync_extreme_seller_templates
+            await sync_extreme_seller_templates(db, target_user)
 
             logger.info(
                 "Upgraded user %s subscription tier to %s (Expires: %s, AI credits: %s)",
@@ -2438,6 +2440,8 @@ async def razorpay_webhook(
             target_user.subscription_tier = "free"
             target_user.subscription_status = "canceled"
             target_user.ai_credits = max(0, target_user.purchased_ai_credits or 0)
+            from app.services.entitlement_service import sync_extreme_seller_templates
+            await sync_extreme_seller_templates(db, target_user)
             await db.commit()
             logger.info(f"Razorpay webhook: {event} downgraded {target_user.email} to free")
             return {"status": "subscription_revoked", "user_email": target_user.email, "tier": "free"}
@@ -2896,12 +2900,16 @@ async def purchase_plan(
         current_user.subscription_status = "canceled"
         current_user.auto_renew = False
         current_user.ai_credits = max(0, current_user.purchased_ai_credits or 0)
-        from app.services.entitlement_service import EntitlementService
+        from app.services.entitlement_service import (
+            EntitlementService,
+            sync_extreme_seller_templates,
+        )
         ent_svc = EntitlementService(db)
         sub = await ent_svc.get_or_create_user_subscription(current_user)
         sub.plan_id = "free"
         sub.status = "active"
         sub.cancel_at_period_end = False
+        await sync_extreme_seller_templates(db, current_user)
         await db.commit()
         return {
             "status": "completed",

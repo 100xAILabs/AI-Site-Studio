@@ -260,16 +260,29 @@ class EnvScannerService:
         detected_keys: set[str] = set(env_keys or [])
         files = file_contents or {}
         existing = existing_env or {}
+        parsed_env_defaults: Dict[str, str] = {}
+        parsed_env_sources: Dict[str, str] = {}
 
-        # 1. Parse .env.example files if provided in files dict
+        for k in existing:
+            if not str(k).startswith("__"):
+                detected_keys.add(str(k))
+
+        # 1. Parse ALL .env* files (.env, .env.example, .env.local, .env.production, frontend/.env*, backend/.env*)
         for path, content in files.items():
-            if ".env" in path.lower() or path.endswith(".example"):
+            norm_p = path.replace("\\", "/").lower()
+            base_p = norm_p.rsplit("/", 1)[-1]
+            if base_p.startswith(".env") or ".env." in base_p or path.endswith(".example"):
                 for line in content.splitlines():
                     line = line.strip()
                     if line and not line.startswith("#") and "=" in line:
-                        var_name = line.split("=", 1)[0].strip()
+                        var_name, var_val = line.split("=", 1)
+                        var_name = var_name.strip()
+                        var_val = var_val.strip().strip('"').strip("'")
                         if var_name:
                             detected_keys.add(var_name)
+                            parsed_env_sources.setdefault(var_name, path)
+                            if var_val and not any(p in var_val.lower() for p in ("your_", "your-", "changeme", "replace_me", "xxx")):
+                                parsed_env_defaults.setdefault(var_name, var_val)
 
         # 2. Heuristically discover env variables referenced in code
         for path, content in files.items():

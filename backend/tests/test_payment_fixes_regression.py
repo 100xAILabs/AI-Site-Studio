@@ -590,3 +590,247 @@ async def test_purchase_plan_verify_razorpay_upgrades_user_without_datetime_erro
     me = (await auth_client.get("/api/v1/auth/me")).json()
     assert me["subscription_tier"] == "extreme"
     assert me["ai_credits"] == 500
+
+
+@pytest.mark.asyncio
+async def test_extreme_seller_templates_pause_on_cancel_and_restore_on_reactivate(
+    client: AsyncClient, db: AsyncSession,
+):
+    """Cancelled/downgraded Extreme sellers have marketplace templates suspended (not deleted) and restored on reactivation."""
+    import uuid
+    from decimal import Decimal
+    from sqlalchemy import select
+    from app.models.user import User, UserRole
+    from app.models.category import Category
+    from app.models.template import Template, TemplateStatus
+    from app.services.entitlement_service import (
+        EXTREME_PAUSE_REASON,
+        sync_extreme_seller_templates,
+    )
+
+    seller_slug = f"extremeseller{uuid.uuid4().hex[:8]}"
+    seller = User(
+        id=uuid.uuid4(),
+        email=f"{seller_slug}@example.com",
+        username=seller_slug,
+        hashed_password="hashed",
+        full_name="Extreme Seller",
+        role=UserRole.USER,
+        subscription_tier="extreme",
+    )
+    cat = Category(
+        id=uuid.uuid4(),
+        name=f"SaaS-{uuid.uuid4().hex[:6]}",
+        slug=f"saas-{uuid.uuid4().hex[:6]}",
+    )
+    db.add_all([seller, cat])
+    await db.flush()
+
+    tpl = Template(
+        id=uuid.uuid4(),
+        seller_id=seller.id,
+        category_id=cat.id,
+        title="Extreme Market Kit",
+        slug=f"extreme-market-kit-{uuid.uuid4().hex[:8]}",
+        short_description="Marketplace template",
+        description="Marketplace template description",
+        price=Decimal("49.00"),
+        thumbnail_url="https://example.com/thumb.png",
+        status=TemplateStatus.PUBLISHED,
+        is_marketplace=True,
+        is_deleted=False,
+        tags=["retailed", "extreme-creator"],
+    )
+    db.add(tpl)
+    await db.commit()
+
+    # 0. Active Extreme: visible in both Marketplace and Storefront
+    mkt_active = await client.get("/api/v1/templates", params={"search": tpl.title})
+    assert mkt_active.status_code == 200, mkt_active.text
+    assert any(item["id"] == str(tpl.id) for item in mkt_active.json().get("items", []))
+
+    sf_active = await client.get(f"/api/v1/creator/storefront/{seller_slug}")
+    assert sf_active.status_code == 200, sf_active.text
+    assert any(item["id"] == str(tpl.id) for item in sf_active.json().get("templates", []))
+
+    # 1. Downgrade/cancel Extreme -> template must be SUSPENDED (not deleted) and hidden from both
+    seller.subscription_tier = "free"
+    paused_count = await sync_extreme_seller_templates(db, seller)
+    await db.commit()
+
+    assert paused_count == 1
+    refreshed = (await db.execute(select(Template).where(Template.id == tpl.id))).scalar_one()
+    assert refreshed.status == TemplateStatus.SUSPENDED
+    assert refreshed.is_deleted is False
+    assert refreshed.rejection_reason == EXTREME_PAUSE_REASON
+
+    mkt_paused = await client.get("/api/v1/templates", params={"search": tpl.title})
+    assert mkt_paused.status_code == 200, mkt_paused.text
+    assert not any(item["id"] == str(tpl.id) for item in mkt_paused.json().get("items", []))
+
+    sf_paused = await client.get(f"/api/v1/creator/storefront/{seller_slug}")
+    assert sf_paused.status_code == 200, sf_paused.text
+    assert not any(item["id"] == str(tpl.id) for item in sf_paused.json().get("templates", []))
+
+    # 2. Reactivate Extreme -> paused template must be restored to PUBLISHED and visible again
+    seller.subscription_tier = "extreme"
+    restored_count = await sync_extreme_seller_templates(db, seller)
+    await db.commit()
+
+    assert restored_count == 1
+    refreshed = (await db.execute(select(Template).where(Template.id == tpl.id))).scalar_one()
+    assert refreshed.status == TemplateStatus.PUBLISHED
+    assert refreshed.is_deleted is False
+    assert refreshed.rejection_reason is None
+
+    mkt_restored = await client.get("/api/v1/templates", params={"search": tpl.title})
+    assert mkt_restored.status_code == 200, mkt_restored.text
+    assert any(item["id"] == str(tpl.id) for item in mkt_restored.json().get("items", []))
+
+    sf_restored = await client.get(f"/api/v1/creator/storefront/{seller_slug}")
+    assert sf_restored.status_code == 200, sf_restored.text
+    assert any(item["id"] == str(tpl.id) for item in sf_restored.json().get("templates", []))
+
+
+@pytest.mark.asyncio
+async def test_deployment_env_vars_encrypted_masked_and_owner_only(
+    client: AsyncClient, db: AsyncSession
+):
+    """Deployment secret keys must be encrypted at rest, masked in owner responses, and inaccessible to other users."""
+    from app.models.deployment import Deployment
+    from app.models.user import User, UserRole
+    from app.core.security import create_access_token
+
+    owner = User(
+        id=uuid.uuid4(),
+        email=f"deploy-owner-{uuid.uuid4().hex[:8]}@example.com",
+        hashed_password="hashed",
+        full_name="Deploy Owner",
+        role=UserRole.USER,
+        is_email_verified=True,
+    )
+    other = User(
+        id=uuid.uuid4(),
+        email=f"deploy-other-{uuid.uuid4().hex[:8]}@example.com",
+        hashed_password="hashed",
+        full_name="Other User",
+        role=UserRole.USER,
+        is_email_verified=True,
+    )
+    db.add_all([owner, other])
+    await db.flush()
+
+    dep = Deployment(
+        id=uuid.uuid4(),
+        user_id=owner.id,
+        site_id=f"SITE-{uuid.uuid4().hex[:6].upper()}",
+        project_name="Tea Shop Deploy",
+        subdomain=f"tea-{uuid.uuid4().hex[:6]}",
+        provider="local",
+        status="live",
+        env_vars={"__creator_branding__": {"brand_name": "Tea House"}},
+    )
+    db.add(dep)
+    await db.commit()
+
+    owner_headers = {"Authorization": f"Bearer {create_access_token(owner.id)}"}
+    other_headers = {"Authorization": f"Bearer {create_access_token(other.id)}"}
+
+    # 1. Owner updates Stripe secret & publishable keys
+    patch_res = await client.patch(
+        f"/api/v1/deployments/{dep.id}/env",
+        json={
+            "env_vars": {
+                "STRIPE_SECRET_KEY": "sk_live_secret_9876",
+                "VITE_STRIPE_PUBLISHABLE_KEY": "pk_live_1234",
+            }
+        },
+        headers=owner_headers,
+    )
+    assert patch_res.status_code == 200, patch_res.text
+    assert patch_res.json()["env_vars"]["STRIPE_SECRET_KEY"] in ("********", "••••••••••••")
+    assert patch_res.json()["env_vars"]["VITE_STRIPE_PUBLISHABLE_KEY"] in ("********", "pk_live_1234")
+
+    # 2. Verify DB stores encrypted secret and preserves __creator_branding__
+    await db.refresh(dep)
+    assert dep.env_vars["STRIPE_SECRET_KEY"].startswith("enc::")
+    assert dep.env_vars["__creator_branding__"]["brand_name"] == "Tea House"
+
+    # 3. Owner full-details returns masked secret
+    owner_det = await client.get(f"/api/v1/deployments/{dep.id}/full-details", headers=owner_headers)
+    assert owner_det.status_code == 200
+    assert owner_det.json()["is_owner"] is True
+    assert owner_det.json()["env_vars"]["STRIPE_SECRET_KEY"] == "••••••••••••"
+
+    # 4. Another user cannot view or edit the owner's keys
+    other_det = await client.get(f"/api/v1/deployments/{dep.id}/full-details", headers=other_headers)
+    assert other_det.status_code == 404
+    other_patch = await client.patch(
+        f"/api/v1/deployments/{dep.id}/env",
+        json={"env_vars": {"STRIPE_SECRET_KEY": "hacked"}},
+        headers=other_headers,
+    )
+    assert other_patch.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_fix_deployment_checklist_item_deducts_15_tokens_and_updates_html(
+    client: AsyncClient, db: AsyncSession, tmp_path
+):
+    """POST /deployments/{id}/fix-checklist-item must deduct 15 tokens and patch the deployed index.html."""
+    from pathlib import Path
+    from app.models.deployment import Deployment
+    from app.models.user import User, UserRole
+    from app.core.security import create_access_token
+
+    owner = User(
+        id=uuid.uuid4(),
+        email=f"chk-owner-{uuid.uuid4().hex[:8]}@example.com",
+        hashed_password="hashed",
+        full_name="Checklist Owner",
+        role=UserRole.USER,
+        is_email_verified=True,
+        ai_credits=25,
+    )
+    db.add(owner)
+    await db.flush()
+
+    site_id = f"SITE-{uuid.uuid4().hex[:6].upper()}"
+    dep = Deployment(
+        id=uuid.uuid4(),
+        user_id=owner.id,
+        site_id=site_id,
+        project_name="Checklist Demo",
+        subdomain=f"chk-{uuid.uuid4().hex[:6]}",
+        provider="local",
+        status="live",
+    )
+    db.add(dep)
+    await db.commit()
+
+    static_dir = Path(__file__).resolve().parents[1] / "static" / "deployments" / site_id / "current"
+    static_dir.mkdir(parents=True, exist_ok=True)
+    idx = static_dir / "index.html"
+    idx.write_text("<html><head><title>Test</title></head><body><h1>Hi</h1></body></html>", encoding="utf-8")
+
+    headers = {"Authorization": f"Bearer {create_access_token(owner.id)}"}
+    try:
+        res = await client.post(
+            f"/api/v1/deployments/{dep.id}/fix-checklist-item",
+            json={"item_id": "chk-viewport"},
+            headers=headers,
+        )
+        assert res.status_code == 200, res.text
+        assert res.json()["ai_credits"] == 10
+        assert 'name="viewport"' in idx.read_text(encoding="utf-8")
+
+        # Second call with only 10 tokens remaining must fail with 402
+        res2 = await client.post(
+            f"/api/v1/deployments/{dep.id}/fix-checklist-item",
+            json={"item_id": "chk-seo"},
+            headers=headers,
+        )
+        assert res2.status_code == 402
+    finally:
+        import shutil
+        shutil.rmtree(static_dir.parent, ignore_errors=True)

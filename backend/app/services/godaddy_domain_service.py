@@ -340,6 +340,65 @@ class GoDaddyDomainService:
         except httpx.HTTPError as exc:
             raise HTTPException(status_code=502, detail="Domain registered; registrant contact update is still pending.") from exc
 
+    async def get_domain_info(self, domain: str) -> dict:
+        """Fetch live registrar state (lock status, expiry, authCode if exposed) from GoDaddy v1."""
+        base = settings.GODADDY_API_BASE_URL.rstrip("/")
+        try:
+            async with httpx.AsyncClient(timeout=12) as client:
+                response = await client.get(
+                    f"{base}/v1/domains/{domain}",
+                    headers=self._headers(),
+                )
+            response.raise_for_status()
+            return response.json()
+        except HTTPException:
+            raise
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 404:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"Domain '{domain}' was not found in the GoDaddy registrar account.",
+                ) from exc
+            raise HTTPException(
+                status_code=502,
+                detail=f"GoDaddy domain lookup failed ({exc.response.status_code}): {exc.response.text}",
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"GoDaddy connection error while checking '{domain}'.",
+            ) from exc
+
+    async def set_transfer_lock(self, domain: str, locked: bool) -> dict:
+        """Update the ICANN registrar transfer lock on GoDaddy and return verified domain details."""
+        base = settings.GODADDY_API_BASE_URL.rstrip("/")
+        try:
+            async with httpx.AsyncClient(timeout=12) as client:
+                response = await client.patch(
+                    f"{base}/v1/domains/{domain}",
+                    headers={**self._headers(), "Content-Type": "application/json"},
+                    json={"locked": locked},
+                )
+            response.raise_for_status()
+            return await self.get_domain_info(domain)
+        except HTTPException:
+            raise
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 404:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"Domain '{domain}' was not found in the GoDaddy registrar account.",
+                ) from exc
+            raise HTTPException(
+                status_code=502,
+                detail=f"GoDaddy could not update transfer lock ({exc.response.status_code}): {exc.response.text}",
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise HTTPException(
+                status_code=502,
+                detail=f"GoDaddy connection error while updating transfer lock for '{domain}'.",
+            ) from exc
+
     async def set_auto_renew(self, domain: str, enabled: bool) -> None:
         try:
             async with httpx.AsyncClient(timeout=12) as client:
