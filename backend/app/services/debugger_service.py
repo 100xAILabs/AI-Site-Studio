@@ -448,7 +448,7 @@ DEBUGGING & REPAIR INSTRUCTIONS:
                     return studio_runtime.run_project_build_sync(
                         project_root,
                         script_name=build_script_name,
-                        timeout_seconds=int(getattr(settings, "STUDIO_BUILD_TIMEOUT_SECONDS", 900)),
+                        timeout_seconds=int(getattr(settings, "STUDIO_BUILD_TIMEOUT_SECONDS", 240)),
                     )
                 except StudioRuntimeError:
                     if getattr(settings, "ENVIRONMENT", "development").lower() == "production":

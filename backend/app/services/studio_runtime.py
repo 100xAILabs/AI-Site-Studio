@@ -304,7 +304,7 @@ class StudioRuntime:
         source_dir: str | Path,
         *,
         script_name: str = "build",
-        timeout_seconds: int = 900,
+        timeout_seconds: int = 240,
         output_dir: str | None = None,
         env_vars: dict[str, str] | None = None,
     ) -> RuntimeResult:
@@ -317,9 +317,11 @@ class StudioRuntime:
             self.write_directory(volume_name, source_dir)
             install_result = self.run_command(
                 volume_name,
-                ["npm", "install", "--offline", "--ignore-scripts", "--include=dev", "--no-audit", "--no-fund", "--progress=false"],
+                ["npm", "install", "--prefer-offline", "--ignore-scripts", "--include=dev", "--no-audit", "--no-fund", "--progress=false"],
                 timeout_seconds=timeout_seconds,
-                network_enabled=False,
+                # A cold cache must be able to fetch public registry packages; build scripts stay disabled.
+                # The generated project still builds with network access disabled below.
+                network_enabled=True,
                 npm_cache=True,
             )
             if install_result.exit_code != 0:
@@ -430,8 +432,8 @@ class StudioRuntime:
         install = await asyncio.to_thread(
             self.run_command,
             volume_name,
-            ["npm", "install", "--offline", "--ignore-scripts", "--include=dev", "--no-audit", "--no-fund"],
-            timeout_seconds=int(getattr(settings, "STUDIO_BUILD_TIMEOUT_SECONDS", 900)),
+            ["npm", "install", "--prefer-offline", "--ignore-scripts", "--include=dev", "--no-audit", "--no-fund"],
+            timeout_seconds=int(getattr(settings, "STUDIO_BUILD_TIMEOUT_SECONDS", 240)),
             network_enabled=False,
             npm_cache=True,
         )
@@ -441,7 +443,7 @@ class StudioRuntime:
             self.run_command,
             volume_name,
             ["npm", "run", "build"],
-            timeout_seconds=int(getattr(settings, "STUDIO_BUILD_TIMEOUT_SECONDS", 900)),
+            timeout_seconds=int(getattr(settings, "STUDIO_BUILD_TIMEOUT_SECONDS", 240)),
             network_enabled=False,
         )
         return RuntimeResult(exit_code=build.exit_code, logs="\n".join(part for part in (install.logs, build.logs) if part))

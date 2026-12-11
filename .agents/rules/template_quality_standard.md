@@ -81,3 +81,16 @@ The Site Studio project analyzer and automated audit tools will verify:
 1. That all declared pages are physically present.
 2. That all internal page links resolve to valid targets.
 3. That backend entry points, dependencies, and endpoints are valid and executable.
+
+---
+
+## Rule 6: Complete, High-Quality Animated Websites
+
+Every generated website must fulfill the approved brief at full depth and use a cohesive motion system that suits its subject and audience.
+
+1. **Complete deliverables**: Generate every approved page, section, requested content item, and functional interaction. Return complete files rather than excerpts, placeholders, or a reduced landing page. Preserve the user's supplied copy and assets.
+2. **Distinctive visual design**: Establish an intentional visual hierarchy, typography pairing, color and spacing tokens, art direction, and page-specific composition. Do not repeat the same undifferentiated card grid across every section.
+3. **Motion across the experience**: Include a choreographed hero entrance, progressive section reveals, purposeful staggered media or card entrances, polished navigation transitions, and tactile hover, focus, and pressed states. Add richer scroll-linked or parallax motion only where it strengthens the content.
+4. **Use existing tools**: Reuse the selected framework and any installed motion library. For static pages use reusable CSS keyframes and IntersectionObserver. Avoid adding competing animation dependencies solely for decoration.
+5. **Accessible, performant animation**: Include `prefers-reduced-motion` support that makes nonessential motion immediate while keeping all content available. Favor transform and opacity, avoid layout-shifting animation and continuous movement across large surfaces, and keep every action usable by keyboard and touch.
+6. **Quality checks**: Audit that motion appears across the site rather than in a single isolated element, reduced-motion support exists, and no section or interaction was omitted to shorten model output.

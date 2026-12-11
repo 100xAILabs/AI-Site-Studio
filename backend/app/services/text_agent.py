@@ -53,23 +53,23 @@ PROJECT BRIEF:
 MANDATORY RULES:
 1. Every planned page MUST have its own dedicated entry under "pages".
 2. NO DUPLICATE HEADLINES OR ITEMS: Each page must have unique headlines, subheadlines, and item lists.
-3. For portfolio/works pages: Provide 6-8 distinct project case studies (title, client, category, year, synopsis, metrics).
-4. For about pages: Provide real narrative story, career milestones with dates, and creative philosophy.
-5. For contact pages: Provide studio availability, response time guarantee, and 3-4 FAQ question-and-answer pairs.
+3. Never fabricate clients, project histories, dates, metrics, awards, credentials, prices, availability, response guarantees, testimonials, addresses, phone numbers, or email addresses. Include these only when the brief or owner answers explicitly supplies them.
+4. For portfolios, use supplied projects only. When none are supplied, provide an elegant empty-state message inviting the owner to add real work; do not invent case studies.
+5. For about pages, use only supplied biography and milestones. For contact pages, use only confirmed contact details and policies; otherwise provide a contact form or clearly labeled owner-configuration field without promising delivery.
 6. Provide exact SEO meta tags (page_title and meta_description) for every page.
 
 Return JSON ONLY matching this structure:
 {{
   "brand": {{
     "name": "{brand_name}",
-    "tagline": "Compelling brand tagline",
-    "phone": "{answers.get('phone', '+1 (555) 839-2000')}",
-    "email": "{answers.get('email', 'contact@studio.local')}",
-    "location": "{answers.get('address', 'Los Angeles, CA')}"
+    "tagline": "A concise brand introduction based only on the supplied brief",
+    "phone": "{answers.get('phone') or answers.get('mobile') or ''}",
+    "email": "{answers.get('email') or ''}",
+    "location": "{answers.get('address') or ''}"
   }},
   "pages": {{
     "index.html": {{
-      "hero_badge": "Available for Select Projects 2026",
+      "hero_badge": "",
       "hero_title": "Primary Headline",
       "hero_subtitle": "Compelling 2-sentence mission statement.",
       "teaser_highlights": [
@@ -123,7 +123,7 @@ Return JSON ONLY matching this structure:
                 if not entry.get("seo_title"):
                     entry["seo_title"] = f"{pname} | {brand_name}"
                 if not entry.get("seo_description"):
-                    entry["seo_description"] = f"Explore {pname} by {brand_name}. High quality creative work and professional services."
+                    entry["seo_description"] = f"Explore {pname} and the information provided by {brand_name}."
 
         return dictionary
 
@@ -136,9 +136,9 @@ Return JSON ONLY matching this structure:
         answers: dict[str, Any],
     ) -> dict[str, Any]:
         """Deterministic copy builder tailored to the genre and prompt."""
-        phone = str(answers.get("phone") or answers.get("mobile") or "+1 (555) 839-2000").strip()
-        email = str(answers.get("email") or "contact@studio.local").strip()
-        location = str(answers.get("address") or "Metro Creative District, Studio 402").strip()
+        phone = str(answers.get("phone") or answers.get("mobile") or "").strip()
+        email = str(answers.get("email") or "").strip()
+        location = str(answers.get("address") or "").strip()
 
         pages_dict = {}
         for p in pages:
@@ -149,7 +149,7 @@ Return JSON ONLY matching this structure:
         return {
             "brand": {
                 "name": brand_name,
-                "tagline": f"Exceptional {genre.title()} & Creative Production",
+                "tagline": f"{genre.replace('-', ' ').title()} by {brand_name}",
                 "phone": phone,
                 "email": email,
                 "location": location,
@@ -171,87 +171,65 @@ Return JSON ONLY matching this structure:
 
         if fname_lower == "index.html":
             return {
-                "hero_badge": "Now Booking Creative Projects · 2026",
-                "hero_title": f"Crafting Visionary {genre.title()} Experiences",
-                "hero_subtitle": f"{brand_name} delivers world-class creative production, innovative design, and high-impact digital experiences.",
+                "hero_badge": "",
+                "hero_title": f"{brand_name}",
+                "hero_subtitle": f"Explore {brand_name} and learn more about its {genre.replace('-', ' ')} offering.",
                 "teaser_highlights": [
-                    {"title": "Featured Production", "description": "Cutting-edge creative showcase built for premium brands.", "link": "projects.html"},
-                    {"title": "Creative Direction", "description": "From storyboards to final post-production polish.", "link": "about.html"},
-                    {"title": "Direct Collaboration", "description": "Available for commercial commissions and studio partnerships.", "link": "contact.html"},
+                    {"title": "Explore the work", "description": "Browse the projects and details shared on this site.", "link": "projects.html"},
+                    {"title": "Learn about the brand", "description": f"Read more about {brand_name}.", "link": "about.html"},
+                    {"title": "Get in touch", "description": "Use the contact options provided on this site.", "link": "contact.html"},
                 ],
-                "bio_teaser": f"{brand_name} is an award-winning creative studio known for meticulous visual storytelling and technical mastery.",
+                "bio_teaser": f"Discover the story and approach behind {brand_name}.",
                 "seo_title": f"{brand_name} | {genre.title()} Portfolio & Studio",
-                "seo_description": f"Official website of {brand_name}. Explore selected projects, creative case studies, and commission inquiries.",
+                "seo_description": f"Explore {brand_name} and information provided about its {genre.replace('-', ' ')} offering.",
             }
         elif any(k in fname_lower or k in pname_lower for k in ("project", "work", "portfolio", "gallery")):
             return {
-                "page_headline": "Selected Works & Case Studies",
-                "page_subheadline": "A curated archive of commercial productions, personal experiments, and award-winning projects.",
-                "filter_categories": ["All Works", "Commercial", "Narrative", "3D Motion", "Experimental"],
-                "rich_items": [
-                    {"title": "Project Chronos", "client": "Apex Studios", "year": "2026", "category": "3D Motion", "description": "High-velocity character animation and cinematic lighting sequence."},
-                    {"title": "Neon Odyssey", "client": "Horizon Media", "year": "2025", "category": "Commercial", "description": "Broadcast commercial visual identity and motion graphics package."},
-                    {"title": "Quantum Pulse", "client": "Vanguard Labs", "year": "2025", "category": "Experimental", "description": "Procedural animation system exploring fluid dynamics and particle physics."},
-                    {"title": "Mirage Realms", "client": "Sony Music", "year": "2025", "category": "Narrative", "description": "Full-length music video animation with handcrafted anime-inspired aesthetics."},
-                    {"title": "Echoes of Solitude", "client": "Independent", "year": "2024", "category": "Narrative", "description": "Festival award-winning animated short exploring memory and space."},
-                    {"title": "Aero Kinetic", "client": "Kinetic Gear", "year": "2024", "category": "Commercial", "description": "3D product animation detailing internal micro-mechanisms."},
-                ],
+                "page_subheadline": "A space for the projects and case studies supplied by the site owner.",
+                "filter_categories": [],
+                "rich_items": [],
+                "empty_state": "Project details will appear here when the owner adds them.",
                 "seo_title": f"Projects & Works | {brand_name}",
                 "seo_description": f"Explore selected works and commercial projects by {brand_name}.",
             }
         elif any(k in fname_lower or k in pname_lower for k in ("about", "bio", "story")):
             return {
                 "page_headline": f"About {brand_name}",
-                "page_subheadline": "Bridging art and technology through cinematic motion and purposeful storytelling.",
-                "story_paragraphs": [
-                    f"With over a decade of dedicated craftsmanship, {brand_name} has pushed the boundaries of visual expression across digital and traditional media.",
-                    "Every project begins with a relentless pursuit of emotional resonance, backed by rigorous technical execution and attention to microscopic detail.",
-                    "From independent artistic endeavors to high-stakes global brand campaigns, the work is defined by bold visual rhythm, atmosphere, and precision.",
-                ],
-                "milestones": [
-                    {"year": "2026", "event": "Established independent studio and expanded international client roster."},
-                    {"year": "2024", "event": "Featured in Global Animation Biennial & won Best Visual Design Award."},
-                    {"year": "2022", "event": "Led creative direction for prime-time broadcast campaigns."},
-                    {"year": "2019", "event": "Graduated with Honors in Digital Arts & Animation."},
-                ],
-                "tools_stack": ["Blender 4.x", "Houdini", "After Effects", "Cinema 4D", "DaVinci Resolve", "Unreal Engine 5"],
+                "page_subheadline": f"Learn more about {brand_name} and information shared by its owner.",
+                "story_paragraphs": [f"Learn about {brand_name}, its work, and the details shared by the owner."],
+                "milestones": [],
+                "tools_stack": [],
                 "seo_title": f"About | {brand_name}",
                 "seo_description": f"Learn about the creative journey, philosophy, and milestones of {brand_name}.",
             }
         elif any(k in fname_lower or k in pname_lower for k in ("contact", "hire", "touch")):
             return {
-                "page_headline": "Initiate a Commission",
-                "page_subheadline": "Have a project in mind or seeking creative direction? Let's discuss your timeline and vision.",
-                "availability": "Accepting projects for Q2 / Q3 2026",
-                "response_time": "Responses typically within 24 business hours",
-                "faqs": [
-                    {"q": "What is the typical production timeline?", "a": "Timelines range from 2 to 6 weeks depending on scale, revisions, and complexity."},
-                    {"q": "Do you work with international clients?", "a": "Yes, we regularly collaborate with studios and agencies across North America, Europe, and Asia."},
-                    {"q": "What materials are needed to get started?", "a": "A creative brief, target deadline, reference moodboard, and budget range help us kick off immediately."},
-                ],
+                "page_headline": "Contact",
+                "page_subheadline": "Send a message using the contact options shown here.",
+                "availability": "",
+                "response_time": "",
+                "faqs": [],
+                "contact_note": "Use the contact form or confirmed contact details shown here.",
                 "seo_title": f"Contact & Booking | {brand_name}",
                 "seo_description": f"Get in touch with {brand_name} for commissions, studio bookings, and collaborations.",
             }
         elif any(k in fname_lower or k in pname_lower for k in ("service", "pricing")):
             return {
-                "page_headline": "Services & Production Packages",
-                "page_subheadline": "Turnkey creative production tailored for visionary creators and modern enterprises.",
-                "services": [
-                    {"title": "Custom Animation & Motion", "price": "From $3,500", "description": "Bespoke 2D/3D animation, character rigging, and seamless visual loops."},
-                    {"title": "Commercial Art Direction", "price": "From $5,000", "description": "Comprehensive visual identity, styleframes, and brand motion guidelines."},
-                    {"title": "Full Post-Production & VFX", "price": "From $2,800", "description": "Compositing, color grading, sound design synchronization, and master delivery."},
-                ],
+                "page_headline": "Services",
+                "page_subheadline": f"Services and details provided by {brand_name}.",
+                "services": [],
+                "services_empty_state": "Service details and pricing can be added by the site owner.",
                 "seo_title": f"Services & Packages | {brand_name}",
-                "seo_description": f"Review production services, commission rates, and deliverables from {brand_name}.",
+                "seo_description": f"Review the services and details provided by {brand_name}.",
             }
         else:
             return {
                 "page_headline": page_name,
                 "page_subheadline": f"Discover comprehensive details and insights regarding {page_name}.",
                 "rich_items": [
-                    {"title": f"{page_name} Overview", "description": f"Detailed exploration of {page_name} crafted for modern needs."},
-                    {"title": "Key Capabilities", "description": "Proven methodologies and structured outcomes."},
-                    {"title": "Next Steps", "description": "Get in touch to learn how we can assist you."},
+                    {"title": f"{page_name} Overview", "description": f"Information and details about {page_name}."},
+                    {"title": "Details", "description": "More information will be added by the site owner."},
+                    {"title": "Next Steps", "description": "Use the available contact options to ask a question."},
                 ],
                 "seo_title": f"{page_name} | {brand_name}",
                 "seo_description": f"Explore {page_name} by {brand_name}.",

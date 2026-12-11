@@ -58,7 +58,8 @@ class FullStackScaffoldGenerator:
         and PostgreSQL (plus aiosqlite dev fallback).
         """
         slug = _slugify(project_name)
-        tables = list(db_tables or [])
+        import copy
+        tables = copy.deepcopy(db_tables or [])
         routes = list(api_routes or [])
         env_list = list(env_vars or [])
 
@@ -135,6 +136,19 @@ class FullStackScaffoldGenerator:
                         "indexes": ["provider", "status"],
                     }
                 )
+
+        if auth_required:
+            users = next(t for t in tables if t.get("name") == "users")
+            users["class_name"] = "User"
+            fields = users.setdefault("fields", [])
+            for field in (
+                {"name": "email", "type": "str", "nullable": False, "unique": True},
+                {"name": "hashed_password", "type": "str", "nullable": False},
+                {"name": "full_name", "type": "str", "nullable": True},
+                {"name": "role", "type": "str", "nullable": False},
+            ):
+                if not any(f.get("name") == field["name"] for f in fields):
+                    fields.append(field)
 
         files: Dict[str, str] = {}
 
@@ -604,7 +618,7 @@ import asyncio
 import logging
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
-from typing import Optional, Dict, List
+from typing import Optional, Dict, List, Any
 import httpx
 from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import BaseModel, EmailStr, Field
@@ -706,7 +720,7 @@ async def _dispatch_email(to_email: str, subject: str, html_body: str) -> str:
 
     # Persistent local audit log fallback
     logger.info(f"📧 [EMAIL STORED] Subject: '{subject}' -> {to_email}")
-    return "local-storage"
+    raise HTTPException(status_code=503, detail="Email delivery is not configured or the provider is unavailable.")
 
 class ContactPayload(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
@@ -740,7 +754,7 @@ async def submit_contact(payload: ContactPayload, request: Request):
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Too many inquiries. Please wait a minute.")
 
     # 3. Destination Email (uses specific recipient if provided by website/form, else NOTIFICATION_EMAIL)
-    admin_recipient = payload.recipient_email or os.getenv("NOTIFICATION_EMAIL", "admin@example.com")
+    admin_recipient = os.getenv("NOTIFICATION_EMAIL", "")
     site_title = os.getenv("SITE_NAME", "Website")
 
     phone_html = f"<p><strong>Phone / Callback:</strong> <a href='tel:{payload.phone}' style='color: #38bdf8;'>{payload.phone}</a></p>" if payload.phone else ""
@@ -801,7 +815,7 @@ async def subscribe_newsletter(payload: NewsletterPayload, request: Request):
 
     def _build_route_payment_py(self) -> str:
         return '''"""
-Production Payment Route — Stripe Checkout, Razorpay & Safe Mock Sandbox.
+Production Payment Route — Stripe Checkout and explicitly unavailable providers fail closed.
 Adheres to Stripe Best Practices:
 - Uses Stripe Checkout Sessions
 - Omits payment_method_types to support Dynamic Payment Methods
@@ -832,8 +846,9 @@ router = APIRouter(prefix="/payment", tags=["Payment & Checkout"])
 _PROCESSED_WEBHOOKS: set[str] = set()
 
 class OrderItemInput(BaseModel):
-    name: str
-    unit_amount: float = Field(..., gt=0)
+    product_id: str
+    name: str = ""
+    unit_amount: float = 0
     quantity: int = Field(default=1, ge=1)
     description: Optional[str] = None
 
@@ -873,14 +888,40 @@ class PaymentVerifyResponse(BaseModel):
     status: str
     message: str
 
+@router.get("/catalog")
+async def get_catalog():
+    import json
+    try:
+        products = json.loads(os.getenv("CATALOG_JSON", "[]"))
+        return {"items": [{"id": str(p["id"]), "name": p["name"], "price": p["unit_amount"] / 100, "currency": p.get("currency", "USD")} for p in products]}
+    except (ValueError, KeyError, TypeError):
+        raise HTTPException(status_code=503, detail="Product catalog is not configured correctly.")
+
 @router.post("/create-checkout-session", response_model=CheckoutResponse)
 async def create_checkout_session(
     payload: CreateCheckoutRequest,
     db: AsyncSession = Depends(get_db),
 ):
-    total_amount = payload.amount
-    if total_amount is None or total_amount <= 0:
-        total_amount = sum(it.unit_amount * it.quantity for it in payload.items) if payload.items else 10.0
+    import json
+    from decimal import Decimal
+    try:
+        catalog = {str(p["id"]): p for p in json.loads(os.getenv("CATALOG_JSON", "[]"))}
+    except (ValueError, KeyError, TypeError):
+        raise HTTPException(status_code=503, detail="Product catalog is not configured correctly.")
+    if not payload.items:
+        raise HTTPException(status_code=422, detail="Select at least one product.")
+    total_minor = 0
+    for item in payload.items:
+        product = catalog.get(item.product_id)
+        if not product or product.get("currency", "USD").upper() != payload.currency.upper():
+            raise HTTPException(status_code=422, detail="Unknown product or currency.")
+        minor = product.get("unit_amount")
+        if not isinstance(minor, int) or minor <= 0:
+            raise HTTPException(status_code=503, detail="Product price is not configured.")
+        item.name = str(product["name"])
+        item.unit_amount = float(Decimal(minor) / 100)
+        total_minor += minor * item.quantity
+    total_amount = float(Decimal(total_minor) / 100)
 
     order_num = f"ORD-{uuid.uuid4().hex[:8].upper()}"
     new_order = Order(
@@ -957,33 +998,21 @@ async def create_checkout_session(
     rzp_key = os.getenv("RAZORPAY_KEY_ID")
     rzp_secret = os.getenv("RAZORPAY_KEY_SECRET")
     if provider == "razorpay" and rzp_key and rzp_secret:
-        rzp_order_id = f"order_{uuid.uuid4().hex[:14]}"
-        return CheckoutResponse(
-            success=True,
-            order_id=order_num,
-            session_id=rzp_order_id,
-            checkout_url=f"/checkout/razorpay?order_id={order_num}&rzp_order_id={rzp_order_id}",
-            amount=total_amount,
-            currency=payload.currency,
-            provider="razorpay",
-            publishable_key=rzp_key,
-        )
+        import httpx
+        async with httpx.AsyncClient(timeout=20) as client:
+            response = await client.post("https://api.razorpay.com/v1/orders", auth=(rzp_key, rzp_secret), json={"amount": total_minor, "currency": payload.currency.upper(), "receipt": order_num})
+        if response.status_code not in (200, 201):
+            raise HTTPException(status_code=502, detail="Payment provider could not create the order.")
+        remote = response.json()
+        new_order.stripe_session_id = remote["id"]
+        await db.commit()
+        return CheckoutResponse(success=True, order_id=order_num, session_id=remote["id"], checkout_url="", amount=total_amount, currency=payload.currency.upper(), provider="razorpay", publishable_key=rzp_key)
 
-    # 3. Safe Mock Sandbox Fallback
-    mock_session = f"mock_sess_{uuid.uuid4().hex[:16]}"
-    new_order.stripe_session_id = mock_session
+    await db.delete(new_order)
     await db.commit()
-    mock_url = f"/checkout/success?session_id={mock_session}&order_id={order_num}"
-
-    return CheckoutResponse(
-        success=True,
-        order_id=order_num,
-        session_id=mock_session,
-        checkout_url=mock_url,
-        amount=total_amount,
-        currency=payload.currency,
-        provider="mock",
-        publishable_key="pk_test_mock_sandbox",
+    raise HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail="No configured payment provider is available. Configure Stripe or Razorpay before creating checkout sessions.",
     )
 
 @router.post("/verify", response_model=PaymentVerifyResponse)
@@ -1003,11 +1032,17 @@ async def verify_payment(
     if provider == "razorpay":
         secret = os.getenv("RAZORPAY_KEY_SECRET", "")
         if secret:
-            msg = f"{payload.order_id}|{payload.payment_id}".encode("utf-8")
+            msg = f"{order.stripe_session_id}|{payload.payment_id}".encode("utf-8")
             expected = hmac.new(secret.encode("utf-8"), msg, hashlib.sha256).hexdigest()
             is_valid = hmac.compare_digest(expected, payload.signature)
+            if is_valid:
+                import httpx
+                async with httpx.AsyncClient(timeout=20) as client:
+                    response = await client.get(f"https://api.razorpay.com/v1/payments/{payload.payment_id}", auth=(os.getenv("RAZORPAY_KEY_ID", ""), secret))
+                remote = response.json() if response.status_code == 200 else {}
+                is_valid = remote.get("status") == "captured" and remote.get("order_id") == order.stripe_session_id and remote.get("amount") == int(round(order.total_amount * 100)) and remote.get("currency", "").upper() == order.currency.upper()
         else:
-            is_valid = payload.signature.startswith("mock_")
+            is_valid = False
     elif provider == "stripe":
         stripe_key = os.getenv("STRIPE_SECRET_KEY")
         if stripe_key and (stripe_key.startswith("sk_") or stripe_key.startswith("rk_")):
@@ -1015,14 +1050,22 @@ async def verify_payment(
                 import stripe
                 stripe.api_key = stripe_key
                 sess = stripe.checkout.Session.retrieve(payload.payment_id)
-                is_valid = (sess.payment_status == "paid")
+                is_valid = (
+                    sess.payment_status == "paid"
+                    and sess.id == order.stripe_session_id
+                    and sess.metadata.get("order_number") == order.order_number
+                    and sess.amount_total == int(round(order.total_amount * 100))
+                    and sess.currency.lower() == order.currency.lower()
+                )
             except Exception:
                 is_valid = False
         else:
-            is_valid = payload.signature.startswith("mock_") or payload.payment_id.startswith("mock_")
+            is_valid = False
     else:
-        is_valid = True  # Mock
+        raise HTTPException(status_code=400, detail="Unsupported payment provider")
 
+    if is_valid and order.status == "PAID":
+        return PaymentVerifyResponse(valid=True, order_id=order.order_number, payment_id=payload.payment_id, status="PAID", message="Payment already verified.")
     if is_valid:
         order.status = "PAID"
         pay_rec = PaymentRecord(
@@ -1043,8 +1086,6 @@ async def verify_payment(
             message="Payment verified successfully. Order confirmed.",
         )
 
-    order.status = "FAILED"
-    await db.commit()
     return PaymentVerifyResponse(
         valid=False,
         order_id=order.order_number,
@@ -1070,27 +1111,27 @@ async def payment_webhook(request: Request, db: AsyncSession = Depends(get_db)):
             event_type = event.get("type")
             if event_type == "checkout.session.completed":
                 session_obj = event.get("data", {}).get("object", {})
-                order_num = session_obj.get("metadata", {}).get("order_number")
+                if session_obj.get("payment_status") == "paid":
+                    order_num = session_obj.get("metadata", {}).get("order_number")
         except Exception as exc:
             raise HTTPException(status_code=400, detail=f"Webhook signature error: {exc}")
     else:
-        import json
-        try:
-            parsed = json.loads(raw_body.decode("utf-8")) if raw_body else {}
-            event_id = parsed.get("id", f"mock_evt_{uuid.uuid4().hex[:8]}")
-            order_num = parsed.get("data", {}).get("object", {}).get("metadata", {}).get("order_number")
-        except Exception:
-            event_id = f"evt_{uuid.uuid4().hex[:8]}"
+        raise HTTPException(
+            status_code=503,
+            detail="Stripe webhook verification is unavailable because STRIPE_WEBHOOK_SECRET is not configured.",
+        )
 
     if event_id in _PROCESSED_WEBHOOKS:
         return {"status": "already_processed", "event_id": event_id}
-    _PROCESSED_WEBHOOKS.add(event_id)
+    # Order state in the database is the durable processing guard.
 
     if order_num:
         stmt = select(Order).where(Order.order_number == order_num)
         res = await db.execute(stmt)
         order = res.scalar_one_or_none()
         if order and order.status != "PAID":
+            if session_obj.get("id") != order.stripe_session_id or session_obj.get("amount_total") != int(round(order.total_amount * 100)) or session_obj.get("currency", "").upper() != order.currency.upper():
+                raise HTTPException(status_code=400, detail="Payment does not match the order.")
             order.status = "PAID"
             pay_rec = PaymentRecord(
                 order_id=order.id,
@@ -1142,7 +1183,9 @@ from app.crud import get_user_by_email, get_user_by_id, create_user
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
-SECRET_KEY = os.getenv("SECRET_KEY", "site-studio-dev-secret-key-32chars-min!!")
+SECRET_KEY = os.getenv("SECRET_KEY", "")
+if len(SECRET_KEY) < 32 or SECRET_KEY.startswith("replace-with-"):
+    raise RuntimeError("Set SECRET_KEY to a unique random value with at least 32 characters before starting the API.")
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24  # 24 hours
 
@@ -1314,9 +1357,11 @@ async def delete_item(item_id: uuid.UUID, db: AsyncSession = Depends(get_db)):
                 "origins = [",
                 '    "http://localhost:5173",',
                 '    "http://localhost:3000",',
-                '    "http://127.0.0.1:5173",',
-                '    "*",',
+            '    "http://127.0.0.1:5173",',
                 "]",
+            "configured_origins = os.getenv('CORS_ORIGINS', '')",
+            "if configured_origins.strip():",
+            "    origins = [origin.strip() for origin in configured_origins.split(',') if origin.strip()]",
                 "",
                 "app.add_middleware(",
                 "    CORSMiddleware,",
@@ -1363,7 +1408,7 @@ async def delete_item(item_id: uuid.UUID, db: AsyncSession = Depends(get_db)):
             "python-dotenv>=1.0.1",
             "",
             "# Database & ORM",
-            "sqlalchemy>=2.0.30",
+            "sqlalchemy[asyncio]>=2.0.30,<2.1",
             "asyncpg>=0.29.0",
             "aiosqlite>=0.20.0",
             "alembic>=1.13.0",
@@ -1379,6 +1424,7 @@ async def delete_item(item_id: uuid.UUID, db: AsyncSession = Depends(get_db)):
                     "",
                     "# Authentication & Security",
                     "passlib[bcrypt]>=1.7.4",
+                    "bcrypt>=4.0.1,<4.1",
                     "python-jose[cryptography]>=3.3.0",
                     "email-validator>=2.1.0",
                 ]
@@ -1413,7 +1459,8 @@ async def delete_item(item_id: uuid.UUID, db: AsyncSession = Depends(get_db)):
                 [
                     "",
                     "# Authentication",
-                    "SECRET_KEY=change-this-to-a-very-secure-random-32-character-secret-key-12345",
+                "SECRET_KEY=replace-with-a-random-32-character-secret",
+                "CORS_ORIGINS=http://localhost:5173,http://localhost:3000",
                 ]
             )
         if stripe_needed:
@@ -1421,13 +1468,14 @@ async def delete_item(item_id: uuid.UUID, db: AsyncSession = Depends(get_db)):
                 [
                     "",
                     "# Stripe Payments",
-                    "STRIPE_SECRET_KEY=sk_test_placeholder",
-                    "STRIPE_WEBHOOK_SECRET=whsec_placeholder",
-                    "STRIPE_PUBLISHABLE_KEY=pk_test_placeholder",
+                    "CATALOG_JSON=[]",
+                    "STRIPE_SECRET_KEY=",
+                    "STRIPE_WEBHOOK_SECRET=",
+                    "STRIPE_PUBLISHABLE_KEY=",
                     "",
                     "# Razorpay Payments",
-                    "RAZORPAY_KEY_ID=rzp_test_placeholder",
-                    "RAZORPAY_KEY_SECRET=rzp_secret_placeholder",
+                    "RAZORPAY_KEY_ID=",
+                    "RAZORPAY_KEY_SECRET=",
                 ]
             )
         for ev in env_vars:
@@ -2416,7 +2464,7 @@ export default function Contact({{
 '''
 
         if page_name.lower() in ("checkout", "cart", "pricing", "payment", "shop"):
-            return f'''import React, {{ useState }} from 'react';
+            return f'''import React, {{ useState, useEffect }} from 'react';
 import {{ CreditCard, ShieldCheck, CheckCircle2, AlertCircle, Loader2, ShoppingCart, Lock, ArrowRight, RefreshCw }} from 'lucide-react';
 import {{ api }} from '../api/client';
 
@@ -2428,19 +2476,18 @@ interface CartItem {{
 }}
 
 export default function {page_name}() {{
-  const [items, setItems] = useState<CartItem[]>([
-    {{ id: '1', name: 'Starter Pro License', price: 49.00, quantity: 1 }},
-    {{ id: '2', name: 'Priority Support Addon', price: 19.00, quantity: 1 }},
-  ]);
+  const [items, setItems] = useState<CartItem[]>([]);
+  const [catalog, setCatalog] = useState<CartItem[]>([]);
+  useEffect(() => {{ api.get('/api/payment/catalog').then(res => setCatalog(res.data.items)).catch(() => setErrorMsg('Catalog is unavailable. Please try again later.')); }}, []);
   const [customerEmail, setCustomerEmail] = useState('');
   const [customerName, setCustomerName] = useState('');
-  const [provider, setProvider] = useState<'stripe' | 'razorpay' | 'mock'>('stripe');
+  const [provider, setProvider] = useState<'stripe' | 'razorpay'>('stripe');
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [completedOrder, setCompletedOrder] = useState<any | null>(null);
 
   const subtotal = items.reduce((sum, item) => sum + item.price * item.quantity, 0);
-  const tax = Number((subtotal * 0.08).toFixed(2));
+  const tax = 0; // Taxes must be configured by the merchant/provider.
   const total = Number((subtotal + tax).toFixed(2));
 
   const handleCheckout = async (e: React.FormEvent) => {{
@@ -2453,6 +2500,7 @@ export default function {page_name}() {{
         amount: total,
         currency: 'USD',
         items: items.map((it) => ({{
+          product_id: it.id,
           name: it.name,
           unit_amount: it.price,
           quantity: it.quantity,
@@ -2462,26 +2510,32 @@ export default function {page_name}() {{
         provider,
       }});
 
-      if (res.data.checkout_url) {{
-        if (res.data.provider === 'mock' || res.data.checkout_url.startsWith('/checkout/')) {{
-          // Local sandbox mock simulation: auto-verify
-          const verifyRes = await api.post('/api/payment/verify', {{
-            order_id: res.data.order_id,
-            payment_id: res.data.session_id,
-            signature: 'mock_test_signature',
-            provider: 'mock',
+      if (res.data.provider === 'razorpay') {{
+        if (!(window as any).Razorpay) {{
+          await new Promise<void>((resolve, reject) => {{
+            const script = document.createElement('script');
+            script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+            script.onload = () => resolve(); script.onerror = () => reject(new Error('Checkout could not load.'));
+            document.head.appendChild(script);
           }});
-          setCompletedOrder({{
-            order_id: res.data.order_id,
-            session_id: res.data.session_id,
-            amount: total,
-            status: verifyRes.data.status,
-          }});
-        }} else {{
-          // Real Stripe / Razorpay gateway redirect
-          window.location.href = res.data.checkout_url;
         }}
+        new (window as any).Razorpay({{
+          key: res.data.publishable_key, order_id: res.data.session_id,
+          amount: Math.round(res.data.amount * 100), currency: res.data.currency,
+          handler: async (payment: any) => {{
+            try {{
+              const verified = await api.post('/api/payment/verify', {{order_id: res.data.order_id, payment_id: payment.razorpay_payment_id, signature: payment.razorpay_signature, provider: 'razorpay'}});
+              if (!verified.data.valid) throw new Error('Verification failed');
+              setCompletedOrder({{order_id: res.data.order_id}});
+            }} catch {{ setErrorMsg('Payment verification is pending. Contact the merchant before retrying.'); }}
+          }}
+        }}).open();
+        return;
       }}
+      if (typeof res.data.checkout_url !== 'string' || !res.data.checkout_url.startsWith('https://')) {{
+        throw new Error('The payment provider did not return a secure checkout URL.');
+      }}
+      window.location.assign(res.data.checkout_url);
     }} catch (err: any) {{
       setErrorMsg(err.response?.data?.detail || 'Checkout initialization failed. Please retry.');
     }} finally {{
@@ -2526,8 +2580,12 @@ export default function {page_name}() {{
               <h3 className="text-base font-bold text-white flex items-center gap-2">
                 <ShoppingCart className="w-4 h-4 text-primary-400" />
                 <span>Order Summary</span>
+                {{catalog.map(product => <button type="button" key={{product.id}} onClick={{() => setItems(current => [...current, {{...product, quantity: 1}}])}}>Add {{product.name}}</button>)}}
               </h3>
               <div className="divide-y divide-slate-800">
+                {{items.length === 0 && (
+                  <p className="py-4 text-sm text-slate-400">Your cart is empty. Add real products from the catalog before checkout.</p>
+                )}}
                 {{items.map((it) => (
                   <div key={{it.id}} className="py-3 flex items-center justify-between text-xs">
                     <div>
@@ -2587,7 +2645,7 @@ export default function {page_name}() {{
 
               <div className="space-y-2 text-xs">
                 <label className="text-slate-300 font-semibold">Select Gateway</label>
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
                     onClick={{() => setProvider('stripe')}}
@@ -2602,13 +2660,6 @@ export default function {page_name}() {{
                   >
                     Razorpay
                   </button>
-                  <button
-                    type="button"
-                    onClick={{() => setProvider('mock')}}
-                    className={{`p-2.5 rounded-xl border text-center transition font-semibold ${{provider === 'mock' ? 'border-primary-500 bg-primary-500/10 text-primary-300' : 'border-slate-800 bg-slate-950 text-slate-400'}}`}}
-                  >
-                    Test Sandbox
-                  </button>
                 </div>
               </div>
 
@@ -2621,7 +2672,7 @@ export default function {page_name}() {{
 
               <button
                 type="submit"
-                disabled={{loading}}
+                disabled={{loading || items.length === 0}}
                 className="w-full py-3.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 disabled:opacity-50 text-slate-950 font-black text-xs flex items-center justify-center gap-2 transition shadow-lg shadow-emerald-500/20 cursor-pointer uppercase tracking-wider"
               >
                 {{loading ? (
@@ -2643,7 +2694,7 @@ export default function {page_name}() {{
             <div className="p-6 rounded-2xl border border-slate-800 bg-slate-900/40 space-y-3 text-xs">
               <h4 className="font-bold text-white">Trust &amp; Security</h4>
               <p className="text-slate-400 leading-relaxed">
-                Transactions are secured with end-to-end TLS encryption and verified signatures.
+                Payment is completed by the configured provider. Confirm production settings and webhook verification before accepting orders.
               </p>
               <div className="pt-2 text-slate-500 flex flex-col gap-1.5 font-mono text-[11px]">
                 <span>✓ Dynamic payment methods</span>
@@ -2913,7 +2964,7 @@ app_data.db
             "# Backend",
             "PORT=8000",
             "ENVIRONMENT=development",
-            "SECRET_KEY=site-studio-production-secure-key-32-chars-min",
+            "SECRET_KEY=replace-with-a-random-32-character-secret",
             "",
             "# Frontend",
             "VITE_API_URL=http://localhost:8000",
@@ -2923,8 +2974,9 @@ app_data.db
                 [
                     "",
                     "# Stripe Payments",
-                    "STRIPE_SECRET_KEY=sk_test_placeholder",
-                    "STRIPE_WEBHOOK_SECRET=whsec_placeholder",
+                    "CATALOG_JSON=[]",
+                    "STRIPE_SECRET_KEY=",
+                    "STRIPE_WEBHOOK_SECRET=",
                     "STRIPE_PUBLISHABLE_KEY=pk_test_placeholder",
                     "",
                     "# Razorpay Payments",
@@ -2985,7 +3037,7 @@ import asyncio
 import logging
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
-from typing import Optional, Dict, List
+from typing import Optional, Dict, List, Any
 import httpx
 from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import BaseModel, EmailStr, Field
@@ -3071,7 +3123,7 @@ async def _dispatch_email(to_addr: str, subject: str, html: str) -> str:
 
     # Local audit log fallback
     logger.info(f"📧 [STORED] Inquiry to {to_addr}: '{subject}'")
-    return "local-storage"
+    raise HTTPException(status_code=503, detail="Email delivery is not configured or the provider is unavailable.")
 
 class ContactSubmission(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
@@ -3095,7 +3147,7 @@ async def handle_contact_form(payload: ContactSubmission, request: Request):
     if not _check_rate_limit(client_ip):
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Too many inquiries. Please wait a minute.")
 
-    recipient = payload.recipient_email or os.getenv("NOTIFICATION_EMAIL", "admin@example.com")
+    recipient = os.getenv("NOTIFICATION_EMAIL", "")
     site_title = os.getenv("SITE_NAME", "Static Website")
 
     phone_html = f"<p><strong>Phone / Callback:</strong> <a href='tel:{payload.phone}' style='color: #38bdf8;'>{payload.phone}</a></p>" if payload.phone else ""
@@ -3140,6 +3192,8 @@ import os
 import logging
 from fastapi import APIRouter, HTTPException, Request, status
 from pydantic import BaseModel, EmailStr
+from typing import Optional
+import httpx
 
 logger = logging.getLogger("newsletter")
 router = APIRouter(prefix="/api", tags=["Newsletter"])
@@ -3153,7 +3207,14 @@ async def handle_newsletter(payload: NewsletterSignup, request: Request):
     if payload.website and payload.website.strip():
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Spam bot detected.")
 
-    logger.info(f"Newsletter subscriber added: {payload.email}")
+    key = os.getenv("BREVO_API_KEY", "")
+    list_id = os.getenv("BREVO_NEWSLETTER_LIST_ID", "")
+    if not key or not list_id.isdigit():
+        raise HTTPException(status_code=503, detail="Newsletter subscription is not configured.")
+    async with httpx.AsyncClient(timeout=15) as client:
+        response = await client.post("https://api.brevo.com/v3/contacts", headers={"api-key": key}, json={"email": str(payload.email), "listIds": [int(list_id)], "updateEnabled": True})
+    if response.status_code not in (200, 201, 204):
+        raise HTTPException(status_code=502, detail="Newsletter provider did not accept the subscription.")
     return {
         "status": "success",
         "message": "You have been successfully subscribed to our newsletter.",
@@ -3176,7 +3237,7 @@ from pydantic import BaseModel, Field
 router = APIRouter(prefix="/api/payment", tags=["Payment"])
 
 class CheckoutReq(BaseModel):
-    amount: float = Field(..., gt=0)
+    amount: Optional[float] = None
     currency: str = "USD"
     items: List[Dict[str, Any]] = Field(default_factory=list)
     customer_email: Optional[str] = None
@@ -3192,6 +3253,20 @@ class VerifyReq(BaseModel):
 
 @router.post("/create-checkout-session")
 async def create_checkout_session(payload: CheckoutReq):
+    import json
+    try:
+        catalog = {str(p["id"]): p for p in json.loads(os.getenv("CATALOG_JSON", "[]"))}
+        if not payload.items:
+            raise ValueError("No products")
+        total_minor = 0
+        for item in payload.items:
+            product = catalog[str(item["product_id"])]
+            quantity = item.get("quantity", 1)
+            if type(quantity) is not int or quantity < 1 or type(product["unit_amount"]) is not int or product["unit_amount"] <= 0 or product.get("currency", "USD").upper() != payload.currency.upper():
+                raise ValueError("Invalid product or quantity")
+            total_minor += product["unit_amount"] * quantity
+    except (ValueError, KeyError, TypeError):
+        raise HTTPException(status_code=422, detail="Select valid products from the configured catalog.")
     order_num = f"ORD-{uuid.uuid4().hex[:8].upper()}"
     stripe_key = os.getenv("STRIPE_SECRET_KEY")
 
@@ -3205,7 +3280,7 @@ async def create_checkout_session(payload: CheckoutReq):
                     "price_data": {
                         "currency": payload.currency.lower(),
                         "product_data": {"name": f"Order {order_num}"},
-                        "unit_amount": int(round(payload.amount * 100)),
+                        "unit_amount": total_minor,
                     },
                     "quantity": 1,
                 }],
@@ -3223,19 +3298,25 @@ async def create_checkout_session(payload: CheckoutReq):
         except Exception:
             pass
 
-    # Mock Sandbox Fallback
-    mock_id = f"mock_sess_{uuid.uuid4().hex[:12]}"
-    return {
-        "success": True,
-        "order_id": order_num,
-        "session_id": mock_id,
-        "checkout_url": f"/checkout/success?session_id={mock_id}&order_id={order_num}",
-        "provider": "mock",
-    }
+    raise HTTPException(
+        status_code=503,
+        detail="Stripe checkout is unavailable. Configure STRIPE_SECRET_KEY before accepting payments.",
+    )
 
 @router.post("/verify")
 async def verify_payment(payload: VerifyReq):
-    valid = payload.signature.startswith("mock_") or payload.payment_id.startswith("mock_") or payload.signature == "test_signature"
+    valid = False
+    secret = os.getenv("STRIPE_SECRET_KEY", "")
+    if payload.provider == "stripe" and secret:
+        try:
+            import stripe
+            stripe.api_key = secret
+            session = stripe.checkout.Session.retrieve(payload.payment_id)
+            valid = session.payment_status == "paid" and session.metadata.get("order_number") == payload.order_id
+        except Exception:
+            valid = False
+    elif payload.provider != "stripe":
+        raise HTTPException(status_code=400, detail="Unsupported payment provider")
     return {
         "valid": valid,
         "order_id": payload.order_id,
@@ -3273,7 +3354,7 @@ async def stripe_webhook(request: Request):
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
-    return {"status": "mock_processed", "event_id": f"mock_evt_{uuid.uuid4().hex[:8]}"}
+    raise HTTPException(status_code=503, detail="Stripe webhook verification is unavailable because STRIPE_WEBHOOK_SECRET is not configured.")
 '''
 
         # 6.5 backend/api/health.py
@@ -3289,10 +3370,16 @@ async def health_check():
     return {"status": "ok", "mode": "hybrid-serverless", "version": "1.0.0"}
 '''
 
+        files["backend/app/__init__.py"] = ""
+        files["backend/api/__init__.py"] = ""
+        files["backend/app/main.py"] = "from fastapi import FastAPI\nfrom api import contact, newsletter, payment, webhook, health\napp = FastAPI()\nfor module in (contact, newsletter, payment, webhook, health):\n    app.include_router(module.router)\n"
+
         # 6.6 backend/requirements.txt
         files["backend/requirements.txt"] = """fastapi>=0.110.0,<1.0.0
 uvicorn[standard]>=0.29.0
 pydantic>=2.7.0
+email-validator>=2.0
+httpx>=0.27
 python-dotenv>=1.0.1
 resend>=0.8.0
 stripe>=8.0.0
@@ -3301,7 +3388,10 @@ python-multipart>=0.0.9
 
         # 6.7 backend/.env.example
         files["backend/.env.example"] = """RESEND_API_KEY=
-NOTIFICATION_EMAIL=admin@example.com
+NOTIFICATION_EMAIL=
+BREVO_API_KEY=
+BREVO_NEWSLETTER_LIST_ID=
+CATALOG_JSON=[]
 STRIPE_SECRET_KEY=
 STRIPE_WEBHOOK_SECRET=
 STRIPE_PUBLISHABLE_KEY=
@@ -3320,7 +3410,7 @@ Lightweight serverless API handlers for contact submissions, newsletter signups,
 python -m venv .venv
 source .venv/bin/activate  # On Windows: .venv\\Scripts\\activate
 pip install -r requirements.txt
-uvicorn api.contact:router --reload --port 8000
+uvicorn app.main:app --reload --port 8000
 ```
 """
         return files

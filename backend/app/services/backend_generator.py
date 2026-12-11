@@ -417,7 +417,7 @@ STRIPE & MULTI-GATEWAY PAYMENT INTEGRATION REQUIRED:
   - POST /api/payment/webhook — verify Stripe / Razorpay raw webhook signature, handle checkout.session.completed, guarantee idempotency.
   - Maintain strict Order State Machine (PENDING -> PAID / FAILED / REFUNDED).
   - Store order & payment records in the database.
-  - Read STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET from environment variables. Never hardcode keys. Provide safe mock fallback in local sandbox mode if keys are not configured.
+  - Read payment keys only from environment variables; never hardcode secrets. If credentials or a provider integration are missing, return an explicit configuration error. Never simulate a successful payment, trust a client-supplied signature, or mark an order paid without provider verification.
 """
 
         auth_section = ""
@@ -686,10 +686,10 @@ OUTPUT INSTRUCTIONS (CRITICAL — follow exactly):
                     pages=pages_for_scaffold,
                     api_base_url="http://localhost:8000",
                 )
-                combined_fe = dict(scaffold_fe)
-                for path, content in sanitized:
-                    if content.strip():
-                        combined_fe[path] = content
+                from app.services.generation_learning import merge_frontend_scaffold
+                combined_fe = merge_frontend_scaffold(
+                    scaffold_fe, {path: content for path, content in sanitized if content.strip()}
+                )
                 sanitized = list(combined_fe.items())
 
         return sanitized

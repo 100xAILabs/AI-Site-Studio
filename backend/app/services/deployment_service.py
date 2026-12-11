@@ -92,9 +92,11 @@ class DeploymentService:
         Attaches creator deployment brand metadata if initiated by or authored by a creator.
         """
         provider_type = (provider_type or "local").strip().lower()
+        if provider_type in {"cloudflare", "netlify", "fullstack"}:
+            raise ValueError(f"Provider '{provider_type}' is not independently configured.")
         self.provider = get_deployment_provider(provider_type)
         local_deployments_enabled = settings.LOCAL_DEPLOYMENT_ENABLED or settings.ENVIRONMENT in {"development", "local", "test"}
-        if provider_type == "local" and not local_deployments_enabled:
+        if provider_type in {"local", "docker", "container"} and not local_deployments_enabled:
             raise ValueError("Local server deployments are disabled. Configure Vercel or explicitly enable trusted local builds.")
         if provider_type == "vercel" and not settings.VERCEL_TOKEN:
             raise ValueError("Vercel deployment is unavailable until VERCEL_TOKEN is configured on the backend.")
@@ -474,6 +476,9 @@ class DeploymentService:
                             version=version_str,
                         )
                         is_healthy, h_status, h_msg = await service.provider.health_check(live_url, site_id=site_id, check_path="/api/health")
+
+                if not is_healthy:
+                    raise RuntimeError(f"Deployment health check failed: {h_msg}")
 
                 if is_healthy:
                     deployment.logs += f"[{datetime.now().strftime('%H:%M:%S')}] [SUCCESS] Health check passed 100% OK ({h_status}).\n"

@@ -121,7 +121,7 @@ export default function LiveDemoPage() {
         }
       });
     return () => { active = false; };
-  }, [previewTargetId, token, sessionAttempt, isDemoExpired, isUnlimitedDemo]);
+  }, [previewTargetId, token, sessionAttempt, isDemoExpired]);
 
   useEffect(() => {
     if (!sessionToken || isDemoExpired || isUnlimitedDemo) return undefined;

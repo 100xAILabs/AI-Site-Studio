@@ -1,0 +1,4 @@
+FROM python:3.12-slim
+RUN pip install --no-cache-dir fastapi uvicorn "sqlalchemy[asyncio]>=2.0,<2.1" aiosqlite asyncpg httpx python-dotenv email-validator python-multipart python-jose[cryptography] passlib "bcrypt<4.1" stripe resend
+WORKDIR /workspace
+USER 1000:1000

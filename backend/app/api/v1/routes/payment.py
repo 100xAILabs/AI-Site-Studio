@@ -1321,18 +1321,28 @@ async def _fulfill_order_licenses(db: AsyncSession, order: Order, user_email: Op
             )
 
 
-async def _adjust_order_earnings_for_refund(db: AsyncSession, order_id: uuid.UUID, refund_ratio: Decimal) -> None:
-    """Reduce seller ledger amounts proportionally when a sale is refunded."""
+async def _adjust_order_earnings_for_refund(
+    db: AsyncSession,
+    order_id: uuid.UUID,
+    previous_refund_ratio: Decimal,
+    refund_ratio: Decimal,
+) -> None:
+    """Apply a cumulative refund change to the seller's remaining ledger balance."""
     from app.models.marketplace import CreatorEarning, EarningStatus
 
     ratio = min(Decimal("1"), max(Decimal("0"), Decimal(refund_ratio)))
+    previous_ratio = min(Decimal("1"), max(Decimal("0"), Decimal(previous_refund_ratio)))
+    previous_remaining = Decimal("1") - previous_ratio
     remaining = Decimal("1") - ratio
+    if ratio <= previous_ratio:
+        return
+    multiplier = remaining / previous_remaining if previous_remaining else Decimal("0")
     result = await db.execute(select(CreatorEarning).where(CreatorEarning.order_id == order_id).with_for_update())
     for earning in result.scalars().all():
         for field in ("gross_amount", "platform_fee", "platform_commission_amount", "net_creator_earning", "creator_net_amount"):
             value = getattr(earning, field, None)
             if value is not None:
-                setattr(earning, field, (Decimal(str(value)) * remaining).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+                setattr(earning, field, (Decimal(str(value)) * multiplier).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
         if remaining == 0:
             earning.status = EarningStatus.REFUNDED
 
@@ -2138,21 +2148,16 @@ async def stripe_webhook(
             raise HTTPException(status_code=400, detail="Gateway mismatch on stored payment")
 
         if not payment:
-            payment = Payment(
-                order_id=order.id,
-                gateway=PaymentGateway.STRIPE,
-                gateway_payment_id=payment_intent_id,
-                amount=order.total,
-                currency=expected_ccy,
-                status=PaymentStatus.CAPTURED,
-                settlement_mode="external" if (order.extra_metadata or {}).get("creator_slug") else "platform",
-                gateway_response=sanitize_gateway_payload(event),
-            )
-            db.add(payment)
-        else:
-            payment.status = PaymentStatus.CAPTURED
-            payment.gateway_payment_id = payment_intent_id
-            payment.gateway_response = sanitize_gateway_payload(event)
+            raise HTTPException(status_code=409, detail="No pending Stripe payment is associated with this order")
+        if payment.status != PaymentStatus.PENDING:
+            raise HTTPException(status_code=409, detail="Order payment is already in a terminal state")
+        if payment.gateway_payment_id and payment.gateway_payment_id != payment_intent_id:
+            raise HTTPException(status_code=409, detail="Stripe payment intent does not match the pending order payment")
+
+        payment.status = PaymentStatus.CAPTURED
+        payment.gateway_payment_id = payment_intent_id
+        payment.gateway_response = sanitize_gateway_payload(event)
+        payment.settlement_mode = "external" if (order.extra_metadata or {}).get("creator_slug") else "platform"
 
         if order.status != OrderStatus.COMPLETED:
             order.status = OrderStatus.COMPLETED
@@ -2210,10 +2215,9 @@ async def stripe_webhook(
                     if event["type"] == "charge.refunded":
                         order_meta = dict(order_obj.extra_metadata or {})
                         previous_ratio = Decimal(str(order_meta.get("refunded_ratio") or "0"))
-                        refund_delta = max(Decimal("0"), refund_ratio - previous_ratio)
                         order_meta["refunded_ratio"] = str(max(previous_ratio, refund_ratio))
                         order_obj.extra_metadata = order_meta
-                        await _adjust_order_earnings_for_refund(db, order_obj.id, refund_delta)
+                        await _adjust_order_earnings_for_refund(db, order_obj.id, previous_ratio, refund_ratio)
                         if refund_ratio >= 1:
                             await _revoke_order_licenses(db, order_obj.id)
                 await db.commit()
@@ -2338,8 +2342,10 @@ async def razorpay_webhook(
 
     elif event == "payment.failed":
         if payment:
+            if payment.status in (PaymentStatus.CAPTURED, PaymentStatus.REFUNDED):
+                return {"status": "ignored_terminal_payment", "payment_id": payment.gateway_payment_id}
             payment.status = PaymentStatus.FAILED
-            if gateway_payment_id:
+            if gateway_payment_id and not payment.gateway_payment_id:
                 payment.gateway_payment_id = gateway_payment_id
             payment.gateway_response = sanitize_gateway_payload(data)
             await db.commit()
@@ -2495,10 +2501,9 @@ async def razorpay_webhook(
                 if order_obj:
                     order_meta = dict(order_obj.extra_metadata or {})
                     previous_ratio = Decimal(str(order_meta.get("refunded_ratio") or "0"))
-                    refund_delta = max(Decimal("0"), refund_ratio - previous_ratio)
                     order_meta["refunded_ratio"] = str(max(previous_ratio, refund_ratio))
                     order_obj.extra_metadata = order_meta
-                    await _adjust_order_earnings_for_refund(db, order_obj.id, refund_delta)
+                    await _adjust_order_earnings_for_refund(db, order_obj.id, previous_ratio, refund_ratio)
                     order_obj.status = OrderStatus.REFUNDED if refund_ratio >= 1 else OrderStatus.COMPLETED
                     if refund_ratio >= 1:
                         await _revoke_order_licenses(db, order_obj.id)

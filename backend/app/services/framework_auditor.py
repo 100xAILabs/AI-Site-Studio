@@ -25,6 +25,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from app.core.config import settings
 from app.services.ai_service import ai_service, repair_truncated_jsx
 from app.services.debugger_service import ai_debugger
+from app.services.agent_memory import agent_memory
+from app.services.generation_learning import frontend_regression_findings
 
 logger = logging.getLogger(__name__)
 
@@ -430,6 +432,11 @@ async def health_check():
         for fpath, code in list(healed.items()):
             if fpath.endswith((".css", ".scss")):
                 orig = code
+                imports = re.findall(r"^@import\s+[^;\n]+;\s*", code, flags=re.MULTILINE)
+                if imports:
+                    code = "\n".join(item.strip() for item in imports) + "\n" + re.sub(
+                        r"^@import\s+[^;\n]+;\s*", "", code, flags=re.MULTILINE
+                    )
                 if "@outline:" in code:
                     code = code.replace("@outline:", "outline:")
                     findings.append({"file": fpath, "fix": "Fixed invalid CSS `@outline: none;` to `outline: none;`"})
@@ -578,7 +585,7 @@ async def health_check():
                         studio_runtime.run_project_build_sync,
                         temp_dir,
                         script_name="build",
-                        timeout_seconds=int(getattr(settings, "STUDIO_BUILD_TIMEOUT_SECONDS", 900)),
+                        timeout_seconds=int(getattr(settings, "STUDIO_BUILD_TIMEOUT_SECONDS", 240)),
                     )
                     if build_res.exit_code == 0:
                         return True, "Backend TypeScript `npm run build` verified (0 errors).", current_files
@@ -655,6 +662,7 @@ async def health_check():
         react_files: Dict[str, str],
         max_attempts: int = 2,
         framework: str = "react",
+        allow_repair: bool = True,
     ) -> Tuple[bool, str, Dict[str, str]]:
         """
         Staging frontend in temp directory and running `npm run build` or `vite build`.
@@ -684,7 +692,11 @@ async def health_check():
             # Auto-heal pre-build (add missing build scripts, config base: './')
             try:
                 from app.services.deployment_readiness_auditor import deployment_readiness_auditor
-                deployment_readiness_auditor.heal_pre_build(temp_dir)
+                if allow_repair:
+                    deployment_readiness_auditor.heal_pre_build(temp_dir)
+                    for path in current_files:
+                        relative = path.replace("\\", "/").removeprefix("frontend/")
+                        current_files[path] = (Path(temp_dir) / relative).read_text(encoding="utf-8")
             except Exception as e_pre_heal:
                 logger.warning(f"Frontend pre-heal warning: {e_pre_heal}")
 
@@ -694,13 +706,19 @@ async def health_check():
                 studio_runtime.run_project_build_sync,
                 temp_dir,
                 script_name="build",
-                timeout_seconds=int(getattr(settings, "STUDIO_BUILD_TIMEOUT_SECONDS", 900)),
+                timeout_seconds=int(getattr(settings, "STUDIO_BUILD_TIMEOUT_SECONDS", 240)),
             )
             if build_result.exit_code == 0:
                 logger.info("🎉 [Framework Auditor] Frontend `npm run build` PASSED on first attempt!")
                 return True, "Frontend `npm run build` verified successfully.", current_files
 
             error_log = build_result.logs or "Isolated build failed without diagnostic output."
+            agent_memory.record_validation(error_log, "frontend_build")
+            if not allow_repair:
+                return False, error_log, current_files
+            if "command timed out" in error_log.lower():
+                logger.warning("⚠️ [Framework Auditor] Frontend install/build exceeded the configured timeout; stopping this build without an AI repair loop.")
+                return False, error_log, current_files
             logger.warning("⚠️ [Framework Auditor] Frontend `npm run build` failed: %s. Launching AI Debugger loop...", error_log[:300])
 
             # Launch AI Debugger loop
@@ -720,6 +738,8 @@ async def health_check():
                     current_files[orig_key] = fixed_content
                 elif rel_repaired.replace('\\', '/') in current_files:
                     current_files[rel_repaired.replace('\\', '/')] = fixed_content
+                else:
+                    current_files[orig_key] = fixed_content
 
             return success, final_log, current_files
 
@@ -781,7 +801,8 @@ async def health_check():
 
             # Verify /api/health route presence
             has_health = any("/api/health" in content or "read_health" in content or "health_check" in content for content in backend_files.values())
-            audit_report["health_endpoint_verified"] = has_health
+            audit_report["health_endpoint_present"] = has_health
+            audit_report["health_endpoint_verified"] = False  # Set only by an actual runtime probe.
 
         # Step 2: Frontend Healing & Build Check
         if react_files:
@@ -800,6 +821,25 @@ async def health_check():
             audit_report["build_verified"] = success
             audit_report["build_log"] = build_log[:1000]
 
+            # A timeout means the isolated runtime could not finish verification;
+            # it does not mean the generated source should be discarded. Stop here
+            # to avoid invoking repair agents and repeating the same slow build.
+            if not success and "command timed out" in build_log.lower():
+                audit_report["build_timed_out"] = True
+                audit_report["runtime_findings"] = self.audit_fullstack_runtime_and_assets(
+                    backend_files, react_files, stack_key
+                )
+                audit_report["passed"] = False
+                audit_report["summary"] = (
+                    "Frontend build verification timed out; generated source is retained "
+                    "and packaging will continue with a verification warning."
+                )
+                if status_callback:
+                    await status_callback(
+                        "Frontend build timed out; skipping build-dependent AI repairs and continuing to package the generated source."
+                    )
+                return backend_files, react_files, audit_report
+
             if status_callback:
                 if success:
                     await status_callback("Frontend build verified successfully (`npm run build` passed with 0 errors).")
@@ -810,7 +850,7 @@ async def health_check():
         runtime_findings = self.audit_fullstack_runtime_and_assets(backend_files, react_files, stack_key)
         fe_issue_files = {
             f["file"] for f in runtime_findings
-            if f.get("category") in ("jsx_syntax", "preview_compat", "missing_asset", "dead_route", "missing_animations")
+            if f.get("category") in ("jsx_syntax", "preview_compat", "missing_asset", "dead_route", "missing_animations", "missing_motion_accessibility", "component_prop_contract")
             and f.get("file") in react_files
         }
         fe_modified = False
@@ -866,6 +906,8 @@ async def health_check():
             runtime_findings = self.audit_fullstack_runtime_and_assets(backend_files, react_files, stack_key)
 
         audit_report["runtime_findings"] = runtime_findings
+        for finding in runtime_findings:
+            agent_memory.record_validation(f"{finding.get('category', '')}: {finding.get('message', '')}", "framework_audit")
         has_critical = any(f.get("severity") == "critical" for f in runtime_findings)
         audit_report["passed"] = bool(
             (not backend_files or audit_report["backend_build_verified"])
@@ -891,6 +933,10 @@ async def health_check():
         findings: List[Dict[str, str]] = []
         if not react_files:
             return findings
+
+        findings.extend(frontend_regression_findings(react_files))
+        for finding in findings:
+            agent_memory.record_validation(finding["message"], "frontend_contract_audit")
 
         norm_fe_paths = {p.replace("\\", "/").lstrip("./").lstrip("/"): p for p in react_files}
         norm_fe_basenames = {os.path.basename(p).lower() for p in norm_fe_paths}
@@ -1003,6 +1049,26 @@ async def health_check():
                 "category": "missing_animations",
                 "file": app_entry,
                 "message": "Template lacks entrance/hover animations. Add smooth fade-up entrance animations and hover transitions.",
+            })
+
+        has_reduced_motion_support = any(
+            "prefers-reduced-motion" in code.lower()
+            for path, code in react_files.items()
+            if path.endswith((".tsx", ".jsx", ".css", ".scss"))
+        )
+        if has_animations and not has_reduced_motion_support:
+            style_entry = next(
+                (path for path in react_files if path.endswith((".css", ".scss"))),
+                next(
+                    (path for path in react_files if path.endswith((".tsx", ".jsx"))),
+                    next(iter(react_files)),
+                ),
+            )
+            findings.append({
+                "severity": "warning",
+                "category": "missing_motion_accessibility",
+                "file": style_entry,
+                "message": "Animated template does not honor prefers-reduced-motion. Add a reduced-motion mode that disables nonessential motion and preserves immediate access to content.",
             })
 
         return findings

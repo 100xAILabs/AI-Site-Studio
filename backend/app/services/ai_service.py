@@ -557,9 +557,9 @@ class AIService:
         # generous, configurable output budget for locally hosted generation.
         if "ollama" in provider_label.lower():
             try:
-                payload["max_tokens"] = max(1024, min(16384, int(getattr(settings, "OLLAMA_MAX_OUTPUT_TOKENS", 8192))))
+                payload["max_tokens"] = max(1024, min(32768, int(getattr(settings, "OLLAMA_MAX_OUTPUT_TOKENS", 16384))))
             except (TypeError, ValueError):
-                payload["max_tokens"] = 8192
+                payload["max_tokens"] = 16384
         elif max_tokens is not None:
             payload["max_tokens"] = max(256, min(32768, int(max_tokens)))
         if response_mime_type == "application/json":
@@ -647,6 +647,14 @@ class AIService:
         Call LLM to generate content.
         Supports multi-model provider routing (Cline, Ollama, Gemini, Kimi, Groq, OpenRouter, OpenAI, Azure).
         """
+        if feature_name in {
+            "planning_agent", "designer_agent", "architect_agent", "text_agent", "seo_agent",
+            "website_frontend_generation", "website_backend_generation", "website_database_generation",
+            "code_debugging_agent", "testing_agent", "release_audit_agent", "deployment_agent",
+        }:
+            from app.services.agent_memory import agent_memory
+            if "AGENT LEARNED LESSONS & AVOIDANCE CONSTRAINTS" not in prompt:
+                prompt += "\n\n" + agent_memory.get_learned_constraints_prompt(feature_name=feature_name)
         # Determine trial order based on preferred_provider, agent-specific setting, or AI_PRIMARY_PROVIDER
         agent_setting_key = f"AGENT_{feature_name.upper()}_PROVIDER"
         agent_choice = getattr(settings, agent_setting_key, None)
@@ -821,7 +829,8 @@ class AIService:
                             response_mime_type=response_mime_type,
                             provider_label="Groq",
                             max_tokens=(
-                                16384 if feature_name in ("website_backend_generation", "website_frontend_generation")
+                                max(8192, min(32768, int(getattr(settings, "AI_WEBSITE_CODE_MAX_OUTPUT_TOKENS", 24576))))
+                                if feature_name in ("website_backend_generation", "website_frontend_generation")
                                 else 6000 if feature_name == "planning_agent" and response_mime_type != "application/json"
                                 else 4000 if response_mime_type == "application/json"
                                 else 2500 if feature_name == "designer_agent"
@@ -849,7 +858,8 @@ class AIService:
                         response_mime_type=response_mime_type,
                         provider_label="OpenRouter",
                         max_tokens=(
-                            8192 if feature_name in ("website_backend_generation", "website_frontend_generation")
+                            max(8192, min(32768, int(getattr(settings, "AI_WEBSITE_CODE_MAX_OUTPUT_TOKENS", 24576))))
+                            if feature_name in ("website_backend_generation", "website_frontend_generation")
                             else 4096
                         ),
                     )

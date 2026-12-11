@@ -191,7 +191,7 @@ class LocalDeploymentProvider(DeploymentProvider):
                     studio_runtime.run_project_build_sync,
                     project_root,
                     script_name=script_name,
-                    timeout_seconds=int(getattr(settings, "STUDIO_BUILD_TIMEOUT_SECONDS", 900)),
+                    timeout_seconds=int(getattr(settings, "STUDIO_BUILD_TIMEOUT_SECONDS", 240)),
                     output_dir=output_dir,
                     env_vars=tenant_build_env,
                 )
@@ -210,7 +210,7 @@ class LocalDeploymentProvider(DeploymentProvider):
                                 studio_runtime.run_project_build_sync,
                                 project_root,
                                 script_name=script_name,
-                                timeout_seconds=int(getattr(settings, "STUDIO_BUILD_TIMEOUT_SECONDS", 900)),
+                                timeout_seconds=int(getattr(settings, "STUDIO_BUILD_TIMEOUT_SECONDS", 240)),
                                 output_dir=output_dir,
                                 env_vars=tenant_build_env,
                             )

@@ -61,8 +61,10 @@ def test_text_agent_content_dictionary():
     )
     assert "index.html" in content_dict["pages"]
     assert "projects.html" in content_dict["pages"]
-    assert len(content_dict["pages"]["projects.html"]["rich_items"]) >= 4
-    assert "Apex Studios" in content_dict["pages"]["projects.html"]["rich_items"][0]["client"]
+    assert content_dict["pages"]["projects.html"]["rich_items"] == []
+    assert content_dict["brand"]["phone"] == ""
+    assert content_dict["brand"]["email"] == ""
+    assert "award-winning" not in str(content_dict)
 
 
 def test_site_compiler_sitemap_and_robots():

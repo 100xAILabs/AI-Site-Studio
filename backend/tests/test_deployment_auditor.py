@@ -9,6 +9,7 @@ if str(backend_root) not in sys.path:
 import json
 import tempfile
 from app.services.deployment_readiness_auditor import deployment_readiness_auditor
+from app.services.framework_auditor import framework_auditor
 
 
 def test_deployment_auditor_frontend_heal():
@@ -137,6 +138,21 @@ def test_deployment_auditor_heal_pre_build_callable():
         assert isinstance(findings, list)
         assert healed is True
         assert any("<!DOCTYPE html>" in f for f in findings)
+
+
+def test_framework_auditor_requires_reduced_motion_support():
+    react_files = {
+        "frontend/src/App.tsx": "export default function App() { return <main className='animate-fade-up'>Hello</main>; }",
+        "frontend/src/index.css": ".animate-fade-up { animation: fade-up .6s ease both; }",
+    }
+
+    findings = framework_auditor.audit_fullstack_runtime_and_assets(
+        backend_files={},
+        react_files=react_files,
+        stack_key="react-fastapi-postgresql",
+    )
+
+    assert any(finding["category"] == "missing_motion_accessibility" for finding in findings)
 
 
 if __name__ == "__main__":

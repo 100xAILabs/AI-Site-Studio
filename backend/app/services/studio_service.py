@@ -1,5 +1,6 @@
 """Agentic, page-by-page website creation for private Studio projects."""
 
+import asyncio
 import io
 import json
 import logging
@@ -105,6 +106,11 @@ STUDIO_CLINERULES = """# Studio website code rules
   * Header on Scroll: Navigation bar must transition to an elevated backdrop blur (backdrop-filter: blur(16px)) on scroll.
   * Smooth Scrolling: Always ensure html { scroll-behavior: smooth !important; }.
   * Accessibility: Always honor @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; } }.
+- MAXIMUM COMPLETENESS & MOTION QUALITY:
+  * Fully implement every approved page, section, content item, and interaction. Never shorten the site to a minimal hero or omit requested sections to save response tokens. Return complete files, not excerpts or TODO placeholders.
+  * Build a cohesive animation system across the whole site with reusable reveal utilities, purposeful stagger timing, polished route/page transitions when supported, and distinct but restrained interaction states for navigation, buttons, media, and cards.
+  * Prefer transform and opacity animations, respect reduced-motion preferences in CSS and JavaScript, and keep controls keyboard accessible. Do not animate large background surfaces continuously or make content inaccessible until an observer fires.
+  * Reuse the selected framework's existing animation dependency where present. Do not add competing animation libraries when CSS or an already-installed library can deliver the motion.
 - At narrow widths, reflow content without horizontal scrolling; use fluid type and spacing, and verify the layout intent at 360px, 768px, and desktop widths.
 - Make every visible control perform a real browser-side action or clearly label it as a demo; do not leave dead buttons or placeholder links.
 - Use vanilla JavaScript for real client-side behavior and structured JSON for reusable site metadata when it fits the brief; keep core content readable in HTML if scripts are disabled.
@@ -529,6 +535,11 @@ def detect_stack_from_prompt(prompt: str, category: str = "", genre: str = "", r
     - Explicit requested frameworks/stacks take priority.
     - Developer skills and bio/experience are scrubbed to prevent false fullstack classification of resumes.
     """
+    req = (requested_stack or "auto").strip().lower()
+    cat = (category or "").strip().lower()
+    gen = (genre or "").strip().lower()
+    if req in ("", "auto") and ("portfolio" in cat or "portfolio" in gen):
+        return "html-css-js"
     spec = requirement_analyzer.analyze_requirements(
         prompt=prompt,
         category=category,
@@ -2133,6 +2144,20 @@ Return JSON only: {{\"aesthetic_direction\":\"dark_luxe\" or \"clean_saas\",\"pr
             raise ValueError("Review and save the complete build prompt before starting generation.")
         profile_guidance = _profile_guidance(_site_profile(category_name, genre, prompt))
 
+        # Docker is needed for isolated verification, not for generating source.
+        # Keep generation available when the local runtime is temporarily offline.
+        is_framework_request = stack in {"react-fastapi-postgresql", "vue-fastapi-postgresql", "angular-fastapi-postgresql"}
+        if is_framework_request:
+            try:
+                from app.services.studio_runtime import studio_runtime
+                runtime_client = studio_runtime._client()
+                runtime_client.close()
+            except Exception as runtime_exc:
+                logger.warning(
+                    "Isolated Docker verification is unavailable; continuing source generation and recording build checks as warnings: %s",
+                    runtime_exc,
+                )
+
         def status(agent: str, state: str, detail: str = "") -> dict[str, Any]:
             return {"type": "agent", "agent": AGENTS[agent], "status": state, "detail": detail}
 
@@ -2269,12 +2294,12 @@ Specify exact palette, typography, spacing, layout grid, components, responsive 
                         yield {"type": "agent", "agent": AGENTS["backend"], "status": "completed", "detail": f"Backend generated: {len(backend_files)} file(s)."}
                     else:
                         yield {"type": "agent", "agent": AGENTS["database"], "status": "failed", "detail": "Database schema models could not be created."}
-                        yield {"type": "agent", "agent": AGENTS["backend"], "status": "failed", "detail": "Backend generation returned 0 files. Continuing with frontend only."}
+                        raise RuntimeError("Backend generation returned no files; the full-stack build cannot continue.")
                 except Exception as be_exc:
                     logger.warning("Backend Dev Agent failed: %s.", be_exc)
                     yield {"type": "agent", "agent": AGENTS["database"], "status": "failed", "detail": "Database schema generation encountered an error."}
-                    yield {"type": "agent", "agent": AGENTS["backend"], "status": "failed", "detail": f"Backend generation failed: {str(be_exc)[:150]}. Continuing with frontend only."}
-                    backend_files = {}
+                    yield {"type": "agent", "agent": AGENTS["backend"], "status": "failed", "detail": "Backend generation failed; the full-stack build has stopped."}
+                    raise RuntimeError("The required backend could not be generated.") from be_exc
             elif stack == "hybrid-serverless-api":
                 yield {"type": "agent", "agent": AGENTS["architect"], "status": "completed", "detail": f"Hybrid Architecture ready: {len(manifest.get('pages', []))} page contracts, serverless API dispatch."}
                 yield {"type": "agent", "agent": AGENTS["database"], "status": "completed", "detail": "Hybrid site selected (serverless email dispatch, zero persistent DB required)."}
@@ -2294,7 +2319,7 @@ Specify exact palette, typography, spacing, layout grid, components, responsive 
                     yield {"type": "agent", "agent": AGENTS["backend"], "status": "completed", "detail": f"Serverless backend generated: {len(backend_files)} API handler(s)."}
                 except Exception as hb_exc:
                     logger.warning("Hybrid backend generation warning: %s", hb_exc)
-                    yield {"type": "agent", "agent": AGENTS["backend"], "status": "completed", "detail": "Serverless contact dispatcher configured."}
+                    raise RuntimeError("The required hybrid API could not be generated.") from hb_exc
             else:
                 yield {"type": "agent", "agent": AGENTS["architect"], "status": "completed", "detail": f"Project manifest finalized: {len(manifest.get('pages', []))} page contracts defined."}
                 yield {"type": "agent", "agent": AGENTS["database"], "status": "completed", "detail": "Static site selected (zero database dependencies needed)."}
@@ -2783,7 +2808,7 @@ Specify exact palette, typography, spacing, layout grid, components, responsive 
 
             if not skip_html_mirror:
                 yield status("seo", "running", "Reviewing metadata, headings, links, and accessibility.")
-                seo_prompt = f"""You are the SEO & A11y Agent. Review these generated pages and return a concise JSON report. Identify only actionable errors. Ensure unique titles/descriptions, heading order, link clarity, image alt text, keyboard access, color contrast concerns, and reduced-motion. List filenames requiring changes in repair_pages.
+                seo_prompt = f"""You are the SEO & A11y Agent. Review every generated page and return a concise JSON report. Identify actionable errors in metadata, heading order, link clarity, image alt text, keyboard access, color contrast, responsive layout, reduced-motion, and whether the approved page sections and motion system are present. Do not ask for factual claims that the brief does not support. List every filename requiring changes in repair_pages.
 Plan: {json.dumps(plan, ensure_ascii=False)[:4000]}
 Pages: {json.dumps({k: (v if len(v) <= 5000 else f"{v[:3000]}\n<!-- ... [interior sections omitted; {len(v)} chars total] ... -->\n{v[-1500:]}") for k, v in pages.items()}, ensure_ascii=False)[:16000]}
 Return JSON: {{\"summary\":\"...\",\"repair_pages\":[\"filename\"],\"findings\":[{{\"severity\":\"critical|warning|info\",\"page\":\"filename\",\"finding\":\"...\"}}]}}"""
@@ -2795,12 +2820,13 @@ Return JSON: {{\"summary\":\"...\",\"repair_pages\":[\"filename\"],\"findings\":
                     ))
                 except Exception as exc:
                     logger.warning("SEO agent review skipped due to AI error: %s", exc)
-                    seo = {"summary": "SEO and accessibility review skipped; preserved generated pages.", "repair_pages": [], "findings": []}
+                    seo = {"summary": "AI-assisted SEO and accessibility review was unavailable; deterministic checks remain active.", "repair_pages": [], "findings": [{"severity": "warning", "page": "package", "finding": "Automated AI SEO/accessibility review did not run."}]}
                 yield status("seo", "completed", str(seo.get("summary") or "SEO and accessibility review complete.")[:250])
 
-                seo_repair_names = ([n for n in seo.get("repair_pages", []) if n in pages][:3]
-                                    if not seo.get("repair_pages")
-                                    else list(dict.fromkeys(f.get("page") for f in seo.get("findings", []) if isinstance(f, dict) and f.get("page") in pages))[:3])
+                seo_repair_names = list(dict.fromkeys(
+                    [n for n in seo.get("repair_pages", []) if n in pages]
+                    + [f.get("page") for f in seo.get("findings", []) if isinstance(f, dict) and f.get("page") in pages]
+                ))
                 owner_answers_global = _build_owner_answers_mandate(answers, plan)
                 for filename in seo_repair_names:
                     issues = [f for f in seo.get("findings", []) if isinstance(f, dict) and f.get("page") == filename]
@@ -2842,9 +2868,9 @@ Return JSON: {{\"summary\":\"...\",\"repair_pages\":[\"filename\"],\"findings\":
 
                 be_fixes = len(fw_report.get("backend_healed_fixes", []))
                 fe_fixes = len(fw_report.get("frontend_healed_fixes", []))
-                be_build_passed = fw_report.get("backend_build_verified", True)
-                build_passed = fw_report.get("build_verified", True)
-                health_passed = fw_report.get("health_endpoint_verified", True)
+                be_build_passed = fw_report.get("backend_build_verified", False)
+                build_passed = fw_report.get("build_verified", False)
+                health_passed = fw_report.get("health_endpoint_verified", False)
 
                 summary_msg = f"Framework audit complete: backend build={'passed (0 errors)' if be_build_passed else 'checked'} (health={'OK' if health_passed else 'configured'}), frontend build={'passed (0 errors)' if build_passed else 'checked'}. Auto-healed {be_fixes} backend issue(s) & {fe_fixes} frontend issue(s)."
                 yield status("testing", "running", summary_msg)
@@ -2862,7 +2888,7 @@ Files: {json.dumps({k: (v if len(v) <= 6000 else f"{v[:3800]}\n<!-- ... [interio
                     ))
                 except Exception as exc:
                     logger.warning("Testing agent review skipped due to AI error: %s", exc)
-                    audit = {"passed": True, "summary": "Automated AI audit skipped; deterministic checks applied.", "findings": [], "repair_pages": []}
+                    audit = {"passed": False, "summary": "AI-assisted review was unavailable; deterministic checks will still run.", "findings": [{"severity": "warning", "page": "package", "finding": "Automated AI audit did not run; only deterministic checks can be reported."}], "repair_pages": []}
                 repair_names = [n for n in audit.get("repair_pages", []) if n in pages]
                 if not repair_names:
                     repair_names = list(dict.fromkeys(f.get("page") for f in audit.get("findings", []) if isinstance(f, dict) and f.get("severity") in {"critical", "warning"} and f.get("page") in pages))
@@ -2871,7 +2897,7 @@ Files: {json.dumps({k: (v if len(v) <= 6000 else f"{v[:3800]}\n<!-- ... [interio
                 for filename, html in pages.items():
                     if not re.search(r"<style\b|rel=[\"']stylesheet[\"']", html, re.IGNORECASE) or not re.search(r"<meta\s+name=[\"']viewport[\"']", html, re.IGNORECASE):
                         repair_names.append(filename)
-                repair_names = list(dict.fromkeys(repair_names))[:2]
+                repair_names = list(dict.fromkeys(repair_names))
                 for filename in repair_names:
                     yield {"type": "page", "status": "repairing", "filename": filename, "name": filename[:-5].replace("-", " ").title()}
                     page_issues = [finding for finding in audit.get("findings", []) if isinstance(finding, dict) and finding.get("page") == filename]
@@ -2895,21 +2921,21 @@ Files: {json.dumps({k: (v if len(v) <= 6000 else f"{v[:3800]}\n<!-- ... [interio
                         logger.warning("Audit repair skipped for %s due to AI error: %s", filename, exc)
 
                 if "index.html" in pages and _wrong_homepage(pages["index.html"]):
-                    logger.warning("Testing Agent noted homepage structure may resemble an interior page; proceeding with generated version.")
+                    logger.warning("Testing Agent found the homepage still resembles an interior page after repair.")
                     audit.setdefault("findings", []).append({
-                        "severity": "warning",
+                        "severity": "critical",
                         "page": "index.html",
-                        "finding": "Homepage layout contains interior-page characteristics; proceeding to preserve full-stack application.",
+                        "finding": "Homepage still contains interior-page characteristics after repair.",
                     })
             else:
                 fw_findings = fw_report.get("runtime_findings", []) if fw_report else []
-                fw_passed = bool(fw_report.get("passed", False)) if fw_report else True
+                fw_passed = bool(fw_report.get("passed", False)) if fw_report else False
                 audit = {
                     "passed": fw_passed,
                     "summary": (
                         f"Full-stack {stack} framework verified (backend={'OK' if fw_report.get('backend_build_verified') else 'flagged'}, frontend={'OK' if fw_report.get('build_verified') else 'flagged'}, findings={len(fw_findings)})."
                         if fw_report
-                        else f"Full-stack {stack} framework verified."
+                        else f"Full-stack {stack} framework audit did not return a verification report."
                     ),
                     "findings": fw_findings,
                     "repair_pages": [],
@@ -2943,7 +2969,6 @@ Files: {json.dumps({k: (v if len(v) <= 6000 else f"{v[:3800]}\n<!-- ... [interio
                         {"severity": f.get("severity", "warning"), "page": f.get("file", "package"), "finding": f.get("message", "")}
                         for f in comp_audit["findings"]
                     ])
-                yield status("testing", "completed", str(audit.get("summary") or comp_audit.get("summary") or "Testing and audit complete.")[:250])
                 local_package_assets = {asset_path for asset_path, _content in packaged_uploads}
                 reference_issues = _site_reference_issues(pages, local_package_assets)
                 for filename, issues in list(reference_issues.items())[:4]:
@@ -2989,6 +3014,16 @@ HTML:
                 if reference_issues:
                     audit["deterministic_reference_issues"] = reference_issues
                     logger.warning("Generated site contains minor unresolved internal references: %s. Preserving project files.", reference_issues)
+                final_comp_audit = run_comprehensive_audit(pages, planned_fnames)
+                audit["comprehensive_audit"] = final_comp_audit
+                blocking_findings = [f for f in audit.get("findings", []) if isinstance(f, dict) and f.get("severity") == "critical"]
+                audit["passed"] = final_comp_audit.get("status") == "passed" and not reference_issues and not blocking_findings
+                audit["summary"] = (
+                    "Final deterministic checks passed after packaging transforms."
+                    if audit["passed"] else
+                    f"Final checks found issues requiring attention (HTML findings: {final_comp_audit.get('total_findings', 0)}, unresolved references: {sum(map(len, reference_issues.values()))}, critical review findings: {len(blocking_findings)})."
+                )
+                yield status("testing", "completed", str(audit["summary"])[:250])
             else:
                 generated_assets = {}
                 yield status("testing", "completed", str(audit.get("summary") or "Full-stack framework audit complete.")[:250])
@@ -3011,6 +3046,10 @@ HTML:
             }
 
             yield status("release_audit", "running", "Analyzing generated project for build, dependency, config, and syntax issues before packaging.")
+            if is_fullstack and (not backend_files or not react_files):
+                raise RuntimeError("Full-stack generation is incomplete: both frontend and backend are required. Nothing was published.")
+            validation_warnings: list[str] = []
+            release_report: dict[str, Any] = {"passed": False, "findings": []}
             try:
                 pages, backend_files, react_files, release_report = await release_audit_agent.audit_and_fix_before_packaging(
                     is_framework=is_framework,
@@ -3021,7 +3060,61 @@ HTML:
                 yield status("release_audit", "completed", release_report.get("summary") or "Pre-package release audit complete.")
             except Exception as exc_ra:
                 logger.warning("Release audit agent notice: %s", exc_ra)
-                yield status("release_audit", "completed", "Pre-package release checks finished.")
+                validation_warnings.append(f"Release audit could not finish: {type(exc_ra).__name__}: {exc_ra}")
+                yield status("release_audit", "completed", "Release audit was unavailable; generated source will continue to packaging with a warning.")
+
+            if not release_report.get("passed"):
+                findings = release_report.get("findings", [])
+                agent_memory.record_validation(json.dumps(findings, ensure_ascii=False), "release_audit")
+                validation_warnings.append(
+                    "Release checks reported findings; generated source will still be packaged: "
+                    + json.dumps(findings, ensure_ascii=False)[:1500]
+                )
+            if pages:
+                final_pages = run_comprehensive_audit(pages, planned_fnames)
+                final_refs = _site_reference_issues(pages, {p for p, _ in packaged_uploads} | set(generated_assets))
+                if final_pages.get("status") != "passed" or final_refs:
+                    validation_warnings.append(
+                        "Final page validation found issues; generated source will still be packaged "
+                        f"(findings={final_pages.get('total_findings', 0)}, unresolved references={sum(map(len, final_refs.values()))})."
+                    )
+            if is_framework:
+                # Validate the exact post-repair source; these checks must not mutate it.
+                if backend_files:
+                    be_ok, be_log, _ = await framework_auditor.verify_backend_build(backend_files, stack_key=stack, max_attempts=1)
+                    if not be_ok:
+                        agent_memory.record_validation(be_log, "final_backend_build")
+                        validation_warnings.append(f"Final backend check did not pass: {be_log[:1000]}")
+                    from app.services.python_runtime_check import verify_python_health
+                    health_ok, health_log = await asyncio.to_thread(verify_python_health, backend_files)
+                    if not health_ok:
+                        agent_memory.record_validation(health_log, "backend_runtime")
+                        validation_warnings.append(f"Backend runtime probe did not pass: {health_log[:1000]}")
+                    audit["backend_runtime_verified"] = health_ok
+                if react_files:
+                    audit["final_frontend_build_verified"] = False
+                    if fw_report.get("build_timed_out"):
+                        validation_warnings.append(
+                            "Final frontend build was skipped because the earlier isolated build timed out; source is included in the package."
+                        )
+                    else:
+                        fe_framework = "vue" if stack.startswith("vue-") else "angular" if stack.startswith("angular-") else "react"
+                        fe_ok, fe_log, _ = await framework_auditor.verify_frontend_build(react_files, max_attempts=1, framework=fe_framework, allow_repair=False)
+                        if not fe_ok:
+                            validation_warnings.append(f"Final frontend build did not pass: {fe_log[:1000]}")
+                        audit["final_frontend_build_verified"] = fe_ok
+                remaining = framework_auditor.audit_fullstack_runtime_and_assets(backend_files, react_files, stack)
+                if any(f.get("severity") == "critical" for f in remaining):
+                    validation_warnings.append(
+                        "Final framework checks found unresolved API, route, or asset issues: "
+                        + json.dumps([f for f in remaining if f.get("severity") == "critical"], ensure_ascii=False)[:1500]
+                    )
+
+            if validation_warnings:
+                audit["passed"] = False
+                audit["summary"] = "Source saved with validation warnings; deployment readiness is not verified."
+                audit["validation_warnings"] = validation_warnings
+                logger.warning("Generated project will be packaged with validation warnings: %s", validation_warnings)
 
             yield status("packaging", "running", "Preparing the private dashboard project and downloadable source package.")
             package_prompt = f"""You are the Packaging Agent. Create concise package documentation from the confirmed site details. Never invent facts. Return JSON only: {{\"readme\":\"Markdown README with setup, pages, features, image source notes, and limitations\",\"clinerules\":\"Useful project-specific instructions for future edits, preserve architecture and design system\"}}.

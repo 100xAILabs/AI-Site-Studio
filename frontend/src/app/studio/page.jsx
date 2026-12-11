@@ -271,6 +271,11 @@ export default function StudioPage() {
       return "react-fastapi-postgresql";
     }
 
+    const isPortfolioCategory = /\bportfolio\b/i.test(`${categoryName} ${catSlug} ${genreLower}`);
+    if (isPortfolioCategory) {
+      return "html-css-js";
+    }
+
     if ((isHtmlCat || isShowcaseOrPortfolio) && !hasExplicitBackend) {
       return "html-css-js";
     }

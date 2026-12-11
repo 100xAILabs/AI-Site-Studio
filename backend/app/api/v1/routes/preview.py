@@ -5379,7 +5379,7 @@ async def start_demo_session(
     duration_seconds = 3600 if is_unlimited else 300
     session_token = uuid.uuid4().hex
     expires_at = int((datetime.now(timezone.utc) + timedelta(seconds=duration_seconds)).timestamp())
-    is_clean_demo = bool(getattr(template, "is_free", False) or is_unlimited)
+    is_clean_demo = False
     preview_capability = make_preview_token(str(template.id), clean=is_clean_demo, ttl=duration_seconds)
     remaining_seconds = max(0, expires_at - int(datetime.now(timezone.utc).timestamp()))
     _demo_session_expirations[session_token] = expires_at
@@ -5443,25 +5443,21 @@ async def end_demo_session(
 async def get_preview_access(
     template_id: str,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: Optional[User] = Depends(get_current_user_optional),
 ):
     """Mint a short-lived preview capability so an account JWT never enters an iframe URL."""
-    from app.services.template_rights import source_rights
     from app.core.security import make_preview_token
     from app.repositories.template_repo import TemplateRepository
     raw_id, _, _ = template_id.partition("~")
     template = await TemplateRepository(db).get_by_id_or_slug(raw_id)
     if not template:
         raise HTTPException(status_code=404, detail="Template not found")
-    
-    has_rights, _, _ = await source_rights(db, current_user, template)
-    tier = str(getattr(current_user, "subscription_tier", "") or "").lower()
-    has_clean_preview = bool(
-        has_rights
-        or getattr(current_user, "is_pro_subscriber", False)
-        or tier in ("extreme", "agency", "enterprise", "pro", "creator_pro")
-    )
-    clean = bool(template.is_free or has_clean_preview)
+
+    if not current_user and template.status != TemplateStatus.PUBLISHED:
+        raise HTTPException(status_code=401, detail="Sign in to preview unpublished templates.")
+
+    # Always show watermark in live demo & preview editor iframes
+    clean = False
     token = make_preview_token(str(template.id), clean)
     preview_base = getattr(settings, "PREVIEW_BASE_URL", "").rstrip("/")
     if not preview_base:
@@ -5674,7 +5670,7 @@ def _extract_preview_backend_seeds(template_id_str: str, template: Template, z_b
 
 @router.api_route(
     "/live/{template_id}/backend-api/{api_path:path}",
-    methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
 )
 async def preview_backend_api_bridge(
     template_id: str,
@@ -5682,6 +5678,15 @@ async def preview_backend_api_bridge(
     request: Request,
     db: AsyncSession = Depends(get_db),
 ):
+    if request.method == "OPTIONS":
+        return Response(
+            status_code=200,
+            headers={
+                "Access-Control-Allow-Origin": "*",
+                "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+                "Access-Control-Allow-Headers": "*",
+            },
+        )
     """
     Live Full-Stack Backend Sandbox Runner for Demo & Preview Editor.
     Routes frontend /api/... calls to an isolated per-template stateful store
@@ -5935,7 +5940,7 @@ async def serve_live_preview(
     target_slug = template.slug if (template and template.slug) else str(template_id)
     purchase_url = f"{settings.FRONTEND_URL}/marketplace/{target_slug}?buy=1"
 
-    is_clean = bool(root_template.is_free) or (cap_clean is True) or is_root_owner or is_admin or has_active_pro_entitlement or has_purchased
+    is_clean = cap_clean is True
     if is_clean:
         watermark_payload = ""
     else:
@@ -5988,19 +5993,19 @@ async def serve_live_preview(
     height: 100vh !important;
     pointer-events: none !important;
     z-index: 999999 !important;
-    opacity: 0.82 !important;
-    background-size: 380px 220px !important;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='380' height='220' viewBox='0 0 380 220'%3E%3Cdefs%3E%3ClinearGradient id='wmGrad' x1='0%25' y1='0%25' x2='100%25' y2='100%25'%3E%3Cstop offset='0%25' stop-color='%236366f1' stop-opacity='0.08' /%3E%3Cstop offset='100%25' stop-color='%238b5cf6' stop-opacity='0.04' /%3E%3C/linearGradient%3E%3C/defs%3E%3Cg transform='rotate(-26 190 110)'%3E%3Ctext x='190' y='98' text-anchor='middle' fill='url(%23wmGrad)' stroke='%23ffffff' stroke-width='0.4' stroke-opacity='0.11' font-family='system-ui,-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif' font-weight='800' font-size='20' letter-spacing='3'%3EAI SITE STUDIO%3C/text%3E%3Ctext x='190' y='124' text-anchor='middle' fill='%2394a3b8' fill-opacity='0.07' stroke='%23ffffff' stroke-width='0.3' stroke-opacity='0.08' font-family='system-ui,-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif' font-weight='700' font-size='10.5' letter-spacing='2'%3E%E2%80%A2 PREVIEW ONLY %E2%80%A2 STANDARD LICENSE %E2%80%A2%3C/text%3E%3C/g%3E%3C/svg%3E") !important;
+    opacity: 0.92 !important;
+    background-size: 360px 210px !important;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='360' height='210' viewBox='0 0 360 210'%3E%3Cdefs%3E%3ClinearGradient id='wmGrad' x1='0%25' y1='0%25' x2='100%25' y2='100%25'%3E%3Cstop offset='0%25' stop-color='%23f94406' stop-opacity='0.18' /%3E%3Cstop offset='100%25' stop-color='%236366f1' stop-opacity='0.15' /%3E%3C/linearGradient%3E%3C/defs%3E%3Cg transform='rotate(-26 180 105)'%3E%3Ctext x='180' y='94' text-anchor='middle' fill='url(%23wmGrad)' stroke='%23000000' stroke-width='0.5' stroke-opacity='0.14' font-family='system-ui,-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif' font-weight='800' font-size='20' letter-spacing='3'%3EAI SITE STUDIO%3C/text%3E%3Ctext x='180' y='120' text-anchor='middle' fill='%23475569' fill-opacity='0.18' stroke='%23ffffff' stroke-width='0.35' stroke-opacity='0.18' font-family='system-ui,-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif' font-weight='700' font-size='10.5' letter-spacing='2'%3E%E2%80%A2 PREVIEW DEMO %E2%80%A2 WATERMARKED %E2%80%A2%3C/text%3E%3C/g%3E%3C/svg%3E") !important;
     background-repeat: repeat !important;
     transform: translateZ(0) !important;
   }
 
-  /* Bottom floating warning banner */
+  /* Bottom floating warning banner (anchored bottom-left so it never overlaps creator badge) */
   .preview-purchase-footer-banner {
     position: fixed !important;
-    bottom: 1.5rem !important;
-    left: 50% !important;
-    transform: translateX(-50%) !important;
+    bottom: 1.25rem !important;
+    left: 1.25rem !important;
+    transform: none !important;
     background: rgba(13, 17, 23, 0.92) !important;
     border: 1px solid rgba(255, 255, 255, 0.15) !important;
     color: #ffffff !important;
@@ -6020,10 +6025,10 @@ async def serve_live_preview(
 
   @keyframes siteStudioBannerFloat {
     0% {
-      transform: translate(-50%, 0);
+      transform: translateY(0);
     }
     100% {
-      transform: translate(-50%, -3.5px);
+      transform: translateY(-3.5px);
     }
   }
 
@@ -9666,19 +9671,19 @@ async def serve_live_preview(
         height: 100vh !important;
         pointer-events: none !important;
         z-index: 999999 !important;
-        opacity: 0.82 !important;
-        background-size: 380px 220px !important;
-        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='380' height='220' viewBox='0 0 380 220'%3E%3Cdefs%3E%3ClinearGradient id='wmGrad' x1='0%25' y1='0%25' x2='100%25' y2='100%25'%3E%3Cstop offset='0%25' stop-color='%236366f1' stop-opacity='0.08' /%3E%3Cstop offset='100%25' stop-color='%238b5cf6' stop-opacity='0.04' /%3E%3C/linearGradient%3E%3C/defs%3E%3Cg transform='rotate(-26 190 110)'%3E%3Ctext x='190' y='98' text-anchor='middle' fill='url(%23wmGrad)' stroke='%23ffffff' stroke-width='0.4' stroke-opacity='0.11' font-family='system-ui,-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif' font-weight='800' font-size='20' letter-spacing='3'%3EAI SITE STUDIO%3C/text%3E%3Ctext x='190' y='124' text-anchor='middle' fill='%2394a3b8' fill-opacity='0.07' stroke='%23ffffff' stroke-width='0.3' stroke-opacity='0.08' font-family='system-ui,-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif' font-weight='700' font-size='10.5' letter-spacing='2'%3E%E2%80%A2 PREVIEW ONLY %E2%80%A2 STANDARD LICENSE %E2%80%A2%3C/text%3E%3C/g%3E%3C/svg%3E") !important;
+        opacity: 0.92 !important;
+        background-size: 360px 210px !important;
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='360' height='210' viewBox='0 0 360 210'%3E%3Cdefs%3E%3ClinearGradient id='wmGrad' x1='0%25' y1='0%25' x2='100%25' y2='100%25'%3E%3Cstop offset='0%25' stop-color='%23f94406' stop-opacity='0.18' /%3E%3Cstop offset='100%25' stop-color='%236366f1' stop-opacity='0.15' /%3E%3C/linearGradient%3E%3C/defs%3E%3Cg transform='rotate(-26 180 105)'%3E%3Ctext x='180' y='94' text-anchor='middle' fill='url(%23wmGrad)' stroke='%23000000' stroke-width='0.5' stroke-opacity='0.14' font-family='system-ui,-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif' font-weight='800' font-size='20' letter-spacing='3'%3EAI SITE STUDIO%3C/text%3E%3Ctext x='180' y='120' text-anchor='middle' fill='%23475569' fill-opacity='0.18' stroke='%23ffffff' stroke-width='0.35' stroke-opacity='0.18' font-family='system-ui,-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif' font-weight='700' font-size='10.5' letter-spacing='2'%3E%E2%80%A2 PREVIEW DEMO %E2%80%A2 WATERMARKED %E2%80%A2%3C/text%3E%3C/g%3E%3C/svg%3E") !important;
         background-repeat: repeat !important;
         transform: translateZ(0) !important;
       }
 
-      /* Bottom floating warning banner */
+      /* Bottom floating warning banner (anchored bottom-left so it never overlaps creator badge) */
       .preview-purchase-footer-banner {
         position: fixed !important;
-        bottom: 1.5rem !important;
-        left: 50% !important;
-        transform: translateX(-50%) !important;
+        bottom: 1.25rem !important;
+        left: 1.25rem !important;
+        transform: none !important;
         background: rgba(13, 17, 23, 0.92) !important;
         border: 1px solid rgba(255, 255, 255, 0.15) !important;
         color: #ffffff !important;
@@ -9698,10 +9703,10 @@ async def serve_live_preview(
 
       @keyframes siteStudioBannerFloat {
         0% {
-          transform: translate(-50%, 0);
+          transform: translateY(0);
         }
         100% {
-          transform: translate(-50%, -3.5px);
+          transform: translateY(-3.5px);
         }
       }
 
@@ -9859,8 +9864,8 @@ async def serve_live_preview(
     </script>
     """.replace("__PURCHASE_URL__", purchase_url)
 
-                # Inject watermark overlay on all template previews unless explicitly marked clean via root purchase or free template
-                is_clean = bool(root_template.is_free) or (cap_clean is True) or is_root_owner or is_admin or has_active_pro_entitlement or has_purchased
+                # Always show watermark overlay in live demo unless explicitly unlocked via clean capability
+                is_clean = cap_clean is True
 
                 if not is_clean:
                     if "</body>" in html_content:

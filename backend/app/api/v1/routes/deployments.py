@@ -1972,8 +1972,9 @@ async def create_deployment(
     active_sites = count_res.scalar_one() or 0
 
     try:
+        normalized_provider = (payload.provider or "local").strip().lower()
         requires_hosting_charge = (
-            payload.provider == "local"
+            normalized_provider in {"local", "docker", "container"}
             and settings.STRIPE_HOSTING_PRICE_ID
             and not is_extreme
             and not use_token_deploy
@@ -1983,7 +1984,7 @@ async def create_deployment(
         )
         if requires_hosting_charge and not payload.accepted_hosting_terms:
             raise HTTPException(status_code=400, detail="Accept the managed-hosting billing and cancellation terms before deploying.")
-        if payload.provider == "local" and settings.ENVIRONMENT == "production" and requires_hosting_charge and not settings.STRIPE_HOSTING_PRICE_ID:
+        if normalized_provider in {"local", "docker", "container"} and settings.ENVIRONMENT == "production" and requires_hosting_charge and not settings.STRIPE_HOSTING_PRICE_ID:
             raise HTTPException(status_code=503, detail="Monthly hosting billing is not configured; local deployment cannot be published.")
         service = DeploymentService(db, payload.provider or "local")
     except ValueError as exc:

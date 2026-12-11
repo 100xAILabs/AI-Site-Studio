@@ -55,9 +55,10 @@ PROJECT SPECIFICATION:
 - Owner Answers: {json.dumps(answers, ensure_ascii=False)[:1200]}
 
 MANDATORY ARCHITECTURAL DIRECTIVES:
-1. PREVENT THE SINGLE-PAGE TRAP:
+1. Match the approved architecture exactly. For multi_page, prevent the single-page trap:
    - index.html must be assigned role: "gateway_homepage". It must feature teaser showcases and prominent relative links to sibling pages. It is strictly FORBIDDEN from dumping full interior page content!
    - Every interior page (e.g. about.html, projects.html, services.html, contact.html) must be assigned a specialized role (e.g. "narrative_about", "catalog_portfolio", "services_deep", "contact_hub") and have its own exclusive sections.
+   - For single_page, create only the planned index.html and map navigation to real section anchors; do not create sibling pages or dead .html links.
 2. OUTBOUND LINK CONTRACT:
    - Specify the exact relative filenames each page must link to (e.g. ["projects.html", "about.html", "contact.html"]).
 3. FORBIDDEN CONTENT LIST:
@@ -69,7 +70,7 @@ MANDATORY ARCHITECTURAL DIRECTIVES:
    - Every page must specify a visual_directive with fluid typography (clamp()), min_touch_target ("44px"), zero_horizontal_overflow (true), and ambient_glow (true).
 
 6. MODERN MOTION & ANIMATION DIRECTIVE:
-   - Mandate an interactive motion architecture for every page: hero entrance keyframes, IntersectionObserver-powered scroll reveals for cards and sections, card hover elevation (translateY(-6px) + glow), tactile button press states, and elevated navbar on scroll. Zero static flat designs.
+   - Mandate a cohesive, audience-appropriate motion architecture for every page: choreographed hero entrance, progressive section and media reveals, refined card and navigation transitions, tactile focus/hover/pressed states, and scroll-linked motion only where useful. Honor reduced-motion, preserve content without JavaScript, and avoid perpetual motion or layout-shifting effects.
 
 Return JSON ONLY matching this structure:
 {{
@@ -177,6 +178,22 @@ Return JSON ONLY matching this structure:
             normalized_pages.append(spec)
 
         manifest["pages"] = normalized_pages
+        planned_architecture = plan.get("architecture_type")
+        current_pattern = str(manifest.get("architecture_pattern") or "multi_page_static")
+        if current_pattern.endswith("static"):
+            manifest["architecture_pattern"] = (
+                "single_page_static" if planned_architecture == "single_page" else "multi_page_static"
+            )
+
+        # Keep shared navigation synchronized with the approved, normalized page list.
+        shared = manifest.setdefault("shared_components", {})
+        header = shared.setdefault("header", {})
+        footer = shared.setdefault("footer", {})
+        header["nav_items"] = [
+            {"label": p["name"], "target": p["filename"]} for p in normalized_pages
+        ]
+        header.setdefault("has_mobile_drawer", True)
+        footer["quick_links"] = [p["filename"] for p in normalized_pages]
         manifest["site_title"] = manifest.get("site_title") or plan.get("title") or genre.title()
         if plan.get("project_specification"):
             manifest["project_specification"] = plan["project_specification"]
@@ -214,7 +231,10 @@ Return JSON ONLY matching this structure:
 
         return {
             "site_title": plan.get("title") or f"{genre.title()} Website",
-            "architecture_pattern": "multi_page_static" if stack == "html-css-js" else f"{stack}_app",
+            "architecture_pattern": (
+                ("single_page_static" if plan.get("architecture_type") == "single_page" else "multi_page_static")
+                if stack == "html-css-js" else f"{stack}_app"
+            ),
             "shared_components": {
                 "header": {
                     "brand_name": brand_name,

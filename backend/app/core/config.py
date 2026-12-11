@@ -200,6 +200,7 @@ class Settings(BaseSettings):
     AI_PROVIDER_FALLBACKS: bool = False
     AI_LOCAL_FALLBACKS: bool = True
     AI_WEBSITE_PROVIDER_ORDER: str = "groq,ollama"
+    AI_WEBSITE_CODE_MAX_OUTPUT_TOKENS: int = 24576
     WEBSITE_PAGE_GENERATION_CONCURRENCY: int = 3
     AI_PRIMARY_PROVIDER: str = "cline"
     AGENT_PLANNING_PROVIDER: str = "groq"
@@ -216,7 +217,7 @@ class Settings(BaseSettings):
 
     # -- Ollama (Local AI Engine - Qwen / DeepSeek) ----------------------------
     OLLAMA_BASE_URL: str = "http://localhost:11434/v1"
-    OLLAMA_MAX_OUTPUT_TOKENS: int = 8192
+    OLLAMA_MAX_OUTPUT_TOKENS: int = 16384
     OLLAMA_MODEL: str = "qwen3.5:9b"
     OLLAMA_MODEL_FALLBACK: str = "qwen2.5-coder:latest,qwen2.5:latest"
     OLLAMA_MODEL_PLANNING: str = "qwen3.5:9b"
@@ -366,6 +367,8 @@ class Settings(BaseSettings):
     # Optional Docker-managed cache volume for runtimes whose Docker daemon
     # cannot bind-mount the API container's local NPM_CACHE_DIR path.
     STUDIO_NPM_CACHE_VOLUME: str = ""
+    # Keep generation from hanging on cold/offline npm installs or stalled containers.
+    STUDIO_BUILD_TIMEOUT_SECONDS: int = 240
     GIT_CLONE_TIMEOUT_SECONDS: int = 300
 
     # -- Computed Properties ---------------------------------------------------

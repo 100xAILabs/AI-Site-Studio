@@ -141,6 +141,7 @@ class AgentMemoryRegistry:
                     break
 
             if matched:
+                matched["rule"] = lesson_rule
                 matched["occurrence_count"] = matched.get("occurrence_count", 0) + 1
                 matched["last_seen"] = now_iso
                 matched["severity"] = severity
@@ -167,13 +168,40 @@ class AgentMemoryRegistry:
             data["total_mistakes_logged"] = sum(l.get("occurrence_count", 1) for l in lessons)
             self._save_data(data)
 
-    def get_learned_constraints_prompt(self, category: Optional[str] = None) -> str:
+    def record_validation(self, diagnostic: str, stage: str) -> None:
+        """Convert diagnostics to trusted rules; never persist raw logs or user code."""
+        from app.services.generation_learning import VALIDATION_LESSONS
+        lower = diagnostic.lower()
+        for trigger, lesson in VALIDATION_LESSONS.items():
+            if any(marker in lower for marker in lesson["markers"]):
+                self.record_mistake(
+                    category=lesson["category"], mistake_trigger=trigger,
+                    lesson_rule=lesson["rule"], severity="high",
+                    title=lesson["title"], file_path=stage,
+                )
+
+    def get_learned_constraints_prompt(self, category: Optional[str] = None, *, feature_name: Optional[str] = None) -> str:
         """
         Formats active learned rules into a strict, concise prompt block
         that prevents LLMs from repeating documented past mistakes.
         """
         data = self._load_data()
         lessons: list[dict[str, Any]] = data.get("lessons", [])
+
+        # Include known regression rules even in stores created before this version.
+        from app.services.generation_learning import VALIDATION_LESSONS
+        lessons = list(lessons)
+        known = {item.get("mistake_trigger") for item in lessons}
+        for trigger, lesson in VALIDATION_LESSONS.items():
+            if trigger not in known:
+                lessons.append({**lesson, "mistake_trigger": trigger, "severity": "high", "occurrence_count": 0})
+        if feature_name:
+            categories = {"syntax", "navigation", "layout", "mobile", "frontend", "validation"}
+            if "backend" in feature_name or "database" in feature_name:
+                categories = {"backend", "validation", "syntax"}
+            elif feature_name in {"code_debugging_agent", "testing_agent", "architect_agent", "release_audit_agent", "deployment_agent"}:
+                categories.add("backend")
+            lessons = [item for item in lessons if item.get("category") in categories]
 
         if category:
             lessons = [l for l in lessons if l.get("category") == category]
@@ -182,6 +210,7 @@ class AgentMemoryRegistry:
         sorted_lessons = sorted(
             lessons,
             key=lambda l: (
+                0 if feature_name and l.get("category") in {"frontend", "backend", "validation"} else 1,
                 1 if l.get("severity") == "critical" else 2 if l.get("severity") == "high" else 3,
                 -l.get("occurrence_count", 1)
             )
@@ -194,7 +223,7 @@ class AgentMemoryRegistry:
             "=== AGENT LEARNED LESSONS & AVOIDANCE CONSTRAINTS (STRICT) ===",
             "You MUST follow these strict quality rules learned from previous generation audits:"
         ]
-        for idx, item in enumerate(sorted_lessons[:6], start=1):
+        for idx, item in enumerate(sorted_lessons[:12 if feature_name else 6], start=1):
             title = item.get("title", f"Rule {idx}")
             rule = item.get("rule", "").strip()
             lines.append(f"{idx}. [{title.upper()}]: {rule}")

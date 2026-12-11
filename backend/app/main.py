@@ -196,6 +196,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
         from datetime import datetime, timezone
 
+        # Import in this scope before use. A later function-local import would otherwise
+        # shadow the module-level factory and raise UnboundLocalError on startup.
+        from app.core.database import AsyncSessionLocal
+
         from app.models.demo_session import DemoSession
 
         from app.core.local_project_manager import local_project_manager
@@ -256,6 +260,27 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 print(f"🧹 [Deployments] Marked {len(stale_deps)} interrupted deployment(s) as failed on server startup.")
     except Exception as e_dep_cleanup:
         print(f"[Deployments] Startup cleanup notice: {e_dep_cleanup}")
+
+    # Recover orphaned Studio builds left in 'running' by a server restart
+    try:
+        from app.core.database import AsyncSessionLocal
+        from app.models.studio_build import StudioBuild
+        from sqlalchemy import select
+
+        async with AsyncSessionLocal() as session:
+            stale_sb = await session.execute(
+                select(StudioBuild).where(StudioBuild.status == "running")
+            )
+            stale_builds = stale_sb.scalars().all()
+            if stale_builds:
+                for sb in stale_builds:
+                    sb.status = "failed"
+                    if hasattr(sb, "error_message") and not sb.error_message:
+                        sb.error_message = "Build interrupted by server restart."
+                await session.commit()
+                print(f"🧹 [StudioBuilds] Marked {len(stale_builds)} interrupted Studio build(s) as failed on server startup.")
+    except Exception as e_sb_cleanup:
+        print(f"[StudioBuilds] Startup cleanup notice: {e_sb_cleanup}")
 
 
 

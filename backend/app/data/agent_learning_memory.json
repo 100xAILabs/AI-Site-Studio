@@ -1,17 +1,17 @@
 {
   "version": "1.0",
-  "updated_at": "2026-12-08T14:56:21.444615+00:00",
-  "total_mistakes_logged": 185,
+  "updated_at": "2026-12-11T15:33:49.008165+00:00",
+  "total_mistakes_logged": 197,
   "lessons": [
     {
       "id": "lesson_multi_page_nav_hashes",
       "category": "navigation",
       "title": "Cross-Page Relative Navigation Mandate",
-      "rule": "In multi-page websites, NEVER use bare anchor hashes (e.g. href=\"#featured\", href=\"#services\", href=\"#about\") in the navigation of secondary pages. All cross-page links must be relative (e.g. href=\"about.html\", href=\"projects.html\", href=\"skills.html\", or href=\"index.html#featured\").",
+      "rule": "In multi-page websites, never use bare anchor hashes (#section) on secondary pages. Always prefix with index.html#section or point to the dedicated page.",
       "mistake_trigger": "navigation_hash_anchor",
       "severity": "high",
-      "occurrence_count": 9,
-      "last_seen": "2026-12-08T14:56:21.444615+00:00",
+      "occurrence_count": 14,
+      "last_seen": "2026-12-11T15:33:48.984568+00:00",
       "last_file": "index.html"
     },
     {
@@ -75,6 +75,61 @@
       "severity": "high",
       "occurrence_count": 18,
       "last_seen": "2026-11-06T14:18:40.900838+00:00",
+      "last_file": "index.html"
+    },
+    {
+      "id": "lesson_component_prop_contract",
+      "category": "frontend",
+      "title": "Shared component prop contracts",
+      "rule": "Use one shared navigation data contract in every caller and component. Never mix label/href with name/path. Type-check every shipped source file, including unused scaffold files. Every visible action needs a readable label or an accessible icon label.",
+      "mistake_trigger": "component_prop_contract",
+      "severity": "high",
+      "occurrence_count": 1,
+      "last_seen": "2026-12-11T14:30:13.025453+00:00",
+      "last_file": "observed_ats_frontend"
+    },
+    {
+      "id": "lesson_tailwind_config_conflict",
+      "category": "frontend",
+      "title": "One complete styling configuration",
+      "rule": "Ship exactly one Tailwind configuration per frontend. Preserve the generated design tokens when merging scaffold files. Define every custom color utility used by components and import the theme stylesheet before Tailwind directives. Check button foreground/background contrast in the rendered page.",
+      "mistake_trigger": "tailwind_config_conflict",
+      "severity": "high",
+      "occurrence_count": 1,
+      "last_seen": "2026-12-11T14:30:13.036728+00:00",
+      "last_file": "observed_ats_frontend"
+    },
+    {
+      "id": "lesson_backend_import_contract",
+      "category": "backend",
+      "title": "Backend startup imports",
+      "rule": "Keep backend package paths, working directory and startup module consistent. Runtime probes must expose the staged app files and writable upload/cache directories to the unprivileged process. Separate sandbox failures from application failures.",
+      "mistake_trigger": "backend_import_contract",
+      "severity": "high",
+      "occurrence_count": 2,
+      "last_seen": "2026-12-11T14:51:56.852235+00:00",
+      "last_file": "backend_runtime"
+    },
+    {
+      "id": "lesson_build_verification_contract",
+      "category": "validation",
+      "title": "Verify the delivered source",
+      "rule": "Verify the same source that is packaged. Preserve repaired files before reporting success. Timeouts mean verification is incomplete; retain source with explicit warnings and do not repeatedly send infrastructure timeouts to code repair agents.",
+      "mistake_trigger": "build_verification_contract",
+      "severity": "high",
+      "occurrence_count": 2,
+      "last_seen": "2026-12-11T14:52:26.445350+00:00",
+      "last_file": "frontend_build"
+    },
+    {
+      "id": "lesson_unclosed_html_root",
+      "category": "syntax",
+      "title": "Unclosed Html Root",
+      "rule": "Every HTML document must end cleanly with </html> and have no unclosed tags or trailing markdown fences.",
+      "mistake_trigger": "unclosed_html_root",
+      "severity": "high",
+      "occurrence_count": 1,
+      "last_seen": "2026-12-11T15:33:49.008165+00:00",
       "last_file": "index.html"
     }
   ]

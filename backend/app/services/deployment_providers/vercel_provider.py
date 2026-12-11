@@ -141,7 +141,14 @@ class VercelDeploymentProvider(DeploymentProvider):
             logger.exception("Vercel deployment failed")
             return False, f"Vercel deployment failed: {exc}"
 
-    async def health_check(self, live_url: str, site_id: Optional[str] = None):
+    async def health_check(
+        self,
+        live_url: str,
+        site_id: Optional[str] = None,
+        check_path: Optional[str] = None,
+        retries: int = 1,
+        retry_delay: float = 0.0,
+    ):
         try:
             async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
                 response = await client.get(live_url)

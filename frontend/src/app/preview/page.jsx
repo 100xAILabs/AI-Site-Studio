@@ -677,13 +677,14 @@ export default function PreviewPage() {
     let active = true;
     setPreviewAccessUrl("");
     setPreviewAccessError("");
-    if (!effectiveTemplateId || effectiveTemplateId === "default" || !authToken) {
-      if (effectiveTemplateId && effectiveTemplateId !== "default" && !authToken) {
-        setPreviewAccessError("Your sign-in session is missing. Sign in again to load this live preview.");
-      }
+    if (!effectiveTemplateId || effectiveTemplateId === "default") {
       return () => { active = false; };
     }
-    api.previewAccess(effectiveTemplateId, authToken)
+    if (!authToken && templateData && templateData.status !== "published") {
+      setPreviewAccessError("Your sign-in session is missing. Sign in again to load this live preview.");
+      return () => { active = false; };
+    }
+    api.previewAccess(effectiveTemplateId, authToken || undefined)
       .then((result) => {
         if (!active) return;
         const url = resolvePreviewAccessUrl(result?.url);
@@ -2426,125 +2427,126 @@ export default function PreviewPage() {
                 [ 🛠️ 1. Manual Edit ] and [ 🤖 2. AI Edit ]
       ═════════════════════════════════════════════════════════════════════════ */}
       <header className="sb-fullpage-header">
-        <div className="flex items-center gap-3">
+        <div className="sb-header-identity flex items-center gap-2 min-w-0">
           {/* Back Navigation Button */}
           {templateData?.template_origin === "studio" || templateData?.tags?.includes("studio-project") || searchParams.get("build") ? (
             <button
               type="button"
               onClick={() => navigate(`/studio/launch?template=${encodeURIComponent(effectiveTemplateId || "")}`)}
-              className="sb-ghost-btn text-xs font-semibold py-1.5 px-3 border border-[#f94406]/30 text-[#f94406] hover:text-white hover:bg-[#f94406]"
+              className="sb-ghost-btn text-xs font-semibold py-1.5 px-2.5 border border-[#f94406]/30 text-[#f94406] hover:text-white hover:bg-[#f94406] whitespace-nowrap shrink-0"
               title="Return to Launch Hub"
             >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Back to Launch Hub</span>
+              <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">Launch Hub</span>
             </button>
           ) : (
             <button
               type="button"
               onClick={handleBackToMarketplace}
-              className="sb-ghost-btn text-xs font-semibold py-1.5 px-3"
+              className="sb-ghost-btn text-xs font-semibold py-1.5 px-2.5 whitespace-nowrap shrink-0"
               title="Return to marketplace"
             >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Back to Marketplace</span>
+              <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">Marketplace</span>
             </button>
           )}
 
-          {/* Template Title & Logo (No Storybook Studio Branding!) */}
-          <div className="flex items-center gap-2.5 pl-2 border-l border-border/50">
-            <div className="sb-logo-box">
+          {/* Template Title & Logo */}
+          <div className="sb-header-brand flex items-center gap-2 pl-2 border-l border-border/50 min-w-0">
+            <div className="sb-logo-box shrink-0">
               <span className="text-white font-black text-xs tracking-tighter">
                 {templateData?.title ? templateData.title.slice(0, 2).toUpperCase() : brand.logo_text.slice(0, 2)}
               </span>
             </div>
-            <div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <h1 className="font-extrabold text-sm tracking-tight text-foreground">
-                  {templateData?.title || brand.business_name}
-                </h1>
-                {(() => {
-                  const fw = String(templateData?.framework || "React").toLowerCase();
-                  const badgeClass = fw.includes("vue")
-                    ? "bg-emerald-500/15 text-emerald-400 border-emerald-500/30"
-                    : fw.includes("svelte")
-                    ? "bg-amber-500/15 text-amber-400 border-amber-500/30"
-                    : fw.includes("angular")
-                    ? "bg-rose-500/15 text-rose-400 border-rose-500/30"
-                    : fw.includes("next")
-                    ? "bg-blue-500/15 text-blue-400 border-blue-500/30"
-                    : fw.includes("html")
-                    ? "bg-[#f94406]/15 text-[#f94406] border-[#f94406]/30"
-                    : "bg-sky-500/15 text-sky-400 border-sky-500/30";
-                  return (
-                    <span className={cn("text-[10px] font-bold px-2 py-0.5 rounded-full border", badgeClass)}>
-                      {templateData?.framework || "React"}
-                    </span>
-                  );
-                })()}
+            <div className="sb-header-edit-tools flex items-center gap-1.5 min-w-0">
+              <h1
+                className="font-extrabold text-sm tracking-tight text-foreground truncate max-w-[140px] xl:max-w-[200px]"
+                title={templateData?.title || brand.business_name}
+              >
+                {templateData?.title || brand.business_name}
+              </h1>
+              {(() => {
+                const fw = String(templateData?.framework || "React").toLowerCase();
+                const badgeClass = fw.includes("vue")
+                  ? "bg-emerald-500/15 text-emerald-500 border-emerald-500/30"
+                  : fw.includes("svelte")
+                  ? "bg-amber-500/15 text-amber-500 border-amber-500/30"
+                  : fw.includes("angular")
+                  ? "bg-rose-500/15 text-rose-500 border-rose-500/30"
+                  : fw.includes("next")
+                  ? "bg-blue-500/15 text-blue-500 border-blue-500/30"
+                  : fw.includes("html")
+                  ? "bg-[#f94406]/15 text-[#f94406] border-[#f94406]/30"
+                  : "bg-sky-500/15 text-sky-500 border-sky-500/30";
+                return (
+                  <span className={cn("text-[10px] font-bold px-2 py-0.5 rounded-full border whitespace-nowrap shrink-0", badgeClass)}>
+                    {templateData?.framework || "React"}
+                  </span>
+                );
+              })()}
 
-                {/* 📸 Image Editor directly after the HTML badge */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditorMode(editorMode === "assets" ? "manual" : "assets");
-                    if (mobilePanel === "sections") setMobilePanel("edit");
-                  }}
-                  className={cn(
-                    "flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold border transition-all cursor-pointer select-none",
-                    editorMode === "assets"
-                      ? "bg-emerald-500/20 border-emerald-500/50 text-emerald-700 shadow-sm"
-                      : "bg-card/80 hover:bg-emerald-500/10 border-border hover:border-emerald-500/40 text-muted-foreground hover:text-emerald-400"
-                  )}
-                  title="Replace template photos & media assets"
-                >
-                  <Image className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>{editorMode === "assets" ? "Editing Photos" : "Change Photos"}</span>
-                </button>
-
-                {/* 🤖 Use AI to Change Code */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    const userTier = (user?.subscription_tier || "free").toLowerCase();
-                    const isExtreme = ["extreme", "agency", "enterprise"].includes(userTier);
-                    const isAdmin = user?.role === "admin" || user?.role === "super_admin";
-                    if (!isExtreme && !isAdmin) {
-                      if (window.confirm("The Smart Synthesis Editor is an exclusive feature of the Extreme Plan. It allows conversational code refactoring, full-stack generation, and automated multi-site healing. Would you like to view the Extreme Plan now?")) {
-                        navigate("/pricing");
-                      }
-                      return;
-                    }
-                    setEditorMode(editorMode === "ai" ? "manual" : "ai");
-                    if (mobilePanel === "sections") setMobilePanel("edit");
-                  }}
-                  className={cn(
-                    "flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold border transition-all cursor-pointer select-none",
-                    editorMode === "ai"
-                      ? "bg-[#f94406]/20 border-[#f94406]/50 text-[#f94406] shadow-sm"
-                      : "bg-card/80 hover:bg-[#f94406]/10 border-border hover:border-[#f94406]/40 text-muted-foreground hover:text-[#f94406]"
-                  )}
-                  title="Automated Code Synthesis (Extreme Plan)"
-                >
-                  <Sparkles className="w-3.5 h-3.5 text-[#f94406]" />
-                  <span>{editorMode === "ai" ? "Synthesizing Code..." : "Automated Code Edit"}</span>
-                  {!["extreme", "agency", "enterprise"].includes((user?.subscription_tier || "free").toLowerCase()) && !user?.is_admin && user?.role !== "admin" && (
-                    <span className="text-[9px] uppercase px-1 py-0.5 bg-amber-500/20 text-amber-400 border border-amber-500/30 rounded font-black ml-0.5">Extreme</span>
-                  )}
-                </button>
-
-                {/* Quick return button to manual content editor when in photo or AI mode */}
-                {editorMode !== "manual" && (
-                  <button
-                    type="button"
-                    onClick={() => setEditorMode("manual")}
-                    className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold bg-pink-500/15 hover:bg-pink-500/25 text-pink-400 border border-pink-500/30 transition-all cursor-pointer"
-                    title="Return to section content editor"
-                  >
-                    <Sliders className="w-3.5 h-3.5" />
-                    <span>Edit Content</span>
-                  </button>
+              {/* 📸 Image Editor */}
+              <button
+                type="button"
+                onClick={() => {
+                  setEditorMode(editorMode === "assets" ? "manual" : "assets");
+                  if (mobilePanel === "sections") setMobilePanel("edit");
+                }}
+                className={cn(
+                  "flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold border transition-all cursor-pointer select-none whitespace-nowrap shrink-0",
+                  editorMode === "assets"
+                    ? "bg-emerald-500/20 border-emerald-500/50 text-emerald-700 shadow-sm"
+                    : "bg-card/80 hover:bg-emerald-500/10 border-border hover:border-emerald-500/40 text-muted-foreground hover:text-emerald-500"
                 )}
-              </div>
+                title="Replace template photos & media assets"
+              >
+                <Image className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                <span>{editorMode === "assets" ? "Editing Photos" : "Change Photos"}</span>
+              </button>
+
+              {/* 🤖 Use AI to Change Code */}
+              <button
+                type="button"
+                onClick={() => {
+                  const userTier = (user?.subscription_tier || "free").toLowerCase();
+                  const isExtreme = ["extreme", "agency", "enterprise"].includes(userTier);
+                  const isAdmin = user?.role === "admin" || user?.role === "super_admin";
+                  if (!isExtreme && !isAdmin) {
+                    if (window.confirm("The Smart Synthesis Editor is an exclusive feature of the Extreme Plan. It allows conversational code refactoring, full-stack generation, and automated multi-site healing. Would you like to view the Extreme Plan now?")) {
+                      navigate("/pricing");
+                    }
+                    return;
+                  }
+                  setEditorMode(editorMode === "ai" ? "manual" : "ai");
+                  if (mobilePanel === "sections") setMobilePanel("edit");
+                }}
+                className={cn(
+                  "flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold border transition-all cursor-pointer select-none whitespace-nowrap shrink-0",
+                  editorMode === "ai"
+                    ? "bg-[#f94406]/20 border-[#f94406]/50 text-[#f94406] shadow-sm"
+                    : "bg-card/80 hover:bg-[#f94406]/10 border-border hover:border-[#f94406]/40 text-muted-foreground hover:text-[#f94406]"
+                )}
+                title="Automated Code Synthesis (Extreme Plan)"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-[#f94406] shrink-0" />
+                <span>{editorMode === "ai" ? "Synthesizing..." : "AI Code Edit"}</span>
+                {!["extreme", "agency", "enterprise"].includes((user?.subscription_tier || "free").toLowerCase()) && !user?.is_admin && user?.role !== "admin" && (
+                  <span className="text-[9px] uppercase px-1 py-0.5 bg-amber-500/20 text-amber-500 border border-amber-500/30 rounded font-black ml-0.5">Extreme</span>
+                )}
+              </button>
+
+              {/* Quick return button to manual content editor when in photo or AI mode */}
+              {editorMode !== "manual" && (
+                <button
+                  type="button"
+                  onClick={() => setEditorMode("manual")}
+                  className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold bg-pink-500/15 hover:bg-pink-500/25 text-pink-500 border border-pink-500/30 transition-all cursor-pointer whitespace-nowrap shrink-0"
+                  title="Return to section content editor"
+                >
+                  <Sliders className="w-3.5 h-3.5 shrink-0" />
+                  <span>Edit Content</span>
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -2558,67 +2560,67 @@ export default function PreviewPage() {
         )}
 
         {/* Right Header Actions */}
-        <div className="flex items-center gap-2">
+        <div className="sb-header-actions flex items-center gap-1.5 ml-auto">
           {/* DESKTOP ACTIONS */}
-          <div className="hidden lg:flex items-center gap-2.5">
-            {/* View Mode Toggle: Designed Output View vs Real Running Live Demo */}
-            <div className="sb-header-modes">
+          <div className="hidden lg:flex items-center gap-1.5 flex-wrap justify-end whitespace-nowrap">
+            {/* View Mode Toggle: Output View vs Live Demo */}
+            <div className="sb-header-modes shrink-0">
               <button
                 type="button"
                 onClick={() => setViewMode("designed")}
-                className={cn("sb-mode-pill-btn", viewMode === "designed" && "active-manual")}
+                className={cn("sb-mode-pill-btn whitespace-nowrap", viewMode === "designed" && "active-manual")}
                 title="Designed Section Output View"
               >
-                <Code className="w-3.5 h-3.5" />
-                <span className="hidden md:inline">Output View</span>
+                <Code className="w-3.5 h-3.5 shrink-0" />
+                <span>Output</span>
               </button>
               <button
                 type="button"
                 onClick={() => setViewMode("live")}
-                className={cn("sb-mode-pill-btn", viewMode === "live" && "active-manual")}
+                className={cn("sb-mode-pill-btn whitespace-nowrap", viewMode === "live" && "active-manual")}
                 title="Real Running Compiled Live Demo IFrame"
               >
-                <Play className="w-3.5 h-3.5 text-emerald-400 fill-emerald-400" />
-                <span className="hidden md:inline">Real Live Demo</span>
+                <Play className="w-3.5 h-3.5 text-emerald-500 fill-emerald-500 shrink-0" />
+                <span>Live Demo</span>
               </button>
             </div>
 
             <button
               type="button"
               onClick={handleCopyCode}
-              className="sb-ghost-btn text-xs"
+              className="sb-ghost-btn text-xs px-2.5 py-1.5 whitespace-nowrap shrink-0"
               title="Copy component data"
             >
-              {isCopied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-              <span className="hidden sm:inline">{isCopied ? "Copied!" : "Copy"}</span>
+              {isCopied ? <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0" /> : <Copy className="w-3.5 h-3.5 shrink-0" />}
+              <span>{isCopied ? "Copied" : "Copy"}</span>
             </button>
 
             {/* AI Tokens Counter */}
             <div
-              className={cn("sb-tokens-badge", userTokens <= 0 && "depleted")}
+              className={cn("sb-tokens-badge whitespace-nowrap shrink-0", userTokens <= 0 && "depleted")}
               onClick={() => navigate("/pricing")}
               title="Available AI Editing Tokens. Click to manage or top up."
             >
-              <Coins className="w-3.5 h-3.5 text-amber-400" />
-              <span>{userTokens} Tokens</span>
+              <Coins className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+              <span>{userTokens} cr</span>
             </div>
 
             {customDraftId || templateData?.status === "draft" ? (
-              <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-xs font-bold" title="Working on your private draft copy. Marketplace master is protected.">
-                <Shield className="w-3.5 h-3.5 text-emerald-400" />
-                <span className="hidden md:inline">Private Draft (Protected)</span>
+              <div className="hidden xl:flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-600 text-[11px] font-bold whitespace-nowrap shrink-0" title="Working on your private draft copy. Marketplace master is protected.">
+                <Shield className="w-3 h-3 text-emerald-500 shrink-0" />
+                <span>Private Draft</span>
               </div>
             ) : (
-              <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#f94406]/15 border border-[#f94406]/30 text-[#f94406] text-xs font-semibold" title="Marketplace master preview. Edits auto-copy to your private draft.">
-                <Sparkles className="w-3.5 h-3.5 text-[#f94406]" />
-                <span className="hidden md:inline">Marketplace Sandbox</span>
+              <div className="hidden xl:flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#f94406]/15 border border-[#f94406]/30 text-[#f94406] text-[11px] font-semibold whitespace-nowrap shrink-0" title="Marketplace master preview. Edits auto-copy to your private draft.">
+                <Sparkles className="w-3 h-3 text-[#f94406] shrink-0" />
+                <span>Sandbox</span>
               </div>
             )}
 
             {hasUnfinalizedChanges && (
-              <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-400 text-xs font-bold animate-pulse">
-                <AlertCircle className="w-3.5 h-3.5" />
-                <span className="hidden lg:inline">Draft Unsaved</span>
+              <div className="flex items-center gap-1 px-2 py-1 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-600 text-[11px] font-bold animate-pulse whitespace-nowrap shrink-0">
+                <AlertCircle className="w-3 h-3 shrink-0" />
+                <span>Unsaved</span>
               </div>
             )}
 
@@ -2626,10 +2628,10 @@ export default function PreviewPage() {
               type="button"
               onClick={() => handleFinalizeChanges(false)}
               disabled={savingManual || savingWithAi}
-              className="sb-primary-gradient-btn"
+              className="sb-primary-gradient-btn whitespace-nowrap shrink-0 px-2.5 py-1.5 text-xs"
               title="Fast direct save: Saves your edits directly into files (uses 2 credits)"
             >
-              <Zap className="w-3.5 h-3.5 text-white fill-white" />
+              <Zap className="w-3.5 h-3.5 text-white fill-white shrink-0" />
               <span>{savingManual ? "Saving..." : "Save (2 cr)"}</span>
             </button>
 
@@ -2637,11 +2639,11 @@ export default function PreviewPage() {
               type="button"
               onClick={() => handleFinalizeChanges(true)}
               disabled={savingManual || savingWithAi}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-[#f94406] to-[#ff6b2b] hover:opacity-95 text-white text-xs font-bold shadow-lg shadow-black/40 transition-all border border-[#f94406]/30 cursor-pointer disabled:opacity-50"
+              className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-gradient-to-r from-[#f94406] to-[#ff6b2b] hover:opacity-95 text-white text-xs font-bold shadow-sm transition-all border border-[#f94406]/30 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
               title="AI Deep Save: Scans and refactors the entire codebase with AI (uses 5 credits)"
             >
-              <Sparkles className={`w-3.5 h-3.5 text-amber-300 ${savingWithAi ? "animate-spin" : ""}`} />
-              <span>{savingWithAi ? "Synthesizing..." : "AI Save (5 cr)"}</span>
+              <Sparkles className={`w-3.5 h-3.5 text-amber-200 shrink-0 ${savingWithAi ? "animate-spin" : ""}`} />
+              <span>{savingWithAi ? "Saving..." : "AI Save (5 cr)"}</span>
             </button>
 
             {hasUnfinalizedChanges && (
@@ -2649,11 +2651,11 @@ export default function PreviewPage() {
                 type="button"
                 onClick={handleRevokeChanges}
                 disabled={isRevoking}
-                className="sb-ghost-btn text-xs text-rose-600 hover:text-rose-700 hover:bg-rose-500/10 border border-rose-500/20"
+                className="sb-ghost-btn text-xs text-rose-600 hover:text-rose-700 hover:bg-rose-500/10 border border-rose-500/20 whitespace-nowrap shrink-0 px-2 py-1.5"
                 title="Revoke changes and restore original template"
               >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Revoke</span>
+                <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                <span>Revoke</span>
               </button>
             )}
 
@@ -2663,28 +2665,23 @@ export default function PreviewPage() {
                   type="button"
                   onClick={handleAddToCart}
                   disabled={addedToCart || (templateData && isInCart?.(activeTemplateId))}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-emerald-500/50 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 text-xs font-bold transition-all disabled:opacity-60"
+                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-emerald-500/50 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 text-xs font-bold transition-all disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
                   title="Add to cart"
                 >
-                  <ShoppingCart className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">
-                    {addedToCart || isInCart?.(activeTemplateId) ? "In Cart ✓" : "Add to Cart"}
+                  <ShoppingCart className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {addedToCart || isInCart?.(activeTemplateId) ? "In Cart ✓" : "Cart"}
                   </span>
                 </button>
-                {/* Tech Stack Badge */}
-                <span className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#fff3ed] border border-[#f94406]/20 text-[11px] font-semibold text-[#111111]">
-                  <Code className="w-3.5 h-3.5 text-[#f94406]" />
-                  <span>{({ react: "React + FastAPI", vue: "Vue + FastAPI", angular: "Angular + FastAPI", nextjs: "Next.js + FastAPI", svelte: "Svelte + FastAPI" }[String(templateData?.framework || "html").toLowerCase()] || "HTML5 + CSS + JS")}</span>
-                </span>
 
                 <button
                   type="button"
                   onClick={handleBuyNow}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white text-xs font-bold shadow-lg shadow-amber-500/25 transition-all"
+                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white text-xs font-bold shadow-sm transition-all whitespace-nowrap shrink-0 cursor-pointer"
                   title="Buy Now"
                 >
-                  <ShoppingBag className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Buy Now</span>
+                  <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
+                  <span>Buy</span>
                 </button>
 
                 <button
@@ -2693,18 +2690,18 @@ export default function PreviewPage() {
                     const targetId = customDraftId || activeTemplateId;
                     navigate(`/dashboard?tab=deployments&deployTemplate=${targetId}&autoOpen=true`);
                   }}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gradient-to-r from-[#f94406] to-[#ff6b2b] hover:opacity-95 text-white text-xs font-bold shadow-lg shadow-emerald-500/20 transition-all border-0 cursor-pointer"
+                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-gradient-to-r from-[#f94406] to-[#ff6b2b] hover:opacity-95 text-white text-xs font-bold shadow-sm transition-all border-0 cursor-pointer whitespace-nowrap shrink-0"
                   title="Deploy this website live with managed hosting"
                 >
-                  <Zap className="w-3.5 h-3.5 text-white fill-white" />
-                  <span className="hidden sm:inline">Deploy Live</span>
+                  <Zap className="w-3.5 h-3.5 text-white fill-white shrink-0" />
+                  <span>Deploy</span>
                 </button>
               </>
             )}
           </div>
 
           {/* MOBILE COMPACT ACTIONS (Clean single-row controls) */}
-          <div className="flex lg:hidden items-center gap-1.5">
+          <div className="flex lg:hidden items-center gap-1.5 flex-wrap">
             <button
               type="button"
               onClick={() => handleFinalizeChanges(false)}
@@ -2777,7 +2774,7 @@ export default function PreviewPage() {
         ───────────────────────────────────────────────────────────────────── */}
         <aside className={cn(
           "sb-sidebar-left transition-all duration-300",
-          leftSidebarCollapsed && "w-0 min-w-0 border-0 p-0 overflow-hidden",
+          leftSidebarCollapsed && "sb-sidebar-collapsed",
           mobilePanel !== "sections" && "sb-mobile-hidden"
         )}>
           {/* Search Input */}
@@ -2793,15 +2790,15 @@ export default function PreviewPage() {
           </div>
 
           {/* Section Count Header */}
-          <div className="px-4 py-2 flex items-center justify-between border-b border-border/40 text-[11px] font-bold uppercase tracking-wider text-muted-foreground select-none">
-            <div className="flex items-center gap-1.5">
-              <span>Template Sections ({sections.length})</span>
-              <span className="text-[10px] text-pink-500 font-semibold">Detected</span>
+          <div className="px-3 py-2.5 flex items-center justify-between gap-2 border-b border-border/40 text-[11px] font-bold uppercase tracking-wider text-muted-foreground select-none">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="truncate">Sections ({sections.length})</span>
+              <span className="text-[10px] text-pink-500 font-semibold shrink-0">Detected</span>
             </div>
             <button
               type="button"
               onClick={() => setLeftSidebarCollapsed(true)}
-              className="hidden lg:flex p-1 rounded-md hover:bg-muted text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+              className="hidden lg:flex p-1 rounded-md hover:bg-muted text-muted-foreground hover:text-foreground transition-colors cursor-pointer shrink-0"
               title="Collapse Sections Sidebar"
             >
               <ChevronLeft className="w-3.5 h-3.5" />
@@ -2962,7 +2959,7 @@ export default function PreviewPage() {
           )}
           {/* Multi-Page Visual Switcher Bar */}
           <div className="sb-page-switcher-bar">
-            <div className="flex items-center gap-1.5 overflow-x-auto py-1 scrollbar-none flex-1">
+            <div className="sb-page-tabs flex items-center gap-1.5 overflow-x-auto py-1 flex-1 min-w-0">
               <div className="flex items-center gap-1 text-[11px] font-extrabold uppercase tracking-wider text-muted-foreground mr-1 shrink-0">
                 <Layers className="w-3.5 h-3.5 text-[#f94406]" />
                 <span className="hidden sm:inline">Pages ({pages.length}):</span>
@@ -2991,14 +2988,14 @@ export default function PreviewPage() {
               <button
                 type="button"
                 onClick={() => setShowAddPageModal(true)}
-                className="sb-add-page-btn"
+                className="sb-add-page-btn whitespace-nowrap"
                 title="Create a new subpage in this website"
               >
-                <Plus className="w-3 h-3 text-[#f94406]" />
-                <span>+ Add Page</span>
+                <Plus className="w-3 h-3 text-[#f94406] shrink-0" />
+                <span>Add Page</span>
               </button>
             </div>
-            <div className="text-[11px] text-muted-foreground font-semibold px-2 py-0.5 rounded-md bg-muted/30 border border-border/40 shrink-0 hidden md:flex items-center gap-1">
+            <div className="text-[11px] text-muted-foreground font-semibold px-2 py-0.5 rounded-md bg-muted/30 border border-border/40 shrink-0 hidden md:flex items-center gap-1 whitespace-nowrap">
               <span className="text-emerald-400">●</span>
               <span>Multi-Page Live Sync</span>
             </div>
@@ -3006,20 +3003,20 @@ export default function PreviewPage() {
 
           {/* Stage Toolbar */}
           <div className="sb-stage-toolbar">
-            <div className="flex items-center gap-2">
-              <div className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-              <h2 className="font-bold text-sm text-foreground flex items-center gap-2">
-                <span>{currentSection.name}</span>
-                <span className="text-xs text-pink-500 font-normal">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+              <h2 className="font-bold text-sm text-foreground flex items-center gap-2 min-w-0">
+                <span className="truncate">{currentSection.name}</span>
+                <span className="text-xs text-pink-500 font-normal whitespace-nowrap shrink-0">
                   {viewMode === "live" ? "· Real Live Demo" : "· Designed Output View"}
                 </span>
               </h2>
             </div>
 
             {/* Viewport Presets and Background Theme */}
-            <div className="flex items-center gap-3">
+            <div className="sb-stage-actions flex items-center gap-3">
               {/* Viewport Width Buttons & Device Indicators */}
-              <div className="flex items-center gap-2">
+              <div className="sb-stage-devices flex items-center gap-2">
                 <div className="sb-viewport-switcher">
                   <button
                     type="button"
@@ -3296,52 +3293,50 @@ export default function PreviewPage() {
         ───────────────────────────────────────────────────────────────────── */}
         <aside className={cn(
           "sb-sidebar-right transition-all duration-300",
-          rightSidebarCollapsed && "w-0 min-w-0 border-0 p-0 overflow-hidden",
+          rightSidebarCollapsed && "sb-sidebar-collapsed",
           mobilePanel !== "edit" && "sb-mobile-hidden"
         )}>
           {editorMode === "manual" ? (
             /* MANUAL EDIT PANEL: Template-Accurate Component Fields */
             <div className="flex flex-col h-full overflow-hidden">
               {/* Panel Header */}
-              <div className="p-4 border-b border-border/50 bg-card/60 flex-shrink-0 flex items-center justify-between select-none">
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center justify-between pr-2">
-                    <h3 className="font-extrabold text-sm text-foreground flex items-center gap-1.5 min-w-0">
-                      <Sliders className="w-4 h-4 text-pink-500 shrink-0" />
-                      <span className="font-extrabold">{currentSection.name}</span>
-                    </h3>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => handleSaveSingleSection(currentSection.id)}
-                        disabled={savingManual}
-                        className="py-1 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-sm cursor-pointer transition-all disabled:opacity-50"
-                        title={`Save only ${currentSection.name} section`}
-                      >
-                        <Check className="w-3.5 h-3.5" />
-                        <span>Save Section</span>
-                      </button>
-                      <span className={cn(
-                        "text-[10px] font-bold px-2 py-0.5 rounded-full transition-all flex items-center gap-1",
-                        lastEditedFieldKey ? "bg-emerald-500/25 text-emerald-700 ring-1 ring-emerald-500/40" : "bg-emerald-500/15 text-emerald-400"
-                      )}>
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                        <span>{lastEditedFieldKey ? "Live Synced to Demo" : "Live Synced"}</span>
-                      </span>
-                    </div>
-                  </div>
-                  <p className="text-[11px] text-muted-foreground mt-1 leading-normal">
-                    Click any field to edit. Use backspace &amp; typing to update live.
-                  </p>
+              <div className="p-3.5 border-b border-border/50 bg-card/60 flex-shrink-0 select-none space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="font-extrabold text-sm text-foreground flex items-center gap-1.5 min-w-0">
+                    <Sliders className="w-4 h-4 text-pink-500 shrink-0" />
+                    <span className="font-extrabold truncate" title={currentSection.name}>{currentSection.name}</span>
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setRightSidebarCollapsed(true)}
+                    className="hidden lg:flex p-1 rounded-md hover:bg-muted text-muted-foreground hover:text-foreground transition-colors cursor-pointer shrink-0"
+                    title="Collapse Editor Sidebar"
+                  >
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setRightSidebarCollapsed(true)}
-                  className="hidden lg:flex p-1 rounded-md hover:bg-muted text-muted-foreground hover:text-foreground transition-colors cursor-pointer shrink-0 ml-1"
-                  title="Collapse Editor Sidebar"
-                >
-                  <ChevronRight className="w-3.5 h-3.5" />
-                </button>
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => handleSaveSingleSection(currentSection.id)}
+                    disabled={savingManual}
+                    className="py-1 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 shadow-sm cursor-pointer transition-all disabled:opacity-50 whitespace-nowrap"
+                    title={`Save only ${currentSection.name} section`}
+                  >
+                    <Check className="w-3.5 h-3.5 shrink-0" />
+                    <span>Save Section</span>
+                  </button>
+                  <span className={cn(
+                    "text-[10px] font-bold px-2 py-0.5 rounded-full transition-all flex items-center gap-1 whitespace-nowrap",
+                    lastEditedFieldKey ? "bg-emerald-500/25 text-emerald-700 ring-1 ring-emerald-500/40" : "bg-emerald-500/15 text-emerald-600"
+                  )}>
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+                    <span>{lastEditedFieldKey ? "Live Synced to Demo" : "Live Synced"}</span>
+                  </span>
+                </div>
+                <p className="text-[11px] text-muted-foreground leading-normal">
+                  Click any field to edit. Use backspace &amp; typing to update live.
+                </p>
               </div>
 
               {/* Status & Quick Action Banner */}
@@ -3485,7 +3480,7 @@ export default function PreviewPage() {
                     type="button"
                     onClick={handleRevokeChanges}
                     disabled={isRevoking || !hasUnfinalizedChanges}
-                    className="py-2.5 px-3 rounded-xl border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:opacity-40"
+                    className="py-2.5 px-3 rounded-xl border border-rose-500/35 bg-rose-500/10 hover:bg-rose-500/20 text-rose-600 disabled:text-zinc-500 disabled:border-zinc-300 disabled:bg-zinc-100 font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:cursor-not-allowed"
                     title="Revoke all changes and revert back to original state"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />

@@ -247,13 +247,7 @@ volumes:
             copytree_without_symlinks(chosen_dist, bundle_stage / "dist", dirs_exist_ok=True)
             logs.append(f"✓ Embedded frontend static distribution from {chosen_dist.name}.")
         else:
-            # Fallback index.html
-            os.makedirs(bundle_stage / "dist", exist_ok=True)
-            (bundle_stage / "dist" / "index.html").write_text(
-                f"<!DOCTYPE html><html><head><title>{p_source.name}</title></head><body><h1>{p_source.name}</h1><p>Full-Stack Container Online</p></body></html>",
-                encoding="utf-8",
-            )
-            logs.append("✓ Generated static root index.html.")
+            return False, "No built frontend index.html was found. Build the frontend before packaging.", ""
 
         logs.append("✓ Full-Stack Container build completed successfully.")
         return True, "\n".join(logs), str(bundle_stage / "dist")
@@ -335,6 +329,9 @@ volumes:
                                     return True, 200, f"HTTP 200 OK — Both frontend and containerized backend {check_path} verified healthy."
                             except Exception:
                                 pass
+                        if check_path:
+                            last_error = f"Frontend is healthy, but backend health endpoint {check_path} did not respond successfully."
+                            continue
                         return True, 200, "HTTP 200 OK — Health check passed."
                     last_error = f"HTTP {resp.status_code} returned during health check"
             except Exception as exc:
