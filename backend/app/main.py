@@ -2,18 +2,11 @@
 
 AI Site Studio — FastAPI Application Entry Point (Active: Gemini 3.5 Models)
 
-
-
 This module creates and configures the FastAPI application with:
-
 - CORS middleware
-
 - Global exception handlers
-
 - API v1 router registration
-
 - Health check endpoint
-
 - Lifespan context (DB + Redis startup/shutdown)
 
 """
@@ -414,7 +407,7 @@ def create_application() -> FastAPI:
 
         session_cookie="aisitestudio_session",
 
-        same_site="lax",
+        same_site="none" if settings.ENVIRONMENT.lower() in ("production", "prod") else "lax",
 
         https_only=settings.ENVIRONMENT.lower() in ("production", "prod"),
 

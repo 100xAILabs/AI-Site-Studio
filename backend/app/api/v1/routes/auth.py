@@ -612,7 +612,7 @@ async def exchange_oauth_code(
             stored_user_id = entry[0]
 
     session_code = request.session.pop("oauth_code", None)
-    if not stored_user_id or session_code != code:
+    if not stored_user_id or (session_code is not None and session_code != code):
         raise HTTPException(status_code=400, detail="Invalid authorization code or session expired")
 
     from uuid import UUID
@@ -637,7 +637,7 @@ async def exchange_oauth_code(
         value=refresh_token,
         httponly=True,
         secure=is_secure,
-        samesite="lax",
+        samesite="none" if is_secure else "lax",
         path="/api/v1/auth",
         max_age=30 * 86400,
     )
@@ -695,7 +695,7 @@ async def refresh_access_token(
         value=new_refresh_token,
         httponly=True,
         secure=is_secure,
-        samesite="lax",
+        samesite="none" if is_secure else "lax",
         path="/api/v1/auth",
         max_age=30 * 86400,
     )
@@ -1028,7 +1028,7 @@ async def login_email(
             value=refresh_token,
             httponly=True,
             secure=is_secure,
-            samesite="lax",
+            samesite="none" if is_secure else "lax",
             path="/api/v1/auth",
             max_age=30 * 86400,
         )
@@ -1128,7 +1128,7 @@ async def verify_otp(
         value=refresh_token,
         httponly=True,
         secure=is_secure,
-        samesite="lax",
+        samesite="none" if is_secure else "lax",
         path="/api/v1/auth",
         max_age=30 * 86400,
     )
