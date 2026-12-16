@@ -63,6 +63,23 @@ cp backend/.env.example backend/.env
 docker compose up -d postgres redis   # Starts only Postgres 16 + Redis 7
 ```
 
+If another Redis service uses port 6379, set `REDIS_HOST_PORT=6381` in the
+project-root `.env` and `REDIS_URL=redis://127.0.0.1:6381/0` in `backend/.env`.
+Compose containers still use the internal Redis port 6379. Use Redis 7 for the
+atomic OAuth code exchange. Native development uses embedded Qdrant for loopback
+URLs. Compose uses the private Qdrant service.
+
+To enable shop accounts and orders locally, create a separate database once
+using the configured Postgres user. With the local example credentials, run
+`docker compose exec postgres createdb -U postgres ai_site_studio_commerce`.
+Set `COMMERCE_DATABASE_URL` to
+`postgresql+asyncpg://postgres:postgres@127.0.0.1:5432/ai_site_studio_commerce`
+in `backend/.env`. For containerized services, set the same variable in
+`backend/.env.compose` with `postgres` as the hostname. Use Docker Compose
+2.24 or newer for the optional override file. The backend bootstrap initializes
+the shop schema. Tests only use `TEST_COMMERCE_DATABASE_URL` for this database.
+Use a disposable database there because the tests drop their tables.
+
 ### 3. Backend
 
 ```bash
@@ -121,6 +138,36 @@ docker compose --profile production up -d
 ```
 
 Do not reuse the sample values from either `.env.example` file in production.
+
+### Local backups and verification
+
+Set `BACKUP_COMMERCE_URL` in the project-root `.env` to the container's
+commerce URL using the `postgresql://` scheme. The backup profile targets the
+Compose Postgres service and requires both databases.
+
+```bash
+docker compose --profile backups up -d --build --no-deps backup
+docker compose --profile backups ps
+docker compose --profile backups logs --tail 10 backup
+```
+
+The backup container runs on startup and every 24 hours while Docker is running.
+It checks each archive listing before rotating the last 14 verified dumps per
+database in the `database_backups` volume. This volume is local. Keep an
+independent encrypted copy off-site and avoid removing volumes during restarts.
+The service becomes unhealthy if the last successful pair is over 25 hours old.
+
+For a restore drill, run `python scripts/backup_db.py --verify-restore` from
+`backend` with `RESTORE_TEST_URL` set to a new, empty loopback database whose
+name ends in `_restore_test`. The script restores in one transaction without
+dropping objects. Without a target it only verifies the archive listing.
+Use `--all` without a target to back up both databases. PostgreSQL client tools
+are resolved from PATH or the bundled Windows PostgreSQL directory.
+
+For offline generated Python checks, build the image locally with
+`docker build -f backend/Dockerfile.generated-runtime -t site-studio-python-runtime:latest backend`.
+In Compose, an empty `STUDIO_DOCKER_HOST` leaves demo containers unavailable
+and omits their periodic cleanup job. Native development can use Docker Desktop.
 
 ---
 

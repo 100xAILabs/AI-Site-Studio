@@ -109,7 +109,7 @@ function ArchitectureTopologyDiagram({ siteData, bundleStats, domainInfo, tokens
       <div className="flex items-center justify-between flex-wrap gap-2">
         <div className="flex items-center gap-2">
           <Workflow className="w-4 h-4 text-[#f94406]" />
-          <h3 className="text-xs font-bold text-white uppercase tracking-wider">
+          <h3 className="text-xs font-bold text-[#09090b] uppercase tracking-wider">
             Live Deployment Architecture &amp; Delivery Topology Graph
           </h3>
         </div>
@@ -133,7 +133,7 @@ function ArchitectureTopologyDiagram({ siteData, bundleStats, domainInfo, tokens
                 </div>
                 <div className="flex items-center gap-2 mt-0.5">
                   <Icon className={`w-3.5 h-3.5 ${st.color} shrink-0`} />
-                  <span className="text-xs font-bold text-white truncate max-w-[120px]">{st.title}</span>
+                  <span className="text-xs font-bold text-[#09090b] truncate max-w-[120px]">{st.title}</span>
                 </div>
                 <span className="text-[10px] text-slate-400 truncate">{st.sub}</span>
               </div>
@@ -213,7 +213,7 @@ function TrafficTimelineGraph({ recentLogs, totalRequests }) {
       <div className="flex items-center justify-between mb-3">
         <div className="flex items-center gap-2">
           <Activity className="w-4 h-4 text-[#f94406]" />
-          <span className="text-xs font-bold text-white">Live Request Timeline &amp; Traffic Pulse Curve</span>
+          <span className="text-xs font-bold text-[#09090b]">Live Request Timeline &amp; Traffic Pulse Curve</span>
         </div>
         <span className="text-[11px] text-[#f94406] font-mono font-semibold">
           {httpLogs.length} Verified Hits
@@ -392,7 +392,7 @@ function HealthDonutChart({ analytics }) {
 
           {/* Center Text */}
           <div className="deploy-donut-center-text">
-            <span className="text-xl font-mono font-black text-white">{analytics?.uptime_percentage || "100%"}</span>
+            <span className="text-xl font-mono font-black text-[#09090b]">{analytics?.uptime_percentage || "100%"}</span>
             <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400">HEALTHY</span>
           </div>
         </div>
@@ -405,7 +405,7 @@ function HealthDonutChart({ analytics }) {
               <span className="text-xs text-[#52525b] font-semibold">200 OK (Successful)</span>
             </div>
             <div className="text-right">
-              <span className="font-mono text-xs font-bold text-white">{succReq}</span>
+              <span className="font-mono text-xs font-bold text-[#09090b]">{succReq}</span>
               <span className="text-[10px] text-slate-400 ml-1.5">({successRate.toFixed(1)}%)</span>
             </div>
           </div>
@@ -421,7 +421,7 @@ function HealthDonutChart({ analytics }) {
             </div>
           </div>
 
-          <div className="p-2 rounded-lg bg-white/5 text-[11px] text-slate-400 flex items-center justify-between">
+          <div className="p-2 rounded-lg bg-white border border-zinc-200 text-[11px] text-zinc-600 flex items-center justify-between">
             <span>Total Requests Analyzed:</span>
             <span className="font-mono font-bold text-[#f94406]">{totalReq}</span>
           </div>
@@ -458,7 +458,7 @@ function TokenRadialGauge({ tokens }) {
           <path
             d="M 15 70 A 55 55 0 0 1 125 70"
             fill="none"
-            stroke="rgba(255,255,255,0.08)"
+            stroke="#e4e4e7"
             strokeWidth={strokeWidth}
             strokeLinecap="round"
           />
@@ -478,8 +478,8 @@ function TokenRadialGauge({ tokens }) {
         </svg>
 
         <div className="absolute inset-0 flex flex-col items-center justify-end pb-1">
-          <span className="text-xl font-mono font-black text-white">{current}</span>
-          <span className="text-[10px] text-slate-400 font-semibold">/ {max} CREDITS</span>
+          <span className="text-xl font-mono font-black text-[#09090b]">{current}</span>
+          <span className="text-[10px] text-zinc-500 font-semibold">/ {max} CREDITS</span>
         </div>
       </div>
 
@@ -510,10 +510,12 @@ export default function DeployedWebsiteDetailsPage() {
   const [savingEnv, setSavingEnv] = useState(false);
 
   const handleSaveEnvVars = async () => {
-    if (!id || !authToken) return;
+    if (!deploymentId) return;
     setSavingEnv(true);
     try {
-      const res = await api.patch(`/deployments/${id}/env`, { env_vars: envDraft }, authToken);
+      const token = await getToken();
+      if (!token) return;
+      const res = await api.patch(`/deployments/${deploymentId}/env`, { env_vars: envDraft }, token);
       if (res?.env_vars) {
         setSiteData((prev) => (prev ? { ...prev, env_vars: res.env_vars } : prev));
         setEnvDraft(res.env_vars);
@@ -895,7 +897,7 @@ export default function DeployedWebsiteDetailsPage() {
           </Link>
           <div className="deploy-detail-card text-center py-12">
             <AlertTriangle className="w-10 h-10 text-rose-400 mx-auto mb-3" />
-            <h2 className="text-xl font-bold text-white mb-2">Deployment Not Found</h2>
+            <h2 className="text-xl font-bold text-[#09090b] mb-2">Deployment Not Found</h2>
             <p className="text-sm text-slate-400 max-w-md mx-auto mb-6">{error || "Unable to locate deployment details."}</p>
             <Link to="/dashboard?tab=deployments" className="deploy-btn-primary inline-flex mx-auto">
               Return to Deployments
@@ -1047,7 +1049,7 @@ export default function DeployedWebsiteDetailsPage() {
 
                   <span className="deploy-chip" title="Edge CDN Provider">
                     <Server className="w-3 h-3 text-indigo-400" />
-                    <span>{siteData.provider === "vercel" ? "Vercel Cloud" : "Studio Edge CDN"}</span>
+                    <span>{siteData.provider === "docker" ? "Container Edge" : "Studio Edge CDN"}</span>
                   </span>
 
                   <span className="deploy-chip" title="Last Updated">
@@ -1276,10 +1278,10 @@ export default function DeployedWebsiteDetailsPage() {
                 {!isLive ? (
                   <div className="flex flex-col items-center justify-center text-center p-8 gap-3 max-w-md">
                     <RefreshCw className={`w-7 h-7 text-[#f94406] ${isBuilding ? "animate-spin" : ""}`} />
-                    <h4 className="text-sm font-bold text-white">
+                    <h4 className="text-sm font-bold text-[#09090b]">
                       {isBuilding ? "Deployment build in progress" : isFailed ? "Deployment build failed" : "Deployment offline"}
                     </h4>
-                    <p className="text-xs text-slate-400 leading-relaxed">
+                    <p className="text-xs text-zinc-600 leading-relaxed">
                       {isBuilding
                         ? "This site is still in the build queue or was interrupted before finishing. You can trigger a fresh redeploy now."
                         : "Redeploy this site to compile the latest bundle and bring the live preview online."}
@@ -1334,31 +1336,31 @@ export default function DeployedWebsiteDetailsPage() {
                 </div>
 
                 <div className="space-y-2.5 text-xs">
-                  <div className="flex justify-between py-1 border-b border-white/5">
-                    <span className="text-slate-400">Framework</span>
-                    <span className="font-bold text-sky-400">{siteData.framework}</span>
+                  <div className="flex justify-between py-1 border-b border-zinc-100">
+                    <span className="text-zinc-500">Framework</span>
+                    <span className="font-bold text-sky-700">{siteData.framework}</span>
                   </div>
-                  <div className="flex justify-between py-1 border-b border-white/5">
-                    <span className="text-slate-400">Physical Bundle</span>
-                    <span className="font-mono text-[#f94406]">
+                  <div className="flex justify-between py-1 border-b border-zinc-100">
+                    <span className="text-zinc-500">Physical Bundle</span>
+                    <span className="font-mono text-[#c2410c]">
                       {bundleStats.html_pages_count ? `${bundleStats.html_pages_count} Pages (${bundleStats.total_size_formatted})` : (siteData.output_dir || "dist")}
                     </span>
                   </div>
-                  <div className="flex justify-between py-1 border-b border-white/5">
-                    <span className="text-slate-400">Assets &amp; Code</span>
+                  <div className="flex justify-between py-1 border-b border-zinc-100">
+                    <span className="text-zinc-500">Assets &amp; Code</span>
                     <span className="font-mono text-[#52525b]">
                       {bundleStats.css_stylesheets_count || 0} CSS, {bundleStats.js_modules_count || 0} JS, {bundleStats.images_count || 0} Media
                     </span>
                   </div>
-                  <div className="flex justify-between py-1 border-b border-white/5">
-                    <span className="text-slate-400">SEO Meta Title</span>
+                  <div className="flex justify-between py-1 border-b border-zinc-100">
+                    <span className="text-zinc-500">SEO Meta Title</span>
                     <span className="font-medium text-[#52525b] truncate max-w-[170px]" title={bundleStats.meta_title || siteData.project_name}>
                       {bundleStats.meta_title || siteData.project_name}
                     </span>
                   </div>
                   <div className="flex justify-between py-1">
-                    <span className="text-slate-400">Deployment Engine</span>
-                    <span className="font-semibold text-emerald-400">Studio Atomic Edge CDN</span>
+                    <span className="text-zinc-500">Deployment Engine</span>
+                    <span className="font-semibold text-emerald-700">Studio Atomic Edge CDN</span>
                   </div>
                 </div>
               </div>
@@ -1384,7 +1386,7 @@ export default function DeployedWebsiteDetailsPage() {
 
                 <div className="space-y-3">
                   <div className="flex items-center justify-between">
-                    <span className="text-2xl font-black text-white">{tokens.current_ai_credits ?? 10}</span>
+                    <span className="text-2xl font-black text-[#09090b]">{tokens.current_ai_credits ?? 10}</span>
                     <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${tokens.is_low ? "bg-amber-500/20 text-amber-700" : "bg-emerald-500/20 text-emerald-700"}`}>
                       {tokens.status_label || "Healthy Balance"}
                     </span>
@@ -1414,21 +1416,21 @@ export default function DeployedWebsiteDetailsPage() {
                 </div>
 
                 <div className="space-y-2.5 text-xs">
-                  <div className="flex justify-between py-1 border-b border-white/5">
-                    <span className="text-slate-400">Connected Host</span>
-                    <span className="font-mono text-[#f94406] truncate max-w-[180px]">{domainInfo.name}</span>
+                  <div className="flex justify-between py-1 border-b border-zinc-100">
+                    <span className="text-zinc-500">Connected Host</span>
+                    <span className="font-mono text-[#c2410c] truncate max-w-[180px]">{domainInfo.name}</span>
                   </div>
-                  <div className="flex justify-between py-1 border-b border-white/5">
-                    <span className="text-slate-400">Domain Classification</span>
+                  <div className="flex justify-between py-1 border-b border-zinc-100">
+                    <span className="text-zinc-500">Domain Classification</span>
                     <span className="font-bold text-[#111111]">{domainInfo.is_purchased ? "Registered Domain" : domainInfo.type === "custom" ? "Custom Domain" : "Platform Subdomain"}</span>
                   </div>
-                  <div className="flex justify-between py-1 border-b border-white/5">
-                    <span className="text-slate-400">Hosting Tier</span>
+                  <div className="flex justify-between py-1 border-b border-zinc-100">
+                    <span className="text-zinc-500">Hosting Tier</span>
                     <span className="font-bold text-[#111111]">{renewal.has_active_subscription ? "Managed Cloud Edge" : "Studio Edge Production Tier"}</span>
                   </div>
                   <div className="flex justify-between py-1">
-                    <span className="text-slate-400">SSL Encryption</span>
-                    <span className="text-emerald-400 font-bold">TLS 1.3 Active</span>
+                    <span className="text-zinc-500">SSL Encryption</span>
+                    <span className="text-emerald-700 font-bold">TLS 1.3 Active</span>
                   </div>
                 </div>
               </div>
@@ -1711,7 +1713,7 @@ export default function DeployedWebsiteDetailsPage() {
                 {issues.incidents?.length === 0 ? (
                   <div className="text-center py-10 text-slate-400">
                     <ShieldCheck className="w-10 h-10 text-emerald-400 mx-auto mb-2" />
-                    <p className="font-bold text-white">Zero Incidents Detected</p>
+                    <p className="font-bold text-[#09090b]">Zero Incidents Detected</p>
                     <p className="text-xs text-slate-400">No runtime crashes or broken links found.</p>
                   </div>
                 ) : (
@@ -1773,7 +1775,7 @@ export default function DeployedWebsiteDetailsPage() {
                 <div className="p-6 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center gap-4">
                   <CheckCircle2 className="w-8 h-8 text-emerald-400 flex-shrink-0" />
                   <div>
-                    <h4 className="font-bold text-white text-sm">All Systems Clear — Zero Blockers</h4>
+                    <h4 className="font-bold text-[#09090b] text-sm">All Systems Clear — Zero Blockers</h4>
                     <p className="text-xs text-[#52525b] mt-0.5">
                       Your website build passed all compliance checks, DNS is actively serving edge traffic, and SSL is enforced.
                     </p>
@@ -1794,8 +1796,8 @@ export default function DeployedWebsiteDetailsPage() {
                         <AlertTriangle className={`w-5 h-5 flex-shrink-0 mt-0.5 ${blk.severity === "critical" ? "text-rose-400" : "text-amber-400"}`} />
                         <div>
                           <div className="flex items-center gap-2">
-                            <h4 className="font-bold text-white text-sm">{blk.title}</h4>
-                            <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${blk.severity === "critical" ? "bg-rose-500/20 text-rose-300" : "bg-amber-500/20 text-amber-700"}`}>
+                            <h4 className="font-bold text-[#09090b] text-sm">{blk.title}</h4>
+                            <span className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${blk.severity === "critical" ? "bg-rose-100 text-rose-700" : "bg-amber-100 text-amber-800"}`}>
                               {blk.severity || "warning"}
                             </span>
                           </div>
@@ -1826,7 +1828,7 @@ export default function DeployedWebsiteDetailsPage() {
                 <div>
                   <div className="flex items-center gap-2">
                     <Coins className="w-5 h-5 text-[#f94406]" />
-                    <h3 className="text-lg font-bold text-white">Automation Tokens &amp; Studio Credit Balance</h3>
+                    <h3 className="text-lg font-bold text-[#09090b]">Automation Tokens &amp; Studio Credit Balance</h3>
                   </div>
                   <p className="text-xs text-slate-400 mt-1 max-w-lg">
                     Site Studio uses tokens for automated Auto-Heal repairs, Smart Fill copy customizations, and continuous integration.
@@ -1885,13 +1887,13 @@ export default function DeployedWebsiteDetailsPage() {
               </div>
 
               <div className="space-y-4">
-                <div className="p-4 rounded-xl bg-white/5 border border-white/10 flex items-center justify-between flex-wrap gap-4">
+                <div className="p-4 rounded-xl bg-zinc-50 border border-zinc-200 flex items-center justify-between flex-wrap gap-4">
                   <div>
-                    <span className="text-xs text-slate-400">Primary Domain URL:</span>
-                    <h4 className="text-lg font-mono font-bold text-white mt-0.5">{domainInfo.name}</h4>
+                    <span className="text-xs text-zinc-500">Primary Domain URL:</span>
+                    <h4 className="text-lg font-mono font-bold text-[#09090b] mt-0.5">{domainInfo.name}</h4>
                   </div>
                   <div className="flex items-center gap-2">
-                    <span className="text-xs font-semibold text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded-md border border-emerald-500/20">
+                    <span className="text-xs font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-md border border-emerald-200">
                       ✓ SSL Certificate Active
                     </span>
                   </div>
@@ -1900,7 +1902,7 @@ export default function DeployedWebsiteDetailsPage() {
                 {/* DNS Instructions Table */}
                 <div>
                   <h4 className="text-xs font-bold text-[#52525b] mb-2">DNS Records on Edge CDN</h4>
-                  <div className="overflow-x-auto rounded-xl border border-white/10">
+                  <div className="overflow-x-auto rounded-xl border border-zinc-200">
                     <table className="deploy-dns-table">
                       <thead>
                         <tr>
@@ -2092,12 +2094,12 @@ export default function DeployedWebsiteDetailsPage() {
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Coins className="w-5 h-5 text-[#f94406]" />
-                <h3 className="text-base font-bold text-white">Top Up Studio Credits</h3>
+                <h3 className="text-base font-bold text-[#09090b]">Top Up Studio Credits</h3>
               </div>
               <button
                 type="button"
                 onClick={() => setIsTokenModalOpen(false)}
-                className="text-slate-400 hover:text-white"
+                className="text-zinc-400 hover:text-[#09090b] cursor-pointer"
               >
                 ✕
               </button>
@@ -2116,10 +2118,10 @@ export default function DeployedWebsiteDetailsPage() {
                 <div
                   key={pack.id}
                   onClick={() => setSelectedTokenPack(pack.id)}
-                  className={`p-3 rounded-xl border text-center cursor-pointer transition-all ${selectedTokenPack === pack.id ? "border-[#f94406] bg-[#f94406]/20" : "border-white/10 bg-white/5 hover:border-white/20"}`}
+                  className={`p-3 rounded-xl border text-center cursor-pointer transition-colors ${selectedTokenPack === pack.id ? "border-[#f94406] bg-[#fff7f3]" : "border-zinc-200 bg-zinc-50 hover:border-zinc-300"}`}
                 >
-                  <span className="text-xs text-slate-400 uppercase font-bold">{pack.label}</span>
-                  <div className="text-xl font-black text-white my-1">+{pack.amount}</div>
+                  <span className="text-xs text-zinc-500 uppercase font-bold">{pack.label}</span>
+                  <div className="text-xl font-black text-[#09090b] my-1">+{pack.amount}</div>
                   <span className="text-xs text-[#f94406] font-bold">{pack.price} · One-time</span>
                 </div>
               ))}
@@ -2145,12 +2147,12 @@ export default function DeployedWebsiteDetailsPage() {
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <BarChart3 className="w-5 h-5 text-sky-400" />
-                <h3 className="text-base font-bold text-white">Add Analytics Tracking ID</h3>
+                <h3 className="text-base font-bold text-[#09090b]">Add Analytics Tracking ID</h3>
               </div>
               <button
                 type="button"
                 onClick={() => setIsTrackingModalOpen(false)}
-                className="text-slate-400 hover:text-white"
+                className="text-zinc-400 hover:text-[#09090b] cursor-pointer"
               >
                 ✕
               </button>
@@ -2165,7 +2167,7 @@ export default function DeployedWebsiteDetailsPage() {
               placeholder="e.g. G-847291240"
               value={trackingTagInput}
               onChange={(e) => setTrackingTagInput(e.target.value)}
-              className="w-full bg-white/5 border border-white/10 rounded-lg p-2.5 text-sm text-white font-mono outline-none focus:border-[#f94406]"
+              className="w-full bg-zinc-50 border border-zinc-200 rounded-lg p-2.5 text-sm text-[#09090b] font-mono outline-none focus:border-[#f94406]"
             />
 
             <button

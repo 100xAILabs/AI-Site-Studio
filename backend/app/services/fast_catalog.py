@@ -78,7 +78,10 @@ class FastCatalogManager:
                     select(Template)
                     .options(selectinload(Template.category))
                     .where(
-                        Template.is_marketplace == True,
+                        Template.is_marketplace.is_(True),
+                        Template.template_origin != "custom_draft",
+                        (Template.forked_from_template_id.is_(None) | Template.template_origin.in_(["studio_raw", "studio_edited"])),
+                        Template.is_deleted.is_(False),
                         Template.status == TemplateStatus.PUBLISHED,
                         or_(
                             cast(Template.tags, String).ilike("%retailed%"),
@@ -158,7 +161,8 @@ class FastCatalogManager:
                         "is_bestseller": bool(t.is_bestseller),
                         "is_new": bool(t.is_new),
                         "is_marketplace": True,
-                        "template_origin": "marketplace",
+                        "template_origin": t.template_origin,
+                        "studio_kind": t.studio_kind,
                         "downloads_count": t.downloads_count or 0,
                         "rating_avg": float(t.rating_avg or 0.0),
                         "rating_count": t.rating_count or 0,

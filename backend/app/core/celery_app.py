@@ -5,6 +5,7 @@ Celery Task Queue Configuration.
 from celery import Celery
 from celery.signals import after_setup_logger, after_setup_task_logger
 import logging
+import os
 from app.core.config import settings
 
 celery_app = Celery(
@@ -78,6 +79,11 @@ celery_app.conf.update(
         },
     },
 )
+
+# Compose explicitly sets an empty host when no isolated executor is provisioned.
+# Native development leaves DOCKER_HOST unset and uses the local Docker SDK.
+if os.environ.get("DOCKER_HOST") == "":
+    celery_app.conf.beat_schedule.pop("stop-expired-demo-backends", None)
 
 # Crucial for Upstash / Redis Cloud / AWS ElastiCache using rediss:// SSL scheme
 if settings.REDIS_URL and settings.REDIS_URL.startswith("rediss://"):

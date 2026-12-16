@@ -142,10 +142,12 @@ async def verify_stripe_subscription_session(
     purchase_type = metadata.get("purchase_type")
     plan_id = metadata.get("plan_id")
     from app.core.plans import PLANS
-    if mode != "subscription" or purchase_type != "user_subscription" or plan_id not in PLANS:
+    if mode != "subscription" or purchase_type != "user_subscription" or plan_id not in ("pro", "extreme"):
         raise HTTPException(status_code=400, detail="Not a subscription checkout session.")
 
     billing_cycle = (metadata.get("billing_cycle") or "monthly").lower()
+    if billing_cycle not in ("annual", "monthly") or not checkout.get("subscription"):
+        raise HTTPException(400, "Incomplete subscription details.")
     is_annual = billing_cycle == "annual"
     plan_cfg = PLANS[plan_id]
     expected_usd = plan_cfg["annual_price_usd"] if is_annual else plan_cfg["monthly_price_usd"]
@@ -172,6 +174,31 @@ async def verify_stripe_subscription_session(
         payload=dict(checkout),
     )
     return res
+
+
+@router.get("/razorpay-status/{subscription_id}")
+async def razorpay_status(
+    subscription_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """A browser callback is not evidence of capture. Wait for the signed webhook."""
+    from app.models.subscription import SubscriptionEvent, UserSubscription
+    intent = await db.scalar(select(SubscriptionEvent).where(
+        SubscriptionEvent.provider_event_id == f"rzp_intent:{subscription_id}",
+        SubscriptionEvent.user_id == current_user.id,
+    ))
+    if not intent:
+        raise HTTPException(404, "Subscription checkout not found.")
+    sub = await db.scalar(select(UserSubscription).where(
+        UserSubscription.user_id == current_user.id,
+        UserSubscription.payment_provider == "razorpay",
+        UserSubscription.provider_subscription_id == subscription_id,
+        UserSubscription.status == "active",
+    ))
+    if not sub or intent.status != "processed":
+        return {"status": "pending"}
+    return {"status": "active", "plan_id": sub.plan_id, "billing_cycle": sub.billing_cycle}
 
 
 @router.post("/cancel")

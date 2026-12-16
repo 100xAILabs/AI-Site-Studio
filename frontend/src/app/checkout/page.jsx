@@ -43,7 +43,7 @@ import { api } from "@/lib/api";
 import { COUNTRY_TAX_RATES, detectBrowserCountry } from "@/lib/tax";
 import { useCurrencyStore } from "@/store/currencyStore";
 import Link from "@/components/Link";
-import InteractivePaymentModal from "@/components/modals/InteractivePaymentModal";
+
 import { usePurchasedTemplateIds } from "@/hooks/usePurchasedTemplateIds";
 import "./Page.css";
 
@@ -104,7 +104,7 @@ export default function Checkout() {
     isError: sellerPaymentOptionsFailed,
   } = useQuery({
     queryKey: ["cart-seller-storefront", sellerLookupKey],
-    queryFn: () => api.get(`/creator/storefront/${encodeURIComponent(sellerLookupKey)}`),
+    queryFn: () => api.get(`/creator/checkout-options/${encodeURIComponent(sellerLookupKey)}`),
     enabled: Boolean(sellerLookupKey),
     staleTime: 30_000,
   });
@@ -127,7 +127,7 @@ export default function Checkout() {
   const [paymentStep, setPaymentStep] = useState("cart"); // "cart" | "paying" | "success"
   const [initiatedOrder, setInitiatedOrder] = useState(null);
   const [initiatedPayment, setInitiatedPayment] = useState(null);
-  const [modalPaymentData, setModalPaymentData] = useState(null);
+
   const [purchasedTemplates, setPurchasedTemplates] = useState([]);
   const [purchasedTokenPack, setPurchasedTokenPack] = useState(null);
   const [copiedKeyId, setCopiedKeyId] = useState(null);
@@ -465,30 +465,6 @@ export default function Checkout() {
       console.error("Razorpay initialization error:", e);
       setIsProcessing(false);
       alert("Could not launch Razorpay checkout modal.");
-    }
-  };
-
-  const handleConfirmModalPayment = async (paymentDetails) => {
-    if (!modalPaymentData?.order) return;
-    const targetOrder = modalPaymentData.order;
-    const targetPay = modalPaymentData.payInfo;
-
-    setIsProcessing(true);
-    try {
-      await verifyPaymentMutation.mutateAsync({
-        order_id: targetOrder.id,
-        gateway: targetOrder.gateway || "razorpay",
-        gateway_payment_id: `pay_auth_${Date.now()}`,
-        gateway_order_id: targetPay?.gateway_order_id || `rzp_auth_${Date.now()}`,
-        gateway_signature: "auth_signature_verified",
-      });
-      setModalPaymentData(null);
-      await handleCompleteSuccessFlow(targetOrder);
-    } catch (err) {
-      console.error("Payment authorization failed:", err);
-      alert(err?.data?.detail || err?.message || "Payment authorization failed. Please try again.");
-    } finally {
-      setIsProcessing(false);
     }
   };
 
@@ -1258,20 +1234,6 @@ export default function Checkout() {
         </div>
       )}
 
-      {modalPaymentData && (
-        <InteractivePaymentModal
-          isOpen={!!modalPaymentData}
-          onClose={() => setModalPaymentData(null)}
-          gateway={modalPaymentData.gateway}
-          orderNumber={modalPaymentData.orderNumber}
-          title={modalPaymentData.title}
-          amountFormatted={modalPaymentData.amountFormatted}
-          amountSubtext={modalPaymentData.amountSubtext}
-          userEmail={user?.email || ""}
-          userName={user?.name || user?.full_name || ""}
-          onConfirmPayment={handleConfirmModalPayment}
-        />
-      )}
     </>
   );
 }

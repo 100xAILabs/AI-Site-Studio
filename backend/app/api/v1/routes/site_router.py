@@ -332,10 +332,10 @@ async def submit_deployed_site_contact(
     )
 
 
-@router.get("/sites/{site_identifier}", include_in_schema=False)
-@router.get("/sites/{site_identifier}/{filepath:path}", include_in_schema=False)
-@router.get("/api/v1/deployments/live/{site_identifier}", include_in_schema=False)
-@router.get("/api/v1/deployments/live/{site_identifier}/{filepath:path}", include_in_schema=False)
+@router.api_route("/sites/{site_identifier}", methods=["GET", "HEAD"], include_in_schema=False)
+@router.api_route("/sites/{site_identifier}/{filepath:path}", methods=["GET", "HEAD"], include_in_schema=False)
+@router.api_route("/api/v1/deployments/live/{site_identifier}", methods=["GET", "HEAD"], include_in_schema=False)
+@router.api_route("/api/v1/deployments/live/{site_identifier}/{filepath:path}", methods=["GET", "HEAD"], include_in_schema=False)
 async def serve_tenant_workload(
     site_identifier: str,
     filepath: str = "",
@@ -580,6 +580,16 @@ async def serve_tenant_workload(
     if not target_file.is_relative_to(site_dir_resolved):
         raise HTTPException(status_code=403, detail="Access denied: Invalid resource path.")
 
+    # Deployed workloads must never execute preview watermark runtime checks or 405 on watermark-license probes
+    low_safe_path = safe_path.lower()
+    if low_safe_path == "watermark-license.html" or low_safe_path.endswith("/watermark-license.html"):
+        return Response(status_code=204, headers=security_scanner.get_secure_deployed_site_headers())
+    if low_safe_path.endswith("site-studio-runtime.js"):
+        js_headers = security_scanner.get_secure_deployed_site_headers()
+        js_headers["Cache-Control"] = "no-store"
+        body = "" if (request and request.method == "HEAD") else "// Site Studio deployed runtime: preview watermark disabled\n"
+        return Response(content=body, media_type="application/javascript", status_code=200, headers=js_headers)
+
     # Clean URL support & relative subfolder auto-correction
     if not target_file.exists() or target_file.is_dir():
         # Auto-correct relative CSS subfolder asset mismatch (e.g. assets/css/assets/photo.jpg -> assets/photo.jpg)
@@ -610,8 +620,8 @@ async def serve_tenant_workload(
     if not content_type:
         content_type = "text/html" if target_file.suffix == ".html" else "application/octet-stream"
 
-    # Attach sandboxed preview headers for security
-    secure_headers = security_scanner.get_secure_preview_headers()
+    # Attach deployed site security headers (allows same-origin module scripts & localStorage)
+    secure_headers = security_scanner.get_secure_deployed_site_headers()
 
     # Highly-optimized caching: HTML cached for 60s (stale-while-revalidate 300s); static assets 24 hours
     is_html = target_file.suffix.lower() in (".html", ".htm") or content_type.startswith("text/html")
@@ -620,10 +630,89 @@ async def serve_tenant_workload(
     else:
         secure_headers["Cache-Control"] = "public, max-age=86400, immutable"
 
-    # If serving HTML, inject lightweight telemetry script and log page visit
+    if request and request.method == "HEAD":
+        return Response(status_code=200, media_type=content_type, headers=secure_headers)
+
+    # If serving HTML, strip any leftover preview watermark assets, fix SPA subpath routing, and inject telemetry
     if is_html:
         try:
+            import re as re_html
             raw_html = target_file.read_text(encoding="utf-8", errors="replace")
+
+            # 1. Strip preview watermark scripts, stylesheets, badges, and overlays on live deployments
+            raw_html = re_html.sub(
+                r"""<script\b[^>]*src=["'][^"']*site-studio-runtime\.js[^"']*["'][^>]*>\s*</script>\s*""",
+                "",
+                raw_html,
+                flags=re_html.IGNORECASE,
+            )
+            raw_html = re_html.sub(
+                r"""<link\b[^>]*href=["'][^"']*site-studio-core\.css[^"']*["'][^>]*>\s*""",
+                "",
+                raw_html,
+                flags=re_html.IGNORECASE,
+            )
+            raw_html = re_html.sub(
+                r"""<!--\s*SITE_STUDIO_INSIDE_WATERMARK_START\s*-->.*?<!--\s*SITE_STUDIO_INSIDE_WATERMARK_END\s*-->\s*""",
+                "",
+                raw_html,
+                flags=re_html.IGNORECASE | re_html.DOTALL,
+            )
+            raw_html = re_html.sub(
+                r"""<!--\s*AI Site Studio Watermark[^>]*-->.*?<!--\s*/AI Site Studio Watermark[^>]*-->\s*""",
+                "",
+                raw_html,
+                flags=re_html.IGNORECASE | re_html.DOTALL,
+            )
+            raw_html = re_html.sub(
+                r"""<aside\b[^>]*id=["']site-studio-watermark-badge["'][^>]*>.*?</aside>\s*""",
+                "",
+                raw_html,
+                flags=re_html.IGNORECASE | re_html.DOTALL,
+            )
+            raw_html = re_html.sub(
+                r"""<div\b[^>]*id=["'](?:site-studio-watermark-overlay|site-studio-integrity-lock)["'][^>]*>.*?</div>\s*""",
+                "",
+                raw_html,
+                flags=re_html.IGNORECASE | re_html.DOTALL,
+            )
+
+            # 2. For SPA apps (<div id="root"> / <div id="app">), strip stray HTML appended after </html>
+            is_spa_doc = bool(
+                re_html.search(r"""<div\b[^>]*id=["'](?:root|app)["']""", raw_html, re_html.IGNORECASE)
+                and re_html.search(r"""<script\b[^>]*type=["']module["']""", raw_html, re_html.IGNORECASE)
+            )
+            if is_spa_doc:
+                raw_html = re_html.sub(
+                    r"""</html>\s*<!--\s*Complete Auto-Injected Contact\s*&\s*Footer Section\s*-->[\s\S]*$""",
+                    "</html>\n",
+                    raw_html,
+                    flags=re_html.IGNORECASE,
+                )
+
+                # Ensure SPA BrowserRouter works when hosted under /sites/{site_id}/ or /api/v1/deployments/live/{site_id}/
+                req_path = request.url.path if request else f"/sites/{target_id}/"
+                pfx_match = re_html.match(r"""^(\/(?:sites|api\/v1\/deployments\/live)\/[^/]+)""", req_path)
+                if pfx_match:
+                    mount_prefix = pfx_match.group(1).rstrip("/") + "/"
+                    spa_shim = ""
+                    if "<base " not in raw_html.lower():
+                        spa_shim += f'<base href="{mount_prefix}">\n'
+                    if 'name="studio-router-basename"' not in raw_html:
+                        spa_shim += (
+                            '<script id="__aisitestudio_spa_router__">'
+                            '(function(){try{var p=window.location.pathname||"/";'
+                            'var m=p.match(/^(\\/(?:sites|api\\/v1\\/deployments\\/live)\\/[^\\/]+)(\\/.*)?$/);'
+                            'if(m){var sub=m[2]||"/";if(sub.charAt(0)!=="/")sub="/"+sub;'
+                            'window.history.replaceState(window.history.state,"",sub+(window.location.search||"")+(window.location.hash||""));'
+                            '}}catch(e){}})();'
+                            '</script>'
+                        )
+                    if spa_shim:
+                        if "<head>" in raw_html:
+                            raw_html = raw_html.replace("<head>", f"<head>\n{spa_shim}", 1)
+                        elif re_html.search(r"<head\b[^>]*>", raw_html, re_html.IGNORECASE):
+                            raw_html = re_html.sub(r"(<head\b[^>]*>)", rf"\1\n{spa_shim}", raw_html, count=1, flags=re_html.IGNORECASE)
 
             telemetry_script = f"""
 <!-- AI Site Studio Production Telemetry Injector -->

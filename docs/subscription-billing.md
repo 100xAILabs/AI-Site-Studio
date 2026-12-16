@@ -62,7 +62,8 @@ The system introduces 6 new database tables managed via Alembic:
 - `GET /api/v1/subscriptions/my-subscription`: Returns authenticated user plan, quotas, available credits, and renewal dates.
 - `POST /api/v1/subscriptions/checkout`: Initiates Stripe Checkout Session (`mode='subscription'`) or Razorpay Subscription mandate.
 - `POST /api/v1/subscriptions/cancel`: Schedules cancellation at period end (graceful access retention).
-- `POST /api/v1/subscriptions/reactivate`: Restores renewal for a subscription scheduled to cancel.
+- `POST /api/v1/subscriptions/reactivate` restores Stripe renewal after provider confirmation. For Razorpay, start a new mandate after the paid period ends.
+- `GET /api/v1/subscriptions/razorpay-status/{subscription_id}` reports the current customer's checkout as pending until the signed charge webhook activates it.
 - `GET /api/v1/subscriptions/usage`: Returns historical usage records from `UsageLedger`.
 
 ### 4.2 Admin Profitability Route (`/api/v1/admin/profitability`)
@@ -80,4 +81,33 @@ The system introduces 6 new database tables managed via Alembic:
 
 - Webhooks delivered by Stripe or Razorpay check `SubscriptionEvent` by `provider_event_id` prior to executing state updates. Duplicate deliveries are immediately acknowledged without double-crediting tokens.
 - On payment failure, accounts are marked `past_due` with a 3-day grace period. User websites remain online during the grace period to avoid instant disruption.
+
+### Credit renewal
+
+Stripe Checkout grants the initial balance. A matching creation invoice does
+not grant it again. A paid subscription cycle replaces the plan allowance
+once, identified by invoice and service period. Razorpay uses captured payment
+IDs and the mandate's period. Unspent purchased credits carry over separately.
+
+For Pro, spending 23 of 150 leaves 127. The first invoice leaves 127 intact.
+The next paid renewal resets the allowance to 150. If the account also has
+40 unused top-up credits, the total after renewal is 190. Annual subscribers
+refresh on the first authenticated use in a new monthly window, anchored to
+the subscription start date. Idle months do not accumulate.
+
+### Before enabling a gateway
+
+- Use test keys in local development and live keys in production. The app disables
+  a gateway whose key mode conflicts with the environment.
+- Configure Stripe credentials and the signing secret for `/api/v1/payment/webhook/stripe`.
+  Include checkout completion, successful and failed invoices, subscription updates
+  and deletions, refunds and disputes. Stripe Connect uses its own signing secret.
+- Configure the Razorpay key ID, key secret and webhook signing secret for
+  `/api/v1/payment/webhook/razorpay`. Enable recurring charges, pending, halted,
+  cancelled and completed events alongside order, payment and refund events.
+- Verify both checkout and webhook delivery with provider test accounts before
+  release. A missing webhook secret prevents recurring checkout.
+- Review adjustment events with status `review_required` in `subscription_events`.
+  An open dispute or a refund without a matching order does not automatically
+  terminate a recurring subscription.
 

@@ -42,17 +42,15 @@ export default function LiveDemoPage() {
   const navigate = useNavigate();
 
   const targetIdentifier = routeSlug || searchParams.get("template") || searchParams.get("slug") || "";
-  const { user } = useAppUser();
+  const { user, isLoaded } = useAppUser();
   const token = useAuthStore((s) => s.token) || null;
-  const { data: template, isLoading: isTemplateLoading } = useTemplate(targetIdentifier, token || undefined);
+  const { data: template, isLoading: isTemplateLoading } = useTemplate(isLoaded ? targetIdentifier : "", token || undefined);
 
   const isOwner = Boolean(user?.id && template?.seller_id && String(user.id) === String(template.seller_id));
   const isStudioGenerated = template?.template_origin === "studio" || template?.status === "draft";
 
   const urlCreator = searchParams.get("creator") || "";
-  const resolvedCreatorSlug = !isStudioGenerated
-    ? (urlCreator || template?.seller?.creator_store_slug || template?.seller?.store_slug || "")
-    : "";
+  const resolvedCreatorSlug = !isStudioGenerated ? urlCreator : "";
   const targetTemplateSlug = template?.slug || targetIdentifier;
 
   useEffect(() => {
@@ -96,7 +94,7 @@ export default function LiveDemoPage() {
     setPreviewError("");
     setSessionUnlimited(false);
     setIsIframeLoading(true);
-    if (!previewTargetId || (isDemoExpired && !isUnlimitedDemo)) return () => { active = false; };
+    if (!isLoaded || !previewTargetId || (isDemoExpired && !isUnlimitedDemo)) return () => { active = false; };
 
     api.post("/preview/demo/session/start", { template_id: previewTargetId }, token || undefined)
       .then((result) => {
@@ -121,7 +119,7 @@ export default function LiveDemoPage() {
         }
       });
     return () => { active = false; };
-  }, [previewTargetId, token, sessionAttempt, isDemoExpired]);
+  }, [isLoaded, previewTargetId, token, sessionAttempt, isDemoExpired]);
 
   useEffect(() => {
     if (!sessionToken || isDemoExpired || isUnlimitedDemo) return undefined;

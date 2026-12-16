@@ -1160,7 +1160,19 @@ export default function StudioPage() {
                         <small style={{ color: safeColor(palette.primary, "#f94406") }}>{genre || selectedCategory?.name || "Website"}</small>
                         <h3>{plan.preview?.headline || plan.title}</h3>
                         <p>{plan.preview?.subheadline || plan.summary}</p>
-                        <span className="studio-concept-cta" style={{ backgroundColor: safeColor(palette.primary, "#f94406") }}>{plan.preview?.primary_action || "Explore"}</span>
+                        <span className="studio-concept-cta" style={{ backgroundColor: safeColor(palette.primary, "#f94406") }}>
+                          {(() => {
+                            const act = plan.preview?.primary_action;
+                            if (!act) return "Explore";
+                            if (typeof act === "object") return act.label || act.text || "Explore";
+                            const str = String(act).trim();
+                            if (str.startsWith("{") && str.includes("label")) {
+                              const m = str.match(/['"]label['"]\s*:\s*['"]([^'"]+)['"]/);
+                              if (m) return m[1];
+                            }
+                            return str;
+                          })()}
+                        </span>
                       </div>
                       <div className="studio-concept-media" style={{ background: `linear-gradient(135deg, ${safeColor(palette.primary, "#f94406")}55, ${safeColor(palette.accent, "#ff6b2b")}66)` }}>
                         {previewImage && <img src={previewImage} alt="Selected visual direction" />}

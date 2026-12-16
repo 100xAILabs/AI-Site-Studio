@@ -120,14 +120,17 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         print(f"[REDIS WARN] Site Studio API started | Redis check error: {e_redis} | env={settings.ENVIRONMENT}")
 
     # Reap expired demo containers without interrupting sessions owned by other workers.
-    try:
-        from app.services.studio_runtime import studio_runtime
+    if os.environ.get("DOCKER_HOST") == "":
+        logger.warning("Demo containers unavailable. Set STUDIO_DOCKER_HOST for Compose runtime support.")
+    else:
+        try:
+            from app.services.studio_runtime import studio_runtime
 
-        stale_demo_count = await asyncio.to_thread(studio_runtime.stop_expired_demo_previews)
-        if stale_demo_count:
-            print(f"[DemoRuntime] Removed {stale_demo_count} stale demo backend(s) after restart.")
-    except Exception as demo_runtime_error:
-        print(f"[DemoRuntime] Startup cleanup notice: {type(demo_runtime_error).__name__}")
+            stale_demo_count = await asyncio.to_thread(studio_runtime.stop_expired_demo_previews)
+            if stale_demo_count:
+                print(f"[DemoRuntime] Removed {stale_demo_count} stale demo backend(s) after restart.")
+        except Exception as demo_runtime_error:
+            print(f"[DemoRuntime] Startup cleanup notice: {type(demo_runtime_error).__name__}")
 
 
 
@@ -183,7 +186,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
 
 
-    # Wipe any demo session data abandoned before server restart
+    # Another worker can still own a live demo during a rolling restart.
 
     try:
 
@@ -199,7 +202,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
         async with AsyncSessionLocal() as session:
 
-            stmt = select(DemoSession).where(DemoSession.is_active == True)
+            stmt = select(DemoSession).where(
+                DemoSession.is_active.is_(True), DemoSession.expires_at <= datetime.now(timezone.utc)
+            )
 
             active_demos = (await session.execute(stmt)).scalars().all()
 
@@ -235,7 +240,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     try:
         from app.core.database import AsyncSessionLocal
         from app.models.deployment import Deployment
-        from sqlalchemy import select
         from datetime import datetime, timezone
 
         async with AsyncSessionLocal() as session:
@@ -258,7 +262,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     try:
         from app.core.database import AsyncSessionLocal
         from app.models.studio_build import StudioBuild
-        from sqlalchemy import select
 
         async with AsyncSessionLocal() as session:
             stale_sb = await session.execute(

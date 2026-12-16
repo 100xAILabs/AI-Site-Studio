@@ -357,6 +357,35 @@ class SecurityScanner:
             )
         }
 
+    def get_secure_deployed_site_headers(self) -> Dict[str, str]:
+        """
+        Returns HTTP security headers for standalone deployed customer websites (/sites/{site_id}/).
+        Preserves same-origin execution so ES module scripts (<script type="module" crossorigin>),
+        localStorage, and client-side routers work normally without opaque-origin CORS blocks.
+        """
+        from urllib.parse import urlsplit
+        from app.core.config import settings
+        frontend = urlsplit(settings.FRONTEND_URL)
+        frame_ancestors = "'self'"
+        if frontend.scheme in {"http", "https"} and frontend.netloc:
+            frontend_origin = f"{frontend.scheme}://{frontend.netloc}"
+            if frontend_origin not in frame_ancestors:
+                frame_ancestors += f" {frontend_origin}"
+        return {
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "strict-origin-when-cross-origin",
+            "Content-Security-Policy": (
+                "default-src 'self' https: data: blob: http:; "
+                "script-src 'self' https: http: 'unsafe-inline' 'unsafe-eval' blob:; "
+                "style-src 'self' https: http: 'unsafe-inline'; "
+                "font-src 'self' https: http: data:; "
+                "img-src 'self' https: http: data: blob:; "
+                "connect-src 'self' https: http: wss: ws:; "
+                "object-src 'none'; base-uri 'self' https: http:; form-action 'self' https: http:; "
+                f"frame-ancestors {frame_ancestors};"
+            ),
+        }
+
     def audit_template_structure(self, file_paths: List[str], framework_context: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """
         Audits template page completeness (e.g. index.html, about, contact, pricing).

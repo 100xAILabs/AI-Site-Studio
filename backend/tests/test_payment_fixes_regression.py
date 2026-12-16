@@ -593,10 +593,10 @@ async def test_purchase_plan_verify_razorpay_upgrades_user_without_datetime_erro
 
 
 @pytest.mark.asyncio
-async def test_extreme_seller_templates_pause_on_cancel_and_restore_on_reactivate(
+async def test_downgrade_closes_storefront_but_keeps_marketplace_sales(
     client: AsyncClient, db: AsyncSession,
 ):
-    """Cancelled/downgraded Extreme sellers have marketplace templates suspended (not deleted) and restored on reactivation."""
+    """Downgrading disables storefront checkout while retaining marketplace orders."""
     import uuid
     from decimal import Decimal
     from sqlalchemy import select
@@ -653,35 +653,41 @@ async def test_extreme_seller_templates_pause_on_cancel_and_restore_on_reactivat
     assert sf_active.status_code == 200, sf_active.text
     assert any(item["id"] == str(tpl.id) for item in sf_active.json().get("templates", []))
 
-    # 1. Downgrade/cancel Extreme -> template must be SUSPENDED (not deleted) and hidden from both
+    # An existing marketplace listing stays sellable. Storefront-only inventory pauses.
+    private_listing = Template(
+        seller_id=seller.id, category_id=cat.id, title="Store only", slug=f"store-{uuid.uuid4().hex}",
+        short_description="Store only", description="Store only", price=Decimal("25.00"),
+        thumbnail_url=tpl.thumbnail_url, status=TemplateStatus.PUBLISHED, is_marketplace=False,
+    )
+    db.add(private_listing)
+    await db.flush()
     seller.subscription_tier = "free"
-    paused_count = await sync_extreme_seller_templates(db, seller)
+    assert await sync_extreme_seller_templates(db, seller) == 1
     await db.commit()
-
-    assert paused_count == 1
-    refreshed = (await db.execute(select(Template).where(Template.id == tpl.id))).scalar_one()
-    assert refreshed.status == TemplateStatus.SUSPENDED
-    assert refreshed.is_deleted is False
-    assert refreshed.rejection_reason == EXTREME_PAUSE_REASON
-
-    mkt_paused = await client.get("/api/v1/templates", params={"search": tpl.title})
-    assert mkt_paused.status_code == 200, mkt_paused.text
-    assert not any(item["id"] == str(tpl.id) for item in mkt_paused.json().get("items", []))
-
-    sf_paused = await client.get(f"/api/v1/creator/storefront/{seller_slug}")
-    assert sf_paused.status_code == 200, sf_paused.text
-    assert not any(item["id"] == str(tpl.id) for item in sf_paused.json().get("templates", []))
-
-    # 2. Reactivate Extreme -> paused template must be restored to PUBLISHED and visible again
+    assert private_listing.status == TemplateStatus.SUSPENDED
+    assert private_listing.rejection_reason == EXTREME_PAUSE_REASON
+    assert tpl.status == TemplateStatus.PUBLISHED
+    mkt = await client.get("/api/v1/templates", params={"search": tpl.title})
+    assert any(item["id"] == str(tpl.id) for item in mkt.json()["items"])
+    assert (await client.get(f"/api/v1/creator/storefront/{seller_slug}")).status_code == 404
+    options = await client.get(f"/api/v1/creator/checkout-options/{seller_slug}")
+    assert options.status_code == 200 and "templates" not in options.json()
+    buyer = User(email="buyer-after-downgrade@example.com", username="buyer-free", role=UserRole.BUYER,
+                 is_active=True, is_email_verified=True)
+    db.add(buyer)
+    await db.commit()
+    from app.core.security import create_access_token
+    headers = {"Authorization": "Bearer " + create_access_token(subject=str(buyer.id))}
+    payload = {"items": [{"template_id": str(tpl.id)}], "marketplace_cart_checkout": True}
+    order = await client.post("/api/v1/orders", headers=headers, json=payload)
+    assert order.status_code in (200, 201), order.text
+    payload.update(creator_slug=seller_slug, marketplace_cart_checkout=False)
+    assert (await client.post("/api/v1/orders", headers=headers, json=payload)).status_code == 404
     seller.subscription_tier = "extreme"
-    restored_count = await sync_extreme_seller_templates(db, seller)
+    assert await sync_extreme_seller_templates(db, seller) == 1
     await db.commit()
-
-    assert restored_count == 1
-    refreshed = (await db.execute(select(Template).where(Template.id == tpl.id))).scalar_one()
-    assert refreshed.status == TemplateStatus.PUBLISHED
-    assert refreshed.is_deleted is False
-    assert refreshed.rejection_reason is None
+    assert private_listing.status == TemplateStatus.PUBLISHED
+    assert tpl.status == TemplateStatus.PUBLISHED
 
     mkt_restored = await client.get("/api/v1/templates", params={"search": tpl.title})
     assert mkt_restored.status_code == 200, mkt_restored.text

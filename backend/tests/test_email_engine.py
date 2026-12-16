@@ -293,7 +293,9 @@ def test_hybrid_serverless_contact_dispatcher_contains_anti_spam():
     contact_code = files["backend/api/contact.py"]
     assert "Spam bot detected" in contact_code
     assert "_dispatch_email" in contact_code
-    assert "recipient = payload.recipient_email" in contact_code
+    # Only the merchant's server configuration may select the destination.
+    assert 'recipient = os.getenv("NOTIFICATION_EMAIL", "")' in contact_code
+    assert "payload.recipient_email" not in contact_code
     assert "phone" in contact_code
     assert "_RATE_LIMIT_STORE" in contact_code
 

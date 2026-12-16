@@ -372,6 +372,7 @@ async def test_razorpay_webhook_subscription_lifecycle(client: AsyncClient, db: 
             "payment": {
                 "entity": {
                     "id": "pay_sub_ext_1122",
+                    "status": "captured",
                     "amount": 420000,
                     "currency": "INR",
                     "email": user.email,

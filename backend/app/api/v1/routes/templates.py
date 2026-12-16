@@ -249,7 +249,14 @@ async def list_my_templates(
         .order_by(Template.created_at.desc())
     )
     result = await db.execute(query)
-    return result.scalars().all()
+    items = result.scalars().all()
+    from app.services.studio_catalog import generated_project_kind, can_list_project
+    for item in items:
+        kind = await generated_project_kind(db, item, current_user.id)
+        item._studio_kind = kind
+        item.is_studio_generated = bool(kind)
+        item.can_retail = bool(kind and can_list_project(item))
+    return items
 
 
 @router.get("/trash")
@@ -645,6 +652,21 @@ async def _commit_template_status_safe(db: AsyncSession, template: Template, tar
             raise
 
 
+async def _require_studio_original(db: AsyncSession, template: Template, user: User) -> None:
+    from app.services.studio_catalog import generated_project_kind, can_list_project
+    if template.seller_id != user.id:
+        raise HTTPException(status_code=403, detail="You can only retail websites created under your own account.")
+    kind = await generated_project_kind(db, template, user.id)
+    if not kind or not can_list_project(template):
+        raise HTTPException(status_code=400, detail="Only AI-generated websites created via Site Studio can be retailed. Choose an unlisted raw or edited project.")
+    from app.models.stored_file import StoredFile
+    file_id = storage._parse_file_id((template.download_assets or {}).get("zip", ""))
+    source = await db.get(StoredFile, file_id) if file_id else None
+    if not source:
+        raise HTTPException(status_code=400, detail="A saved project ZIP is required before selling.")
+    template._studio_kind = kind
+
+
 @router.post("/retail", response_model=TemplateResponse)
 async def retail_generated_template(
     data: RetailTemplateRequest,
@@ -674,46 +696,8 @@ async def retail_generated_template(
     role_str = current_user.role.value if hasattr(current_user.role, "value") else str(current_user.role)
     is_admin = role_str.lower() in ("admin", "super_admin")
 
-    if getattr(template, "forked_from_template_id", None) is not None and not is_admin:
-        root_template = await db.get(Template, template.forked_from_template_id)
-        if not root_template or root_template.seller_id != current_user.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Forked marketplace templates cannot be retailed without resale rights.",
-            )
-
-    if not current_user.can_retail_templates and not current_user.is_extreme_subscriber and not is_admin:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=(
-                "Retailing websites on the marketplace is an exclusive privilege of the Extreme Plan ($50/mo). "
-                "Please upgrade your subscription to the Extreme Plan to list and sell your AI-generated websites."
-            ),
-        )
-
-    from app.repositories.template_repo import TemplateRepository
-    repo = TemplateRepository(db)
-    template = await repo.get_by_id(data.template_id)
-    if not template:
-        raise HTTPException(status_code=404, detail="Generated website template not found.")
-
-    # Verify ownership
-    if template.seller_id != current_user.id and not is_admin:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="You can only retail websites created under your own account."
-        )
-
-    # Verify that it is an AI-generated template ("not a uploadable it was a generated template can be selling")
-    is_generated = (
-        template.template_origin in ("studio", "custom_draft", "marketplace")
-        or (template.tags and any(t in ("studio-project", "ai-generated", "retailed") for t in template.tags))
-    )
-    if not is_generated and not is_admin:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Only AI-generated websites created via Site Studio can be retailed on the marketplace."
-        )
+    if not is_admin:
+        await _require_studio_original(db, template, current_user)
 
     # Strict storefront & real connected payout requirement before listing/selling any template
     if settings.ENVIRONMENT != "test" and not is_admin:
@@ -764,7 +748,7 @@ async def retail_generated_template(
     template.price = round(Decimal(str(data.retail_price)), 2)
     template.price_currency = "USD"
     template.is_free = False
-    template.template_origin = "marketplace"
+    template.template_origin = "studio_edited" if getattr(template, "_studio_kind", None) == "edited" else "studio_raw"
     
     # Platform Workflow: Platform-generated websites retailed by Extreme subscribers and Admins publish live immediately
     target_status = TemplateStatus.PUBLISHED
@@ -822,21 +806,13 @@ async def submit_template_for_review(
     role_str = current_user.role.value if hasattr(current_user.role, "value") else str(current_user.role)
     is_admin = role_str.lower() in ("admin", "super_admin")
 
-    if getattr(template, "forked_from_template_id", None) is not None and not is_admin:
-        root_template = await db.get(Template, template.forked_from_template_id)
-        if not root_template or root_template.seller_id != current_user.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Forked marketplace templates cannot be republished without resale rights.",
-            )
-
-    if template.seller_id != current_user.id and not is_admin:
-        raise HTTPException(status_code=403, detail="You can only submit your own templates for review.")
+    if not is_admin:
+        await _require_studio_original(db, template, current_user)
 
     target_status = TemplateStatus.PUBLISHED
     template.published_at = datetime.now(timezone.utc)
     template.submitted_at = datetime.now(timezone.utc)
-    template.template_origin = "marketplace"
+    template.template_origin = "studio_edited" if getattr(template, "_studio_kind", None) == "edited" else "studio_raw"
     template.is_marketplace = True
     template.rejection_reason = None
     template.updated_at = datetime.now(timezone.utc)
@@ -1168,7 +1144,7 @@ async def _build_template_download_package(
 
     # Rights root: if template is forked, evaluate rights against root
     root_template = template
-    if getattr(template, "forked_from_template_id", None):
+    if getattr(template, "forked_from_template_id", None) and not template.is_studio_listing:
         t_root = await db.get(Template, template.forked_from_template_id)
         if t_root:
             root_template = t_root
@@ -1178,7 +1154,7 @@ async def _build_template_download_package(
 
     # Check purchase status
     template_ids_to_check = [template.id]
-    if getattr(template, "forked_from_template_id", None):
+    if getattr(template, "forked_from_template_id", None) and not template.is_studio_listing:
         template_ids_to_check.append(template.forked_from_template_id)
 
     purchase_stmt = (
@@ -1286,7 +1262,7 @@ async def _build_template_download_package(
     <div class="grid">
       <div class="card"><h3>Ultra Responsive</h3><p>Designed and optimized for smartphones, tablets, laptops, and ultra-wide screens.</p></div>
       <div class="card"><h3>Zero Dependencies</h3><p>Pure, semantic HTML, modern CSS variables, and high-performance vanilla JavaScript.</p></div>
-      <div class="card"><h3>Commercial License</h3><p>100% clean production codebase. Ready to deploy to Vercel, Netlify, or any cloud host.</p></div>
+      <div class="card"><h3>Commercial License</h3><p>100% clean production codebase. Ready to deploy to Studio Edge CDN or any cloud host.</p></div>
     </div>
   </section>
   <footer class="footer">
@@ -1336,7 +1312,7 @@ Commercial Single-Use License granted to **{current_user.full_name or current_us
 ## Getting Started
 1. Open `index.html` directly in your browser.
 2. Edit `styles.css` to customize styling.
-3. Deploy directly to Netlify, Vercel, Cloudflare Pages, or AWS S3.
+3. Deploy directly to Studio Edge CDN or any static cloud host.
 """
             package_json = f"""{{
   "name": "{re.sub(r'[^a-z0-9-]', '-', (template.slug or 'template').lower())}",
@@ -1408,7 +1384,7 @@ async def download_template_package(
         raise HTTPException(status_code=404, detail="Template not found")
 
     root_template = template
-    if getattr(template, "forked_from_template_id", None):
+    if getattr(template, "forked_from_template_id", None) and not template.is_studio_listing:
         root_template = await template_repo.get_by_id(template.forked_from_template_id)
         if not root_template and not (current_user.role in (UserRole.ADMIN, UserRole.SUPER_ADMIN)):
             raise HTTPException(status_code=403, detail="Root template no longer exists")
@@ -1421,7 +1397,7 @@ async def download_template_package(
         raise HTTPException(status_code=404, detail="Template not found")
 
     template_ids_to_check = [template.id]
-    if getattr(template, "forked_from_template_id", None):
+    if getattr(template, "forked_from_template_id", None) and not template.is_studio_listing:
         template_ids_to_check.append(template.forked_from_template_id)
 
     purchase_stmt = (
@@ -1498,7 +1474,7 @@ async def download_template(
 
     # Rights root: if template is forked, evaluate rights against the root template (F-13 / S-21)
     root_template = template
-    if getattr(template, "forked_from_template_id", None):
+    if getattr(template, "forked_from_template_id", None) and not template.is_studio_listing:
         root_template = await template_repo.get_by_id(template.forked_from_template_id)
         if not root_template and not (current_user.role in (UserRole.ADMIN, UserRole.SUPER_ADMIN)):
             raise HTTPException(status_code=403, detail="Root template no longer exists")
@@ -1511,7 +1487,7 @@ async def download_template(
 
     # Check if user has an active completed purchase for this template or root template
     template_ids_to_check = [template.id]
-    if getattr(template, "forked_from_template_id", None):
+    if getattr(template, "forked_from_template_id", None) and not template.is_studio_listing:
         template_ids_to_check.append(template.forked_from_template_id)
 
     purchase_stmt = (
@@ -1618,7 +1594,7 @@ async def render_live_template_preview(
     # A fork is editable, but its preview rights continue to come from the
     # original template. Public previews are intentionally retained.
     root_template = template
-    if getattr(template, "forked_from_template_id", None):
+    if getattr(template, "forked_from_template_id", None) and not template.is_studio_listing:
         root_template = await db.get(Template, template.forked_from_template_id) or template
 
     role = current_user.role.value if current_user and hasattr(current_user.role, "value") else (str(current_user.role) if current_user else "")

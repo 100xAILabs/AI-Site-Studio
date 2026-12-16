@@ -304,6 +304,20 @@ class Settings(BaseSettings):
     # Keep False in real dev/prod so fake/mock/demo payments are never used.
     ALLOW_MOCK_PAYMENTS: bool = False
 
+    @model_validator(mode="after")
+    def isolate_payment_modes(self) -> "Settings":
+        """Disable only the mismatched gateway. Never rewrite stored credentials."""
+        production = self.ENVIRONMENT.lower() in ("production", "prod")
+        wrong_mode = "_test_" if production else "_live_"
+        if wrong_mode in self.STRIPE_SECRET_KEY or wrong_mode in self.STRIPE_PUBLISHABLE_KEY:
+            self.STRIPE_SECRET_KEY = self.STRIPE_PUBLISHABLE_KEY = ""
+            self.STRIPE_WEBHOOK_SECRET = self.STRIPE_CONNECT_WEBHOOK_SECRET = ""
+        if wrong_mode in self.RAZORPAY_KEY_ID:
+            self.RAZORPAY_KEY_ID = self.RAZORPAY_KEY_SECRET = self.RAZORPAY_WEBHOOK_SECRET = ""
+        if production:
+            self.ALLOW_MOCK_PAYMENTS = False
+        return self
+
     # -- UPI Direct Payment ----------------------------------------------------
     UPI_MERCHANT_VPA: str = ""
     UPI_MERCHANT_NAME: str = "AI Site Studio"
@@ -324,11 +338,9 @@ class Settings(BaseSettings):
     TWILIO_AUTH_TOKEN: str = ""
     TWILIO_FROM_NUMBER: str = ""
 
-    # -- CORS ------------------------------------------------------------------
+    # -- Deployment Hosting ----------------------------------------------------
     DEPLOYMENT_PROVIDER: str = "local"
     LOCAL_DEPLOYMENT_ENABLED: bool = False
-    VERCEL_TOKEN: str = ""
-    VERCEL_TEAM_ID: str = ""
 
     # -- Dual Oracle Cloud Workload Isolation (Mine vs Users) ------------------
     # "local" for dev / single server; "remote_oracle" when running separate user workload server

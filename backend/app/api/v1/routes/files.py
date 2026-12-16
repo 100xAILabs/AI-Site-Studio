@@ -129,7 +129,7 @@ async def get_stored_file(
                         )
                         matched_template = t_match_res.scalar_one_or_none()
                         target_tmpl_ids = [file_uuid]
-                        if matched_template and getattr(matched_template, "forked_from_template_id", None):
+                        if matched_template and getattr(matched_template, "forked_from_template_id", None) and not matched_template.is_studio_listing:
                             target_tmpl_ids.append(matched_template.forked_from_template_id)
 
                         # 2b. Check if buyer purchased this template or root template, or template is free
@@ -168,8 +168,16 @@ async def get_stored_file(
                     except Exception as auth_err:
                         pass
         else:
-            # Non-zip files (thumbnails, preview images, developer avatars, etc.) are public
-            authorized = True
+            norm_key = str(getattr(stored_file, "storage_key", "") or "").replace("\\", "/").lstrip("/").lower()
+            is_private_key = norm_key.startswith(("private/", "invoices/", "receipts/", "documents/", "backups/", "exports/"))
+            if is_private_key:
+                if current_user is not None:
+                    role_val = current_user.role.value if hasattr(current_user.role, "value") else str(current_user.role)
+                    if str(role_val).lower() in ("admin", "super_admin"):
+                        authorized = True
+            else:
+                # Non-zip public assets (thumbnails, preview images, developer avatars, etc.)
+                authorized = True
 
     if not authorized:
         raise HTTPException(
@@ -254,7 +262,7 @@ async def get_stored_file(
                 matched_order = None
                 if matched_template and current_user:
                     entitlement_template_ids = [matched_template.id]
-                    if getattr(matched_template, "forked_from_template_id", None):
+                    if getattr(matched_template, "forked_from_template_id", None) and not matched_template.is_studio_listing:
                         entitlement_template_ids.append(matched_template.forked_from_template_id)
                     oi_stmt = (
                         select(Order, OrderItem)

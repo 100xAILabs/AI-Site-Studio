@@ -77,6 +77,10 @@ yarn-error.log*
 *.db
 *.sqlite
 *.sqlite3
+*.dump
+*.sql.gz
+backups/
+**/backups/
 
 # ==================== Docker ====================
 .docker/

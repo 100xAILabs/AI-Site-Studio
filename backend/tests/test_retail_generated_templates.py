@@ -1,7 +1,7 @@
 """
 Tests for Extreme Plan retailing requirements:
 - Only Extreme Plan users can retail website templates.
-- Only Site Studio AI-generated websites (origin 'studio' or 'custom_draft') can be retailed.
+- Only original projects from completed Studio builds can be retailed.
 - Non-extreme users are forbidden (403).
 - Manual uploads cannot be retailed (400).
 - Users can only retail templates they own (403).
@@ -70,7 +70,19 @@ async def test_retail_enforcement_matrix(client: AsyncClient, db: AsyncSession):
         template_origin="studio",
         tags=["studio-project", "ai-generated", "saas"],
     )
+    from app.models.stored_file import StoredFile
+    package = StoredFile(storage_key="studio-projects/sample.zip", original_filename="sample.zip",
+                         content_type="application/zip", data=b"fixture", size=7)
+    db.add(package)
+    await db.flush()
+    generated_template.download_assets = {"zip": f"/api/v1/files/{package.id}"}
+    generated_template.is_marketplace = False
     db.add(generated_template)
+    await db.flush()
+    from app.models.studio_build import StudioBuild
+    db.add(StudioBuild(user_id=extreme_user.id, template_id=generated_template.id,
+                       status="completed", title="Original", initial_prompt="Generate a site",
+                       category="Business", site_type="SaaS"))
 
     # 5. Create a manual upload template owned by extreme user
     manual_template = Template(
@@ -87,6 +99,7 @@ async def test_retail_enforcement_matrix(client: AsyncClient, db: AsyncSession):
         template_origin="manual_zip",
         tags=["uploaded", "zip"],
     )
+    manual_template.tags = ["studio-project", "ai-generated"]
     db.add(manual_template)
 
     # 6. Create a template owned by another user
@@ -154,6 +167,63 @@ async def test_retail_enforcement_matrix(client: AsyncClient, db: AsyncSession):
     )
     assert res_other.status_code == 403
     assert "You can only retail websites created under your own account" in res_other.json()["detail"]
+
+    manual_template.template_origin = "custom_draft"
+    manual_template.forked_from_template_id = generated_template.id
+    manual_template.is_marketplace = False
+    await db.commit()
+    for url, body in [
+        ("/api/v1/templates/retail", {"template_id": str(manual_template.id), "retail_price": 39.99,
+                                      "title": "Private edits", "category_id": str(category.id)}),
+        (f"/api/v1/templates/{manual_template.id}/submit-review", {}),
+    ]:
+        response = await client.post(url, json=body, headers=extreme_headers)
+        assert response.status_code == 400, response.text
+
+    manual_template.forked_from_template_id = None
+    await db.commit()
+
+    # A saved edited version of the seller's own generation can be sold separately.
+    from app.services.template_service import create_or_get_buyer_draft_copy
+    edited = await create_or_get_buyer_draft_copy(db, extreme_user.id, generated_template)
+    edited.status = TemplateStatus.REJECTED  # Legacy Studio projects remain sellable.
+    await db.commit()
+    edited_id = str(edited.id)
+    own_projects = await client.get("/api/v1/templates/my-templates", headers=extreme_headers)
+    projects = {item["id"]: item for item in own_projects.json()}
+    assert projects[edited_id]["studio_kind"] == "edited"
+    assert projects[edited_id]["can_retail"] is True
+    assert projects[str(generated_template.id)]["studio_kind"] == "raw"
+    edited_sale = await client.post("/api/v1/templates/retail", json={
+        "template_id": edited_id, "retail_price": 25, "title": "Edited generated site",
+        "category_id": str(category.id),
+    }, headers=extreme_headers)
+    assert edited_sale.status_code == 200, edited_sale.text
+    assert edited_sale.json()["studio_kind"] == "edited"
+    assert generated_template.status == TemplateStatus.DRAFT
+    assert (await client.get(f"/api/v1/templates/{edited_id}")).status_code == 200
+    from app.services.template_rights import source_rights, rights_root
+    assert (await rights_root(db, edited)).id == edited.id
+    assert not (await source_rights(db, free_user, edited))[0]
+    order = await client.post("/api/v1/orders", json={
+        "items": [{"template_id": edited_id}], "marketplace_cart_checkout": True,
+    }, headers=free_headers)
+    assert order.status_code in (200, 201), order.text
+    from app.models.order import Order, OrderStatus
+    placed_order = await db.get(Order, uuid.UUID(order.json()["id"]))
+    placed_order.status = OrderStatus.COMPLETED
+    await db.commit()
+    assert (await source_rights(db, free_user, edited))[0]
+    assert not (await source_rights(db, free_user, generated_template))[0]
+    # A buyer cannot re-sell a copy of someone else's generation.
+    buyer_copy = await create_or_get_buyer_draft_copy(db, free_user.id, edited)
+    from app.services.studio_catalog import generated_project_kind
+    assert await generated_project_kind(db, buyer_copy, free_user.id) is None
+    # Edits after publishing still create a separate private project.
+    next_edit = await create_or_get_buyer_draft_copy(db, extreme_user.id, edited)
+    assert next_edit.id != edited.id
+    assert not next_edit.is_marketplace
+    assert await generated_project_kind(db, next_edit, extreme_user.id) == "edited"
 
     # --- TEST 4: Extreme User retails their own AI-generated website -> 200 OK ---
     res_success = await client.post(

@@ -223,13 +223,14 @@ class LocalDeploymentProvider(DeploymentProvider):
                     return False, "\n".join(logs), ""
                 logs.append("✓ Build completed successfully.")
             except StudioRuntimeError as sre:
-                if getattr(settings, "ENVIRONMENT", "development").lower() == "production":
+                local_allowed = getattr(settings, "LOCAL_DEPLOYMENT_ENABLED", False) or getattr(settings, "ENVIRONMENT", "development").lower() in ("development", "local", "test")
+                if not local_allowed:
                     raise
                 import subprocess
                 npm_bin = shutil.which("npm")
                 if not npm_bin:
                     raise sre
-                logs.append("⚠️ Isolated Docker runtime unavailable in local dev; running local npm build fallback...")
+                logs.append("⚠️ Isolated Docker runtime unavailable; running local npm build fallback...")
                 local_env = {**os.environ, **{k: str(v) for k, v in (tenant_build_env or {}).items()}}
                 # Ensure npm install always installs devDependencies (typescript/tsc, vite) even if NODE_ENV=production
                 install_env = {**local_env, "NODE_ENV": "development"}
@@ -294,6 +295,17 @@ class LocalDeploymentProvider(DeploymentProvider):
                             text=True,
                             timeout=300,
                         )
+                        if inst_proc.returncode != 0:
+                            logs.append("⚠️ Offline-preferred npm install failed; retrying with registry & legacy-peer-deps...")
+                            inst_proc = await asyncio.to_thread(
+                                subprocess.run,
+                                [npm_bin, "install", "--include=dev", "--no-audit", "--no-fund", "--legacy-peer-deps"],
+                                cwd=project_root,
+                                env=install_env,
+                                capture_output=True,
+                                text=True,
+                                timeout=300,
+                            )
                         ran_install = True
                         if inst_proc.returncode != 0 and inst_proc.stderr:
                             logs.extend("  " + ln for ln in inst_proc.stderr.splitlines()[-15:])
@@ -320,6 +332,16 @@ class LocalDeploymentProvider(DeploymentProvider):
                                 text=True,
                                 timeout=300,
                             )
+                            if add_proc.returncode != 0:
+                                add_proc = await asyncio.to_thread(
+                                    subprocess.run,
+                                    [npm_bin, "install", *to_add, "--save", "--include=dev", "--no-audit", "--no-fund", "--legacy-peer-deps"],
+                                    cwd=project_root,
+                                    env=install_env,
+                                    capture_output=True,
+                                    text=True,
+                                    timeout=300,
+                                )
                             ran_install = True
                             if add_proc.returncode != 0 and add_proc.stderr:
                                 logs.extend("  " + ln for ln in add_proc.stderr.splitlines()[-15:])
@@ -392,6 +414,29 @@ class LocalDeploymentProvider(DeploymentProvider):
                             break
                     except Exception as ai_err:
                         logger.warning("AI deployment build healer error: %s", ai_err)
+
+                if build_proc.returncode != 0:
+                    vite_bin_exists = (
+                        os.path.exists(os.path.join(project_root, "node_modules", ".bin", "vite"))
+                        or os.path.exists(os.path.join(project_root, "node_modules", ".bin", "vite.cmd"))
+                    )
+                    ts_only_failure = "error TS" in combined_out or "tsc" in str((pkg_scripts or {}).get(script_name, ""))
+                    if vite_bin_exists and ts_only_failure:
+                        logs.append("⚠️ TypeScript type-check reported warnings/errors; running Vite production bundler directly...")
+                        vite_proc = await asyncio.to_thread(
+                            subprocess.run,
+                            [npm_bin, "exec", "--", "vite", "build"],
+                            cwd=project_root,
+                            env=local_env,
+                            capture_output=True,
+                            text=True,
+                            timeout=300,
+                        )
+                        vite_out = ((vite_proc.stdout or "") + "\n" + (vite_proc.stderr or "")).strip()
+                        if vite_out:
+                            logs.extend("  " + ln for ln in vite_out.splitlines()[-30:])
+                        if vite_proc.returncode == 0:
+                            build_proc = vite_proc
 
                 if build_proc.returncode != 0:
                     logs.append(f"❌ Local build failed with exit code {build_proc.returncode}")

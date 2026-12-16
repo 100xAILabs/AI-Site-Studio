@@ -28,6 +28,8 @@ build/
 # Local data and temp storage
 .cache/
 pgsql/
+backups/
+*.dump
 qdrant_storage/
 qdrant_test/
 scratch/

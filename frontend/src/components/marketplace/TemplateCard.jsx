@@ -66,7 +66,7 @@ export default function TemplateCard({
 
   const effectivePrice = Number(template.price) > 0 ? Number(template.price) : 49;
   const templateSlug = template.slug || template.id;
-  const effectiveCreatorSlug = creatorSlug || template.seller?.creator_store_slug || template.seller?.store_slug;
+  const effectiveCreatorSlug = creatorSlug;
   const targetLink = effectiveCreatorSlug
     ? `/creator/${effectiveCreatorSlug}/template/${templateSlug}`
     : `/marketplace/${templateSlug}`;
@@ -87,7 +87,7 @@ export default function TemplateCard({
       framework: template.framework || "React 19 + Tailwind",
       licenseType: "regular",
       seller_id: template.seller_id,
-      creator_slug: creatorSlug || effectiveCreatorSlug || template.seller?.creator_store_slug,
+      creator_slug: creatorSlug,
       creator_brand_name: template.seller?.creator_brand_name || template.developer_name,
     });
   };
@@ -181,6 +181,7 @@ export default function TemplateCard({
 
             {/* Badges */}
             <div className="card-badge-list">
+              {template.studio_kind && <span className="card-badge-item">{template.studio_kind === "edited" ? "Edited" : "Raw template"}</span>}
               {isPurchased && (
                 <span className="card-badge-item purchased">
                   ✓ Purchased

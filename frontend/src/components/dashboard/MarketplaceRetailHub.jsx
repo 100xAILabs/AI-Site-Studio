@@ -20,18 +20,8 @@ import Link from "@/components/Link";
 
 import { API_BASE } from "@/lib/apiBase";
 
-export const isStudioProjectItem = (item) => {
-  if (!item) return false;
-  const origin = item.template_origin || "";
-  if (
-    origin === "studio" ||
-    origin === "custom_draft" ||
-    (Array.isArray(item.tags) && (item.tags.includes("studio-project") || item.tags.includes("ai-generated")))
-  ) {
-    return true;
-  }
-  return false;
-};
+export const isStudioProjectItem = (item) =>
+  Boolean(item?.can_retail);
 
 export default function MarketplaceRetailHub({
   user,
@@ -114,7 +104,8 @@ export default function MarketplaceRetailHub({
             <span>Exclusive Extreme Plan Privilege</span>
           </div>
           <div className="max-w-xl mx-auto space-y-2">
-            <h4 className="text-xl font-extrabold text-foreground">
+            <p className="text-xs font-semibold">{item.studio_kind === "edited" ? "Edited" : "Raw template"}</p>
+                  <h4 className="text-xl font-extrabold text-foreground">
               Turn Your AI-Generated Websites Into Commercial Products
             </h4>
             <p className="text-xs text-muted-foreground leading-relaxed">
@@ -216,6 +207,7 @@ export default function MarketplaceRetailHub({
                     </span>
                   </div>
                   <div>
+                    <p className="text-xs font-semibold">{item.studio_kind === "edited" ? "Edited" : "Raw template"}</p>
                     <h5 className="font-bold text-sm text-foreground truncate" title={item.title}>
                       {item.title || "Untitled Generated Site"}
                     </h5>

@@ -5,6 +5,7 @@ OAuth code exchange with session binding, and zero tokens in URLs.
 """
 
 import uuid
+from urllib.parse import parse_qs, urlsplit
 import json
 import pytest
 from httpx import AsyncClient
@@ -157,11 +158,18 @@ async def test_exchange_requires_session_binding(client: AsyncClient, db: AsyncS
 
 
 @pytest.mark.asyncio
-async def test_oauth_callback_has_no_token_in_url(client: AsyncClient, db: AsyncSession, monkeypatch):
+@pytest.mark.parametrize("use_redis", [True, False])
+async def test_oauth_callback_single_use(client: AsyncClient, db: AsyncSession, monkeypatch, use_redis):
     """
     OAuth callback must redirect to frontend with code= and NEVER with token= in the URL.
     """
     from app.api.v1.routes.auth import oauth
+
+    if not use_redis:
+        async def no_redis():
+            return None
+
+        monkeypatch.setattr("app.core.redis.get_redis", no_redis)
 
     user = User(
         email="oauth_url_leak_test@example.com",
@@ -196,6 +204,22 @@ async def test_oauth_callback_has_no_token_in_url(client: AsyncClient, db: Async
     assert "code=" in loc
     # MUST NOT contain token=
     assert "token=" not in loc
+
+    code = parse_qs(urlsplit(loc).query)["code"][0]
+    original_session = client.cookies.get("aisitestudio_session")
+    exchange = "/api/v1/auth/exchange"
+    result = await client.post(exchange, json={"code": code})
+    assert result.status_code == 200, result.text
+    assert result.json()["access_token"]
+    assert result.json()["user"]["email"] == user.email
+    assert result.cookies.get("refresh_token")
+
+    # Even with the original signed session, the code must already be gone.
+    client.cookies.clear()
+    client.cookies.set("aisitestudio_session", original_session)
+    replay = await client.post(exchange, json={"code": code})
+    assert replay.status_code == 400
+    assert "refresh_token" not in replay.cookies
 
 
 @pytest.mark.asyncio

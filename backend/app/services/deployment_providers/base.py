@@ -19,7 +19,7 @@ class DeploymentTarget(str, Enum):
 class DeploymentProvider(ABC):
     """
     Abstract interface for hosting and building isolated tenant websites.
-    Implementations: LocalDeploymentProvider, DockerDeploymentProvider, VercelDeploymentProvider.
+    Implementations: LocalDeploymentProvider, DockerDeploymentProvider.
     """
 
     def detect_target(self, source_path: str) -> DeploymentTarget:

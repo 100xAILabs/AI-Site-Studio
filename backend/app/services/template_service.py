@@ -480,10 +480,12 @@ class TemplateService:
         # 2. Clean up associated stored ZIP / file assets
         try:
             from app.core.storage import storage
-            if template.download_assets and isinstance(template.download_assets, dict):
-                for asset_url in template.download_assets.values():
-                    if isinstance(asset_url, str):
-                        await storage.delete_file(self.db, asset_url)
+            # Until the first edit a private draft may point at its parent's original ZIP.
+            parent = await self.db.get(Template, template.forked_from_template_id) if template.forked_from_template_id else None
+            shared = set((parent.download_assets or {}).values()) if parent else set()
+            for asset_url in set((template.download_assets or {}).values()) - shared:
+                if isinstance(asset_url, str):
+                    await storage.delete_file(self.db, asset_url)
         except Exception:
             pass
 
@@ -599,30 +601,27 @@ async def create_or_get_buyer_draft_copy(
     2. The original marketplace template remains completely untouched and pristine.
     3. When the buyer opens the editor, it directly accesses their own database copy.
     """
-    from sqlalchemy import select, or_
+    from sqlalchemy import select
     from app.core.local_project_manager import local_project_manager
 
-    slug_base = (marketplace_template.slug or "template").split("-custom-")[0].split("-draft-")[0].split("-user-")[0]
-    ed_res = await db.execute(
-        select(Template).where(
-            Template.seller_id == buyer_id,
-            Template.status == TemplateStatus.DRAFT,
-            or_(
-                Template.forked_from_template_id == marketplace_template.id,
-                Template.slug.like(f"{slug_base}-draft-%"),
-                Template.slug.like(f"{slug_base}-user-%")
-            )
-        )
-    )
-    existing_draft = ed_res.scalars().first()
+    # Match by immutable parent ID, not similar slugs or names.
+    existing_draft = await db.scalar(select(Template).where(
+        Template.seller_id == buyer_id,
+        Template.status == TemplateStatus.DRAFT,
+        Template.template_origin == "custom_draft",
+        Template.is_marketplace.is_(False),
+        Template.is_deleted.is_(False),
+        Template.forked_from_template_id == marketplace_template.id,
+    ).order_by(Template.updated_at.desc()).limit(1))
     if existing_draft:
+        existing_draft._new_private_copy = False
         return existing_draft
 
-    new_slug = f"{slug_base}-user-{buyer_id.hex[:6]}-{uuid.uuid4().hex[:6]}"
-    new_title = f"{marketplace_template.title} (My Project)"
-    clean_tags = [t for t in (marketplace_template.tags or []) if t != "studio-project"]
-    if "customized-draft" not in clean_tags:
-        clean_tags.append("customized-draft")
+    slug_base = (marketplace_template.slug or "template")[:155]
+    new_slug = f"{slug_base}-draft-{uuid.uuid4().hex}"
+    new_title = f"{marketplace_template.title[:235]} (My Project)"
+    reserved = {"studio-project", "ai-generated", "retailed", "extreme-creator", "customized-draft"}
+    clean_tags = [t for t in (marketplace_template.tags or []) if t not in reserved] + ["customized-draft"]
 
     new_template = Template(
         title=new_title,
@@ -640,7 +639,8 @@ async def create_or_get_buyer_draft_copy(
         forked_from_template_id=marketplace_template.id,
         seller_id=buyer_id,
         thumbnail_url=marketplace_template.thumbnail_url,
-        preview_url=marketplace_template.preview_url,
+        preview_url=None,
+        changelog={"plan": (marketplace_template.changelog or {}).get("plan", {})} if buyer_id == marketplace_template.seller_id else {},
         tags=clean_tags,
         framework=marketplace_template.framework,
         pages_count=marketplace_template.pages_count,
@@ -659,6 +659,7 @@ async def create_or_get_buyer_draft_copy(
     )
     db.add(new_template)
     await db.flush()
+    new_template._new_private_copy = True
 
     try:
         local_project_manager.clone_project(

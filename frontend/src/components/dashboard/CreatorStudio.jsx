@@ -42,22 +42,13 @@ import {
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 import { api } from "@/lib/api";
+import { resolveImageSrc } from "@/components/Image";
 import Link from "@/components/Link";
 import RetailTemplateModal from "@/components/modals/RetailTemplateModal";
 import "./CreatorStudio.css";
 
-export const isStudioProjectItem = (item) => {
-  if (!item) return false;
-  const origin = item.template_origin || "";
-  if (
-    origin === "studio" ||
-    origin === "custom_draft" ||
-    (Array.isArray(item.tags) && (item.tags.includes("studio-project") || item.tags.includes("ai-generated")))
-  ) {
-    return true;
-  }
-  return false;
-};
+export const isStudioProjectItem = (item) =>
+  Boolean(item?.can_retail);
 
 export default function CreatorStudio({
   user,
@@ -77,6 +68,7 @@ export default function CreatorStudio({
 
   const [activeTab, setActiveTab] = useState(initialTab);
   const [templateFilter, setTemplateFilter] = useState("all");
+  const [addTemplateFilter, setAddTemplateFilter] = useState("all");
   const [templateSearch, setTemplateSearch] = useState("");
   const [selectedTemplateForRetail, setSelectedTemplateForRetail] = useState(null);
   const [isRetailModalOpen, setIsRetailModalOpen] = useState(false);
@@ -271,8 +263,8 @@ export default function CreatorStudio({
       const status = String(t.status || "").toLowerCase();
       if (templateFilter === "published" && status !== "published") return false;
       if (templateFilter === "review" && !["submitted", "under_review"].includes(status)) return false;
-      if (templateFilter === "rejected" && status !== "rejected") return false;
-      if (templateFilter === "draft" && status !== "draft") return false;
+      if (templateFilter === "raw template" && t.studio_kind !== "raw") return false;
+      if (templateFilter === "edited" && t.studio_kind !== "edited") return false;
 
       if (templateSearch.trim()) {
         const q = templateSearch.toLowerCase();
@@ -986,7 +978,7 @@ export default function CreatorStudio({
           <div className="cs-card-header">
             <div>
               <h3 className="cs-card-title">My Template Listings</h3>
-              <p className="cs-card-desc">Review your published, pending review, and draft websites</p>
+              <p className="cs-card-desc">Browse your raw templates and edited projects</p>
             </div>
 
             <button
@@ -1002,7 +994,7 @@ export default function CreatorStudio({
           {/* Filters & Search */}
           <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2">
             <div className="flex items-center gap-1.5 overflow-x-auto w-full sm:w-auto pb-1 sm:pb-0">
-              {["all", "published", "review", "draft", "rejected"].map((flt) => (
+              {["all", "raw template", "edited", "published"].map((flt) => (
                 <button
                   key={flt}
                   type="button"
@@ -1061,9 +1053,9 @@ export default function CreatorStudio({
                         <div className="absolute top-2 right-2">
                           {isPublished && <span className="cs-badge cs-badge-success">Published</span>}
                           {isUnderReview && <span className="cs-badge cs-badge-warning">Under Review</span>}
-                          {isRejected && <span className="cs-badge cs-badge-danger">Rejected</span>}
-                          {!isPublished && !isUnderReview && !isRejected && (
-                            <span className="cs-badge cs-badge-neutral">Draft</span>
+                          {t.studio_kind && <span className="cs-badge cs-badge-neutral">{t.studio_kind === "edited" ? "Edited" : "Raw template"}</span>}
+                          {!t.studio_kind && !isPublished && !isUnderReview && (
+                            <span className="cs-badge cs-badge-neutral">Unlisted</span>
                           )}
                         </div>
                       </div>
@@ -1101,7 +1093,7 @@ export default function CreatorStudio({
                           </button>
                         )}
 
-                        {isRejected && (
+                        {isRejected && t.template_origin === "studio" && (
                           <button
                             type="button"
                             onClick={() => resubmitMutation.mutate(t.id)}
@@ -1112,7 +1104,7 @@ export default function CreatorStudio({
                           </button>
                         )}
 
-                        {!t.is_marketplace && (
+                        {isStudioProjectItem(t) && (
                           <button
                             type="button"
                             onClick={() => handleSellOrRetailTrigger(t)}
@@ -1149,12 +1141,12 @@ export default function CreatorStudio({
             </Link>
           </div>
 
-          {readyToRetail.length === 0 ? (
+          {myTemplates.length === 0 ? (
             <div className="py-12 text-center flex flex-col items-center gap-3">
               <div className="w-12 h-12 rounded-2xl bg-secondary/40 flex items-center justify-center">
                 <Globe className="w-6 h-6 text-muted-foreground" />
               </div>
-              <h4 className="font-bold text-sm text-foreground">No un-retailed websites available</h4>
+              <h4 className="font-bold text-sm text-foreground">No templates available yet</h4>
               <p className="text-xs text-muted-foreground max-w-md">
                 Generate a custom website in AI Site Studio first. Once your website is generated, it will immediately
                 appear here ready to be retailed.
@@ -1165,50 +1157,118 @@ export default function CreatorStudio({
               </Link>
             </div>
           ) : (
-            <div className="space-y-4">
-              <p className="text-xs text-muted-foreground">
-                Select one of your AI-generated websites below to customize its title, price, category, and submit for
-                marketplace review:
-              </p>
+            (() => {
+              const getKind = (item) =>
+                item.studio_kind === "edited" ||
+                Boolean(item.forked_from_template_id) ||
+                item.template_origin === "custom_draft" ||
+                String(item.title || "").includes("(Customized)") ||
+                String(item.slug || "").includes("-custom-")
+                  ? "edited"
+                  : "raw";
+              const rawCount = myTemplates.filter((item) => getKind(item) === "raw").length;
+              const editedCount = myTemplates.filter((item) => getKind(item) === "edited").length;
+              const visibleTemplates =
+                addTemplateFilter === "all"
+                  ? myTemplates
+                  : myTemplates.filter((item) => getKind(item) === addTemplateFilter);
 
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                {readyToRetail.map((item) => (
-                  <div
-                    key={item.id}
-                    className="cs-item-card group"
-                  >
-                    <div>
-                      <div className="relative aspect-video rounded-lg overflow-hidden bg-secondary/30 mb-3 border border-border/20">
-                        {item.thumbnail_url ? (
-                          <img src={item.thumbnail_url} alt={item.title} className="w-full h-full object-cover" />
-                        ) : (
-                          <div className="w-full h-full flex items-center justify-center text-muted-foreground">
-                            <Sparkles className="w-8 h-8 opacity-40 text-[#f94406]" />
-                          </div>
-                        )}
-                        <span className="absolute top-2 left-2 cs-badge cs-badge-info">
-                          AI Generated
-                        </span>
-                      </div>
-
-                      <h4 className="font-bold text-sm text-foreground truncate">{item.title}</h4>
-                      <p className="text-xs text-muted-foreground line-clamp-2 mt-1">
-                        {item.short_description || "Turnkey AI-generated website ready for production deployment."}
-                      </p>
+              return (
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <p className="text-xs text-muted-foreground">
+                      Showing {visibleTemplates.length} of {myTemplates.length} templates. Retail or deploy any raw or edited version:
+                    </p>
+                    <div className="flex items-center gap-1.5">
+                      {[
+                        { id: "all", label: `All (${myTemplates.length})` },
+                        { id: "raw", label: `Raw Generated (${rawCount})` },
+                        { id: "edited", label: `Preview Edited (${editedCount})` },
+                      ].map((tab) => (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={() => setAddTemplateFilter(tab.id)}
+                          className={`cs-filter-pill ${addTemplateFilter === tab.id ? "active" : ""}`}
+                        >
+                          {tab.label}
+                        </button>
+                      ))}
                     </div>
-
-                    <button
-                      type="button"
-                      onClick={() => handleSellOrRetailTrigger(item)}
-                      className="cs-btn-primary w-full justify-center text-xs py-2 mt-2"
-                    >
-                      <Tag className="w-3.5 h-3.5" />
-                      <span>Configure &amp; Retail</span>
-                    </button>
                   </div>
-                ))}
-              </div>
-            </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                    {visibleTemplates.map((item) => {
+                      const kind = getKind(item);
+                      const statusStr = String(item.status || "").toLowerCase();
+                      const isPublished = statusStr === "published";
+                      const statusBadge = isPublished
+                        ? item.is_marketplace
+                          ? "Marketplace"
+                          : "Storefront"
+                        : ["submitted", "under_review"].includes(statusStr)
+                          ? "In Review"
+                          : null;
+                      const thumbSrc = resolveImageSrc(item.thumbnail_url);
+
+                      return (
+                        <div
+                          key={item.id}
+                          className="cs-item-card group"
+                        >
+                          <div>
+                            <div className="relative aspect-video rounded-lg overflow-hidden bg-secondary/30 mb-3 border border-border/20">
+                              {thumbSrc ? (
+                                <img src={thumbSrc} alt={item.title} className="w-full h-full object-cover" />
+                              ) : (
+                                <div className="w-full h-full flex items-center justify-center text-muted-foreground">
+                                  <Sparkles className="w-8 h-8 opacity-40 text-[#f94406]" />
+                                </div>
+                              )}
+                              <div className="absolute top-2 left-2 flex items-center gap-1.5">
+                                <span className={`cs-badge ${kind === "edited" ? "cs-badge-warning" : "cs-badge-info"}`}>
+                                  {kind === "edited" ? "Preview Edited" : "Raw Generated"}
+                                </span>
+                                {statusBadge && (
+                                  <span className="cs-badge cs-badge-success">
+                                    {statusBadge}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+
+                            <h4 className="font-bold text-sm text-foreground truncate">{item.title}</h4>
+                            <p className="text-xs text-muted-foreground line-clamp-2 mt-1">
+                              {item.short_description || "Turnkey AI-generated website ready for production deployment."}
+                            </p>
+                          </div>
+
+                          <div className="flex items-center gap-2 mt-3">
+                            <button
+                              type="button"
+                              onClick={() => handleSellOrRetailTrigger(item)}
+                              className="cs-btn-primary flex-1 justify-center text-xs py-2"
+                            >
+                              <Tag className="w-3.5 h-3.5" />
+                              <span>{item.is_marketplace ? "Edit & Re-publish" : "Configure & Retail"}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => navigate(`/studio/deploy?template=${item.id}`)}
+                              className="cs-btn-secondary justify-center text-xs py-2 px-3"
+                              title="Deploy this template"
+                            >
+                              <Zap className="w-3.5 h-3.5" />
+                              <span>Deploy</span>
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })()
           )}
         </div>
       )}

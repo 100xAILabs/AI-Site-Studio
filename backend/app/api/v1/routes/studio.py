@@ -688,6 +688,10 @@ async def iterate_studio_build(
     if not template:
         raise HTTPException(status_code=404, detail="Generated project template not found.")
 
+    from app.services.template_service import create_or_get_buyer_draft_copy
+    original = template
+    template = await create_or_get_buyer_draft_copy(db, current_user.id, original)
+
     # Load conversation history for context
     messages_result = await db.execute(
         select(StudioBuildMessage)
@@ -703,6 +707,7 @@ async def iterate_studio_build(
     # Reconstruct the current files from the stored ZIP
     from app.core.storage import storage
     current_files: dict[str, str] = {}
+    preserved_files: dict[str, bytes] = {}
     download_assets = template.download_assets or {}
     zip_url = download_assets.get("zip") or download_assets.get("html") or ""
 
@@ -718,15 +723,15 @@ async def iterate_studio_build(
                     zip_bytes, _, _ = stored
                     with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
                         for name in zf.namelist():
-                            if any(name.endswith(ext) for ext in (
-                                ".html", ".css", ".js", ".ts", ".tsx", ".jsx",
-                                ".py", ".md", ".json", ".txt", ".env",
-                                ".toml", ".yaml", ".yml", ".ini",
-                            )):
+                            data = zf.read(name)
+                            if name.endswith((".html", ".css", ".js", ".ts", ".tsx", ".jsx", ".vue",
+                                              ".py", ".md", ".json", ".txt", ".toml", ".yaml", ".yml", ".ini")):
                                 try:
-                                    current_files[name] = zf.read(name).decode("utf-8", errors="replace")
-                                except Exception:
+                                    current_files[name] = data.decode("utf-8")
+                                    continue
+                                except UnicodeDecodeError:
                                     pass
+                            preserved_files[name] = data
         except Exception as load_exc:
             raise HTTPException(status_code=500, detail=f"Could not load existing project files: {load_exc}")
 
@@ -735,7 +740,7 @@ async def iterate_studio_build(
 
     architecture = {}
     try:
-        changelog = template.changelog or {}
+        changelog = original.changelog or {}
         architecture = changelog.get("architecture", {})
     except Exception:
         pass
@@ -762,7 +767,9 @@ async def iterate_studio_build(
                     changed_count += 1
                     yield f"data: {_json.dumps({'type': 'file_updated', 'path': fpath, 'chars': len(new_content)}, ensure_ascii=False)}\n\n"
                 elif action == "delete":
-                    current_files.pop(fpath, None)
+                    if fpath in current_files:
+                        del current_files[fpath]
+                        changed_count += 1
                     yield f"data: {_json.dumps({'type': 'file_deleted', 'path': fpath}, ensure_ascii=False)}\n\n"
         except Exception as iter_exc:
             yield f"data: {_json.dumps({'type': 'error', 'message': str(iter_exc)[:400]}, ensure_ascii=False)}\n\n"
@@ -777,6 +784,9 @@ async def iterate_studio_build(
         try:
             new_archive = io.BytesIO()
             with zipfile.ZipFile(new_archive, "w", zipfile.ZIP_DEFLATED) as bundle:
+                for path, data in preserved_files.items():
+                    if path not in current_files:
+                        bundle.writestr(path, data)
                 for fpath, content in current_files.items():
                     bundle.writestr(fpath, content.encode("utf-8", errors="replace"))
             new_zip_bytes = new_archive.getvalue()
@@ -795,8 +805,8 @@ async def iterate_studio_build(
             try:
                 from app.core.local_project_manager import local_project_manager
                 local_project_manager.unpack_zip_bytes_to_local(
-                    template_id=build.template_id,
-                    slug=template.slug or str(build.template_id),
+                    template_id=template.id,
+                    slug=template.slug or str(template.id),
                     zip_bytes=new_zip_bytes,
                     title=template.title,
                     is_initial=False,
@@ -830,7 +840,7 @@ async def iterate_studio_build(
             ))
             await db.commit()
 
-            yield f"data: {_json.dumps({'type': 'iterate_complete', 'changed_files': changed_count, 'zip_url': new_zip_url}, ensure_ascii=False)}\n\n"
+            yield f"data: {_json.dumps({'type': 'iterate_complete', 'template_id': str(template.id), 'changed_files': changed_count, 'zip_url': new_zip_url}, ensure_ascii=False)}\n\n"
         except Exception as pack_exc:
             await db.rollback()
             yield f"data: {_json.dumps({'type': 'error', 'message': f'Failed to repackage project: {str(pack_exc)[:300]}'}, ensure_ascii=False)}\n\n"

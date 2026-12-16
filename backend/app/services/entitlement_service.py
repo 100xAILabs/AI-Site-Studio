@@ -11,6 +11,7 @@ The single authoritative backend source of truth for:
 """
 
 import uuid
+from calendar import monthrange
 from datetime import datetime, timezone, timedelta
 from decimal import Decimal
 from typing import Optional, Dict, Any, Tuple, List
@@ -32,11 +33,21 @@ from app.models.hosting_subscription import HostingSubscription
 from app.models.template import Template
 from app.models.subscription import (
     UserSubscription,
+    SubscriptionEvent,
     UsageLedger,
     TrialHistory,
     AutoHealRegistration,
     PromotionalDomainCredit,
 )
+
+
+def as_utc(dt: datetime) -> datetime:
+    return dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def add_months(anchor: datetime, count: int) -> datetime:
+    year, month = divmod(anchor.year * 12 + anchor.month - 1 + count, 12)
+    return anchor.replace(year=year, month=month + 1, day=min(anchor.day, monthrange(year, month + 1)[1]))
 
 
 class EntitlementService:
@@ -73,12 +84,15 @@ class EntitlementService:
                     tier_on_user = "free"
                     user.subscription_tier = "free"
                     user.subscription_status = "expired"
+                    user.auto_renew = False
                     purchased_topups = await self._get_purchased_topup_credits(user.id)
                     user.ai_credits = purchased_topups
                     self.db.add(user)
                     if sub:
                         sub.plan_id = "free"
                         sub.status = "expired"
+                        sub.next_billing_date = None
+                        sub.cancel_at_period_end = False
                         self.db.add(sub)
                     await sync_extreme_seller_templates(self.db, user)
                     await self.db.flush()
@@ -106,12 +120,46 @@ class EntitlementService:
 
         return sub
 
+    async def refresh_annual_allowance(self, user: User, now: Optional[datetime] = None) -> None:
+        """Apply only the latest monthly allowance, even after several idle months."""
+        now = now or datetime.now(timezone.utc)
+        sub = await self.db.scalar(select(UserSubscription).where(
+            UserSubscription.user_id == user.id, UserSubscription.billing_cycle == "annual",
+            UserSubscription.status == "active", UserSubscription.current_period_end > now,
+        ))
+        if not sub or not sub.current_period_start or sub.plan_id not in ("pro", "extreme"):
+            return
+        anchor = as_utc(sub.current_period_start)
+        month = (now.year - anchor.year) * 12 + now.month - anchor.month
+        if now < add_months(anchor, month):
+            month -= 1
+        if not 1 <= month < 12:
+            return
+        key = f"allowance:{sub.id}:{anchor.isoformat()}:{month}"
+        lookup = select(SubscriptionEvent.id).where(SubscriptionEvent.provider_event_id == key)
+        if await self.db.scalar(lookup):
+            return
+        await self.db.refresh(user, with_for_update=True)
+        await self.db.refresh(sub)
+        if (sub.status != "active" or sub.billing_cycle != "annual" or sub.plan_id != user.subscription_tier
+                or as_utc(sub.current_period_start) != anchor or as_utc(sub.current_period_end) <= now
+                or await self.db.scalar(lookup)):
+            return
+        user.ai_credits = PLANS[sub.plan_id]["included_ai_credits"] + max(user.purchased_ai_credits or 0, 0)
+        self.db.add(SubscriptionEvent(
+            provider=sub.payment_provider, provider_event_id=key, provider_event_type="subscription.monthly_allowance",
+            subscription_id=sub.provider_subscription_id, user_id=user.id, status="processed",
+        ))
+        await self.db.flush()
+
     async def get_user_entitlements(self, user: User) -> Dict[str, Any]:
         """
         Calculates and returns complete, authoritative entitlement details for a user.
         Queried by protected API routes and frontend billing dashboards.
         """
         sub = await self.get_or_create_user_subscription(user)
+        if sub.billing_cycle == "annual":
+            await self.refresh_annual_allowance(user)
         plan_id = normalize_plan_id(sub.plan_id)
         now = datetime.now(timezone.utc)
 
@@ -240,6 +288,7 @@ class EntitlementService:
             "current_period_end": sub.current_period_end.isoformat() if sub.current_period_end else None,
             "next_billing_date": sub.next_billing_date.isoformat() if sub.next_billing_date else None,
             "cancel_at_period_end": sub.cancel_at_period_end,
+            "auto_renew": bool(user.auto_renew and sub.provider_subscription_id and not sub.cancel_at_period_end),
             "canceled_at": sub.canceled_at.isoformat() if sub.canceled_at else None,
             # AI Credits
             "ai_credits_available": available_credits,
@@ -766,49 +815,31 @@ EXTREME_PAUSE_REASON = "Paused: Extreme subscription inactive. Reactivate Extrem
 
 
 async def sync_extreme_seller_templates(db: AsyncSession, user: User) -> int:
-    """
-    Block (suspend, never delete) Extreme seller marketplace/storefront templates when
-    their Extreme subscription is inactive/cancelled, and restore them to PUBLISHED
-    when Extreme is reactivated.
-    """
+    """Close storefront-only inventory, retaining previously published marketplace sales."""
     from app.models.template import Template, TemplateStatus
 
-    tier = str(getattr(user, "subscription_tier", "free") or "free").lower()
-    role = str(getattr(user, "role", "") or "").lower()
-    is_extreme = (
-        role in ("admin", "super_admin")
-        or bool(getattr(user, "is_extreme_subscriber", False))
-        or tier in ("extreme", "agency", "enterprise")
-    )
-
+    active = user.can_retail_templates
+    result = await db.execute(select(Template).where(
+        Template.seller_id == user.id,
+        Template.is_deleted.is_(False),
+        Template.status.in_([TemplateStatus.PUBLISHED, TemplateStatus.SUSPENDED]),
+    ))
     changed = 0
-    if not is_extreme:
-        stmt = select(Template).where(
-            Template.seller_id == user.id,
-            Template.is_deleted.is_(False),
-            Template.status == TemplateStatus.PUBLISHED,
-        )
-        res = await db.execute(stmt)
-        for tmpl in res.scalars().all():
-            tags = [str(t).lower() for t in (tmpl.tags or [])]
-            if tmpl.is_marketplace or "retailed" in tags or "extreme-creator" in tags:
-                tmpl.status = TemplateStatus.SUSPENDED
-                tmpl.rejection_reason = EXTREME_PAUSE_REASON
-                db.add(tmpl)
-                changed += 1
-    else:
-        stmt = select(Template).where(
-            Template.seller_id == user.id,
-            Template.is_deleted.is_(False),
-            Template.status == TemplateStatus.SUSPENDED,
-        )
-        res = await db.execute(stmt)
-        for tmpl in res.scalars().all():
-            if str(tmpl.rejection_reason or "").startswith("Paused: Extreme subscription inactive"):
-                tmpl.status = TemplateStatus.PUBLISHED
-                tmpl.rejection_reason = None
-                db.add(tmpl)
-                changed += 1
+    for item in result.scalars():
+        if item.status == TemplateStatus.SUSPENDED:
+            # Never undo a moderation decision.
+            if (item.forked_from_template_id and not item.is_studio_listing) or item.template_origin == "custom_draft":
+                continue
+            if item.rejection_reason != EXTREME_PAUSE_REASON or not (active or item.is_marketplace):
+                continue
+            item.status = TemplateStatus.PUBLISHED
+            item.rejection_reason = None
+        elif not active and not item.is_marketplace:
+            item.status = TemplateStatus.SUSPENDED
+            item.rejection_reason = EXTREME_PAUSE_REASON
+        else:
+            continue
+        changed += 1
 
     if changed:
         await db.flush()

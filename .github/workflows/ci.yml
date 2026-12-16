@@ -49,6 +49,9 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r backend/requirements-dev.txt
 
+      - name: Prepare offline generated-site runtime tests
+        run: docker build -f backend/Dockerfile.generated-runtime -t site-studio-python-runtime:latest backend
+
       - name: Create isolated commerce test database
         env:
           PGPASSWORD: postgrespassword
@@ -58,7 +61,7 @@ jobs:
         working-directory: backend
         env:
           DATABASE_URL: postgresql+asyncpg://postgres:postgrespassword@localhost:5432/ai_site_studio_test
-          COMMERCE_DATABASE_URL: postgresql+asyncpg://postgres:postgrespassword@localhost:5432/ai_site_studio_commerce_test
+          TEST_COMMERCE_DATABASE_URL: postgresql+asyncpg://postgres:postgrespassword@localhost:5432/ai_site_studio_commerce_test
           REDIS_URL: redis://localhost:6379/0
           ENVIRONMENT: test
           SECRET_KEY: test-secret-key-for-continuous-integration-must-be-long-enough-32-chars

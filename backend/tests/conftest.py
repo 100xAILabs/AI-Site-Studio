@@ -3,6 +3,8 @@ from typing import AsyncGenerator, Optional
 
 # Enforce test environment at the top
 os.environ["ENVIRONMENT"] = "test"
+# setup_db drops commerce tables. Never inherit the developer's commerce URL.
+os.environ["COMMERCE_DATABASE_URL"] = os.environ.get("TEST_COMMERCE_DATABASE_URL", "")
 # Never let local .env credentials escape into test requests. Provider tests
 # should opt in with explicit fakes/mocks instead of creating live resources.
 for _external_secret in (
@@ -39,6 +41,9 @@ class FakeRedis:
     async def get(self, key: str) -> Optional[str]:
         return self.store.get(key)
 
+    async def getdel(self, key: str) -> Optional[str]:
+        return self.store.pop(key, None)
+
     async def set(self, key: str, value: str, ex: int = None) -> None:
         self.store[key] = str(value)
 
@@ -64,6 +69,7 @@ app.core.redis.get_redis = mock_get_redis
 app.core.redis.get_redis_client = mock_get_redis
 
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
+from sqlalchemy.pool import NullPool
 from httpx import AsyncClient, ASGITransport
 
 from app.core.config import settings
@@ -80,11 +86,19 @@ TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "sqlite+aiosqlite:///:me
 _engine_kwargs = (
     {"connect_args": {"check_same_thread": False}}
     if TEST_DATABASE_URL.startswith("sqlite")
-    else {}
+    # pytest creates a new event loop per test. Do not reuse asyncpg connections.
+    else {"poolclass": NullPool}
 )
 engine = create_async_engine(TEST_DATABASE_URL, **_engine_kwargs)
 TestingSessionLocal = async_sessionmaker(engine, expire_on_commit=False)
 
+
+
+@pytest.fixture(autouse=True)
+def isolate_agent_memory(tmp_path, monkeypatch):
+    """Keep generated-site audit tests out of the developer's persistent lessons."""
+    from app.services.agent_memory import agent_memory
+    monkeypatch.setattr(agent_memory, "memory_file", tmp_path / "agent_learning_memory.json")
 
 
 @pytest.fixture(autouse=True)
@@ -125,6 +139,14 @@ async def setup_db():
     """Create and drop all database tables per test to ensure total isolation."""
     from app.core.commerce_database import CommerceBase, commerce_engine
     import app.models.commerce  # noqa: F401 -- register store_customers on CommerceBase.metadata
+
+    if engine.dialect.name == "postgresql":
+        # PostgreSQL teardown needs a name for separately created foreign keys.
+        # Limit this convention to test metadata, leaving deployed schemas alone.
+        for table in Base.metadata.tables.values():
+            for fk in table.foreign_key_constraints:
+                if fk.use_alter and not fk.name:
+                    fk.name = f"fk_{table.name}_{'_'.join(fk.column_keys)}"
 
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)

@@ -42,7 +42,7 @@ class Deployment(UUIDMixin, TimestampMixin, Base):
 
     # Configuration & Metadata
     project_name: Mapped[str] = mapped_column(String(255), nullable=False)
-    provider: Mapped[str] = mapped_column(String(50), default="local", nullable=False)  # local, vercel, netlify, docker
+    provider: Mapped[str] = mapped_column(String(50), default="local", nullable=False)  # local, docker
     status: Mapped[str] = mapped_column(String(50), default="created", nullable=False)  # created, queued, building, live, failed, suspended, stopped
     current_version: Mapped[str] = mapped_column(String(50), default="v1.0", nullable=False)
     deployment_type: Mapped[str] = mapped_column(String(50), default="static", nullable=False)  # static, container

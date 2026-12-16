@@ -1,0 +1,6 @@
+FROM postgres:16-alpine
+RUN apk add --no-cache python3 && mkdir /backups && chown postgres:postgres /backups
+COPY scripts/backup_db.py /app/scripts/backup_db.py
+USER postgres
+ENTRYPOINT ["python3", "-u", "/app/scripts/backup_db.py"]
+CMD ["--all", "--verify-restore", "--output-dir", "/backups", "--daily"]

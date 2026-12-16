@@ -19,10 +19,10 @@ import {
   ArrowRight,
 } from "lucide-react";
 import Navbar from "@/components/layout/Navbar";
-import InteractivePaymentModal from "@/components/modals/InteractivePaymentModal";
+import { useAuthStore } from "@/store/authStore";
 import { useAppAuth, useAppUser } from "@/lib/auth";
 import { api } from "@/lib/api";
-import { formatPrice } from "@/lib/utils";
+
 import { PLANS } from "@/lib/plans";
 import "./Page.css";
 
@@ -68,23 +68,32 @@ export default function SubscribePage() {
   const [selectedPlanId, setSelectedPlanId] = useState(initialPlan);
   const [billingCycle, setBillingCycle] = useState(initialBilling);
   const [gateway, setGateway] = useState("razorpay"); // "razorpay" | "stripe"
-  const [exchangeRate, setExchangeRate] = useState(95.48);
+  const [prices, setPrices] = useState(null);
   const [isProcessing, setIsProcessing] = useState(false);
   const [subscribedPlan, setSubscribedPlan] = useState(null);
-  const [modalPaymentData, setModalPaymentData] = useState(null);
-
-  const plan = PLAN_DATA[selectedPlanId] || PLAN_DATA.pro;
+  const [notice, setNotice] = useState("");
+  const [awaitingPayment, setAwaitingPayment] = useState(false);
+  const locked = isProcessing || awaitingPayment;
+  const price = prices?.[selectedPlanId];
+  const plan = PLAN_DATA[selectedPlanId];
   const isAnnual = billingCycle === "annual";
-  const unitMonthlyPrice = isAnnual ? (plan.annualEffectiveMonthly || Math.round((plan.annualPrice / 12) * 100) / 100) : plan.monthlyPrice;
-  const totalUsd = isAnnual ? plan.annualPrice : plan.monthlyPrice;
-  const totalInr = Math.round(totalUsd * exchangeRate);
+  const totalUsd = price?.[billingCycle + "_price_usd"];
+  const totalInr = price?.[billingCycle + "_price_inr"];
+  const ready = totalUsd > 0 && totalInr > 0;
+  const formatTotal = (value, currency) => value == null ? "…" :
+    new Intl.NumberFormat(currency === "INR" ? "en-IN" : "en-US", {
+      style: "currency", currency, minimumFractionDigits: 0, maximumFractionDigits: 2,
+    }).format(value);
+  const amount = gateway === "razorpay" ? totalInr : totalUsd;
+  const currency = gateway === "razorpay" ? "INR" : "USD";
+  const unitMonthlyPrice = ready ? formatTotal(isAnnual ? amount / 12 : amount, currency) : "…";
 
   useEffect(() => {
-    api.get("/payment/exchange-rate")
-      .then((res) => {
-        if (res?.rate) setExchangeRate(res.rate);
-      })
-      .catch(() => {});
+    api.get("/subscriptions/plans").then(({ plans }) => {
+      const byId = Object.fromEntries(plans.map((p) => [p.id, p]));
+      if (!byId.pro || !byId.extreme) throw new Error("Missing plan");
+      setPrices(byId);
+    }).catch(() => setNotice("Pricing is unavailable. Reload before starting checkout."));
   }, []);
 
   // Load Razorpay Script dynamically
@@ -103,210 +112,71 @@ export default function SubscribePage() {
     });
   };
 
-  const handleConfirmModalPayment = async (paymentDetails) => {
-    if (!modalPaymentData) return;
-    setIsProcessing(true);
-    const token = await getToken();
-
-    try {
-      if (modalPaymentData.gateway === "stripe") {
-        // Direct subscription activation for Stripe simulation
-        const verifyRes = await api.post(
-          `/subscriptions/verify-stripe-session/${modalPaymentData.gatewayOrderId}`,
-          {},
-          token
-        ).catch(() => null);
-
-        setSubscribedPlan({
-          id: selectedPlanId,
-          name: plan.name,
-          credits: plan.tokens,
-          billingCycle,
-          totalUsd,
-        });
-        setModalPaymentData(null);
-        setIsProcessing(false);
-        return;
-      }
-
-      // Razorpay verification
-      const verifyRes = await api.post(
-        "/payment/verify",
-        {
-          gateway: "razorpay",
-          order_id: modalPaymentData.orderId,
-          gateway_order_id: modalPaymentData.gatewayOrderId,
-          gateway_payment_id: `pay_auth_${Date.now()}`,
-          gateway_signature: "mock_signature_verified",
-        },
-        token
-      );
-
-      if (verifyRes?.success) {
-        setSubscribedPlan({
-          id: selectedPlanId,
-          name: plan.name,
-          credits: plan.tokens,
-          billingCycle,
-          totalUsd,
-        });
-        setModalPaymentData(null);
-      } else {
-        throw new Error(verifyRes?.message || "Payment verification failed.");
-      }
-    } finally {
-      setIsProcessing(false);
-    }
-  };
-
   const handleSubscribe = async () => {
     if (!isSignedIn) {
-      navigate(`/sign-in?from=${encodeURIComponent(location.pathname + location.search)}`);
+      navigate("/sign-in?from=" + encodeURIComponent(location.pathname + location.search));
       return;
     }
-
+    if (isProcessing || !ready || awaitingPayment) return;
+    setNotice("");
     setIsProcessing(true);
     try {
       const token = await getToken();
-
-      // ── STRIPE SUBSCRIPTION FLOW ──
+      if (gateway === "razorpay" && (!(await loadRazorpayScript()) || !window.Razorpay)) {
+        throw new Error("Razorpay could not load. No checkout was started.");
+      }
+      const res = await api.post("/subscriptions/checkout", {
+        plan_id: selectedPlanId, billing_cycle: billingCycle, gateway,
+      }, token);
+      if (res.gateway !== gateway || res.plan_id !== selectedPlanId || res.billing_cycle !== billingCycle ||
+          (gateway === "stripe" ? res.amount_usd !== totalUsd : res.amount !== Math.round(totalInr * 100))) {
+        throw new Error("The checkout details changed. Reload to confirm your plan and price.");
+      }
       if (gateway === "stripe") {
-        try {
-          const res = await api.post(
-            "/subscriptions/checkout",
-            {
-              plan_id: selectedPlanId,
-              billing_cycle: billingCycle,
-              gateway: "stripe",
-            },
-            token
-          );
-
-          if (res?.checkout_url && !res.checkout_url.includes("placeholder")) {
-            window.location.href = res.checkout_url;
-            return;
-          }
-        } catch (stripeErr) {
-          console.warn("Direct Stripe checkout redirect unavailable, switching to secure payment modal:", stripeErr);
-        }
-
-        // Display interactive Stripe Payment Card Modal so user enters payment details
-        setModalPaymentData({
-          orderId: `sub_stripe_${Date.now()}`,
-          orderNumber: `STRIPE-${Date.now().toString(36).toUpperCase()}`,
-          gateway: "stripe",
-          gatewayOrderId: `cs_stripe_${Date.now()}`,
-          amountFormatted: `$${totalUsd}.00 USD`,
-          amountSubtext: `Billed ${billingCycle}`,
-          title: `${plan.name} (${billingCycle.toUpperCase()})`,
-        });
-        setIsProcessing(false);
+        if (!res.checkout_url?.startsWith("https://")) throw new Error("Stripe checkout is unavailable.");
+        window.location.assign(res.checkout_url);
         return;
       }
-
-      // ── RAZORPAY SUBSCRIPTION FLOW ──
-      const res = await api.post(
-        "/payment/purchase-plan",
-        {
-          plan_id: selectedPlanId,
-          billing_cycle: billingCycle,
-          gateway: "razorpay",
-        },
-        token
-      );
-
-      if (!res?.order_id) {
-        throw new Error(res?.detail || "Could not initialize subscription order.");
+      if (!res.subscription_id?.startsWith("sub_") || !res.key_id) {
+        throw new Error("Razorpay did not create a recurring subscription.");
       }
-
-      const isMock = String(res.gateway_order_id || "").startsWith("rzp_mock_") || res.key_id === "rzp_test_mockkey";
-      const rzpLoaded = await loadRazorpayScript();
-
-      if (!isMock && rzpLoaded && window.Razorpay) {
-        // Open official Razorpay Checkout Modal
-        const options = {
-          key: res.key_id,
-          amount: res.amount,
-          currency: res.currency || "INR",
-          name: "Site Studio",
-          description: `${plan.name} (${billingCycle.toUpperCase()})`,
-          order_id: res.gateway_order_id,
-          prefill: {
-            name: user?.name || user?.full_name || user?.email?.split("@")[0] || "",
-            email: user?.email || "",
-          },
-          theme: {
-            color: selectedPlanId === "extreme" ? "#10b981" : "#f94406",
-          },
-          handler: async function (response) {
-            setIsProcessing(true);
-            try {
-              const verifyRes = await api.post(
-                "/payment/verify",
-                {
-                  gateway: "razorpay",
-                  order_id: res.order_id,
-                  gateway_order_id: response.razorpay_order_id,
-                  gateway_payment_id: response.razorpay_payment_id,
-                  gateway_signature: response.razorpay_signature,
-                },
-                token
-              );
-
-              if (verifyRes?.success) {
-                setSubscribedPlan({
-                  id: selectedPlanId,
-                  name: plan.name,
-                  credits: plan.tokens,
-                  billingCycle,
-                  totalUsd,
-                });
-              } else {
-                alert(verifyRes?.message || "Payment verification failed.");
+      let submitted = false;
+      const checkout = new window.Razorpay({
+        key: res.key_id, subscription_id: res.subscription_id, name: "Site Studio",
+        description: plan.name + " (" + billingCycle + ")",
+        prefill: { name: user?.full_name || "", email: user?.email || "" },
+        modal: { ondismiss: () => { if (!submitted) setIsProcessing(false); } },
+        handler: async () => {
+          if (submitted) return;
+          submitted = true;
+          setAwaitingPayment(true);
+          setNotice("Waiting for Razorpay to confirm payment. Please don't pay again.");
+          try {
+            for (let i = 0; i < 8; i++) {
+              if (i) await new Promise((resolve) => setTimeout(resolve, 1500));
+              const result = await api.get("/subscriptions/razorpay-status/" + res.subscription_id, token);
+              if (result.status === "active" && result.plan_id === selectedPlanId && result.billing_cycle === billingCycle) {
+                await useAuthStore.getState().fetchProfile();
+                setSubscribedPlan({ name: plan.name, credits: price.included_ai_credits });
+                return;
               }
-            } catch (verErr) {
-              console.error("Verification error:", verErr);
-              alert(verErr?.data?.detail || verErr?.message || "Could not verify payment signature.");
-            } finally {
-              setIsProcessing(false);
             }
-          },
-          modal: {
-            ondismiss: function () {
-              setIsProcessing(false);
-            },
-          },
-        };
-
-        const rzpInstance = new window.Razorpay(options);
-        rzpInstance.on("payment.failed", function (response) {
-          alert(`Payment Failed: ${response.error?.description || "Transaction failed"}`);
-          setIsProcessing(false);
-        });
-        rzpInstance.open();
-        return;
-      }
-
-      // If mock order ID or Razorpay CDN is unavailable: Open Interactive Payment Modal
-      setModalPaymentData({
-        orderId: res.order_id,
-        orderNumber: res.order_number || res.order_id,
-        gateway: "razorpay",
-        gatewayOrderId: res.gateway_order_id || `rzp_mock_${Date.now()}`,
-        amountFormatted: `₹${totalInr.toLocaleString("en-IN")}`,
-        amountSubtext: `≈ $${totalUsd}.00 USD`,
-        title: `${plan.name} (${billingCycle.toUpperCase()})`,
+          } catch {
+            // A delayed webhook or unavailable network isn't evidence of a failed charge.
+          } finally {
+            setIsProcessing(false);
+          }
+          setNotice("Confirmation is pending. Check Billing before starting another payment.");
+        },
       });
-      setIsProcessing(false);
-      return;
+      checkout.on("payment.failed", () => setNotice("Razorpay could not confirm this payment. Check Billing before retrying."));
+      checkout.open();
     } catch (err) {
-      console.error("Subscription initiation error:", err);
-      alert(err?.data?.detail || err?.message || "Failed to process subscription.");
+      setNotice(err?.data?.detail || err?.message || "Checkout could not start. Please try again later.");
       setIsProcessing(false);
     }
   };
 
-  // SUCCESS SCREEN
   if (subscribedPlan) {
     return (
       <div className="sub-page-wrapper">
@@ -320,13 +190,13 @@ export default function SubscribePage() {
             <span className="sub-success-pill">Subscription Active</span>
             <h1 className="sub-success-title">Welcome to {subscribedPlan.name}!</h1>
             <p className="sub-success-desc">
-              Your payment has been successfully captured and verified via Razorpay. Your account is now upgraded with full access to clean white-label downloads, automated compute credits, and live hosting.
+              Razorpay confirmed your payment. Your monthly plan credits reset to the amount shown below. Unused top-ups carry forward.
             </p>
 
             <div className="sub-success-features-grid">
               <div className="sub-success-feature-box">
                 <span className="text-xs text-muted-foreground uppercase font-bold">Monthly Credits</span>
-                <span className="text-xl font-extrabold text-foreground mt-1">+{subscribedPlan.credits} Tokens</span>
+                <span className="text-xl font-extrabold text-foreground mt-1">{subscribedPlan.credits} Tokens</span>
               </div>
               <div className="sub-success-feature-box">
                 <span className="text-xs text-muted-foreground uppercase font-bold">Source Code</span>
@@ -363,7 +233,7 @@ export default function SubscribePage() {
           </Link>
           <div className="sub-secure-badge">
             <ShieldCheck className="w-4 h-4 text-emerald-400" />
-            <span>256-Bit Razorpay Encrypted Checkout</span>
+            <span>Secure subscription checkout</span>
           </div>
         </div>
 
@@ -372,24 +242,26 @@ export default function SubscribePage() {
           <div className="sub-plan-badge">{plan.badge}</div>
           <h1 className="sub-main-title">Complete Your {plan.name} Subscription</h1>
           <p className="sub-main-sub">
-            Direct subscription activation via Razorpay. Instant white-label source code access and monthly automated compute tokens.
+            Your monthly plan credits reset each month. Unused top-up credits carry forward.
           </p>
 
           {/* Plan Selector Pills */}
           <div className="sub-tier-selector">
             <button
               type="button"
+              disabled={locked}
               onClick={() => setSelectedPlanId("pro")}
               className={`sub-tier-btn ${selectedPlanId === "pro" ? "active" : ""}`}
             >
-              <Crown className="w-4 h-4" /> Pro Plan ($19/mo)
+              <Crown className="w-4 h-4" /> Pro Plan ({formatTotal(prices?.pro.monthly_price_usd, "USD")}/mo)
             </button>
             <button
               type="button"
+              disabled={locked}
               onClick={() => setSelectedPlanId("extreme")}
               className={`sub-tier-btn ${selectedPlanId === "extreme" ? "active" : ""}`}
             >
-              <Zap className="w-4 h-4" /> Extreme Plan ($50/mo)
+              <Zap className="w-4 h-4" /> Extreme Plan ({formatTotal(prices?.extreme.monthly_price_usd, "USD")}/mo)
             </button>
           </div>
 
@@ -397,6 +269,7 @@ export default function SubscribePage() {
           <div className="sub-cycle-toggle-wrap">
             <button
               type="button"
+              disabled={locked}
               onClick={() => setBillingCycle("monthly")}
               className={`sub-cycle-btn ${billingCycle === "monthly" ? "active" : ""}`}
             >
@@ -404,6 +277,7 @@ export default function SubscribePage() {
             </button>
             <button
               type="button"
+              disabled={locked}
               onClick={() => setBillingCycle("annual")}
               className={`sub-cycle-btn ${billingCycle === "annual" ? "active" : ""}`}
             >
@@ -438,7 +312,7 @@ export default function SubscribePage() {
                 <HeartHandshake className="w-5 h-5 text-indigo-400 shrink-0" />
                 <div className="text-xs text-muted-foreground leading-relaxed">
                   <strong className="text-foreground block mb-0.5">Cancel Anytime Guarantee</strong>
-                  Subscriptions renew on a recurring basis. You can cancel or change your plan at any time with one click from your user dashboard.
+                  Cancel renewal in Billing and keep your access until the paid period ends.
                 </div>
               </div>
             </div>
@@ -455,14 +329,14 @@ export default function SubscribePage() {
               <div className="sub-price-display">
                 <div className="flex items-baseline gap-2">
                   <span className="text-3xl font-extrabold text-foreground tracking-tight">
-                    ${unitMonthlyPrice}
+                    {unitMonthlyPrice}
                   </span>
                   <span className="text-sm font-semibold text-muted-foreground">
                     / month
                   </span>
                 </div>
                 <div className="text-xs text-muted-foreground mt-1">
-                  {isAnnual ? `Billed annually at $${totalUsd}.00 / year` : `Billed monthly at $${totalUsd}.00 / month`}
+                  {ready && <>Billed {isAnnual ? "annually" : "monthly"} at {formatTotal(amount, currency)}</>}
                 </div>
               </div>
 
@@ -472,6 +346,7 @@ export default function SubscribePage() {
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
+                    disabled={locked}
                     onClick={() => setGateway("razorpay")}
                     className={`sub-gw-btn ${gateway === "razorpay" ? "active" : ""}`}
                   >
@@ -484,6 +359,7 @@ export default function SubscribePage() {
 
                   <button
                     type="button"
+                    disabled={locked}
                     onClick={() => setGateway("stripe")}
                     className={`sub-gw-btn ${gateway === "stripe" ? "active" : ""}`}
                   >
@@ -497,39 +373,11 @@ export default function SubscribePage() {
               </div>
 
               {/* Gateway-specific pricing preview */}
-              {gateway === "razorpay" ? (
-                <div className="sub-currency-conversion">
-                  <div className="flex justify-between items-center text-xs">
-                    <span className="text-muted-foreground">Amount in USD:</span>
-                    <span className="font-semibold text-foreground">${totalUsd}.00 USD</span>
-                  </div>
-                  <div className="flex justify-between items-center text-xs mt-1.5 pt-1.5 border-t border-border/40">
-                    <span className="text-emerald-400 font-semibold">Razorpay Total (INR):</span>
-                    <strong className="text-sm font-bold text-emerald-400">
-                      ₹{totalInr.toLocaleString("en-IN")}
-                    </strong>
-                  </div>
-                  <div className="text-[10px] text-muted-foreground/80 mt-1">
-                    Live conversion applied at ₹{exchangeRate.toFixed(2)} per USD. Supports all Indian &amp; Global UPI, Cards, and NetBanking.
-                  </div>
-                </div>
-              ) : (
-                <div className="sub-currency-conversion">
-                  <div className="flex justify-between items-center text-xs">
-                    <span className="text-muted-foreground">Billing Cycle:</span>
-                    <span className="font-semibold text-foreground capitalize">{billingCycle}</span>
-                  </div>
-                  <div className="flex justify-between items-center text-xs mt-1.5 pt-1.5 border-t border-border/40">
-                    <span className="text-emerald-400 font-semibold">Stripe Checkout Total:</span>
-                    <strong className="text-sm font-bold text-emerald-400">
-                      ${totalUsd}.00 USD
-                    </strong>
-                  </div>
-                  <div className="text-[10px] text-muted-foreground/80 mt-1">
-                    Direct Stripe Subscription with recurring billing. Supports international Visa, Mastercard, Amex, Apple Pay &amp; Google Pay.
-                  </div>
-                </div>
-              )}
+              <div className="sub-currency-conversion">
+                <strong>Total due today {formatTotal(amount, currency)}</strong>
+                <div className="text-xs mt-1">{gateway === "razorpay" ? "Razorpay" : "Stripe"} · Recurring {billingCycle} payment</div>
+              </div>
+              {notice && <div role="status" className="text-sm py-3">{notice} <Link to="/dashboard?tab=billing">View Billing</Link></div>}
 
               {/* User Account Pill */}
               <div className="sub-user-box">
@@ -543,10 +391,10 @@ export default function SubscribePage() {
               <button
                 type="button"
                 onClick={handleSubscribe}
-                disabled={isProcessing}
+                disabled={locked || !ready || !isLoaded}
                 className={`sub-pay-btn ${isProcessing ? "loading" : ""}`}
               >
-                {isProcessing ? (
+                {awaitingPayment ? "Awaiting confirmation" : isProcessing ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin mr-2" />
                     <span>{gateway === "stripe" ? "Connecting to Stripe..." : "Connecting to Razorpay..."}</span>
@@ -556,8 +404,8 @@ export default function SubscribePage() {
                     <Lock className="w-4 h-4 mr-2" />
                     <span>
                       {gateway === "stripe"
-                        ? `Pay $${totalUsd}.00 with Stripe Checkout`
-                        : `Pay ₹${totalInr.toLocaleString("en-IN")} with Razorpay`}
+                        ? `Pay ${formatTotal(totalUsd, "USD")} with Stripe Checkout`
+                        : `Pay ${formatTotal(totalInr, "INR")} with Razorpay`}
                     </span>
                   </>
                 )}
@@ -576,20 +424,7 @@ export default function SubscribePage() {
         </div>
       </div>
 
-      {modalPaymentData && (
-        <InteractivePaymentModal
-          isOpen={!!modalPaymentData}
-          onClose={() => setModalPaymentData(null)}
-          gateway={modalPaymentData.gateway}
-          orderNumber={modalPaymentData.orderNumber}
-          title={modalPaymentData.title}
-          amountFormatted={modalPaymentData.amountFormatted}
-          amountSubtext={modalPaymentData.amountSubtext}
-          userEmail={user?.email || ""}
-          userName={user?.name || user?.full_name || ""}
-          onConfirmPayment={handleConfirmModalPayment}
-        />
-      )}
+
     </div>
   );
 }

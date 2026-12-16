@@ -336,7 +336,16 @@ async def test_idempotent_subscription_events(db: AsyncSession, pro_user: User):
 # ==============================================================================
 
 @pytest.mark.asyncio
-async def test_cancellation_at_period_end_preserves_entitlements(db: AsyncSession, pro_user: User):
+async def test_cancellation_at_period_end_preserves_entitlements(db: AsyncSession, pro_user: User, monkeypatch):
+    import stripe
+    from app.core.config import settings
+    sub = await db.scalar(select(UserSubscription).where(UserSubscription.user_id == pro_user.id))
+    sub.provider_subscription_id = "sub_test_cancel"
+    await db.commit()
+    monkeypatch.setattr(settings, "STRIPE_SECRET_KEY", "sk_test_fixture")
+    monkeypatch.setattr(stripe.Subscription, "modify", lambda sid, **kw: {
+        "id": sid, "cancel_at_period_end": kw["cancel_at_period_end"],
+    })
     sub_svc = SubscriptionService(db)
     ent_svc = EntitlementService(db)
 

@@ -155,6 +155,33 @@ def test_framework_auditor_requires_reduced_motion_support():
     assert any(finding["category"] == "missing_motion_accessibility" for finding in findings)
 
 
+def test_deployment_auditor_heals_missing_index_broken_links_and_tsconfig():
+    with tempfile.TemporaryDirectory() as tmpdir:
+        td = Path(tmpdir)
+        (td / "custom-home.html").write_text(
+            '<html><head></head><body><section id="projects"></section><a href="project.html">Projects</a><a href="missing-page.html">Other</a></body></html>',
+            encoding="utf-8",
+        )
+        res = deployment_readiness_auditor.audit_and_heal_source(td)
+        assert res["is_production_ready"] is True
+        assert (td / "index.html").exists()
+        healed_index = (td / "index.html").read_text(encoding="utf-8")
+        assert 'href="#projects"' in healed_index
+        assert 'href="missing-page.html"' not in healed_index
+
+        ts_dir = Path(tmpdir) / "react_app"
+        ts_dir.mkdir()
+        (ts_dir / "package.json").write_text(json.dumps({"name": "app", "dependencies": {"vite": "^5.0.0"}}), encoding="utf-8")
+        (ts_dir / "tsconfig.json").write_text(
+            json.dumps({"compilerOptions": {"strict": True, "noUnusedLocals": True, "noUnusedParameters": True}}),
+            encoding="utf-8",
+        )
+        deployment_readiness_auditor.audit_and_heal_source(ts_dir)
+        ts_out = json.loads((ts_dir / "tsconfig.json").read_text(encoding="utf-8"))
+        assert ts_out["compilerOptions"]["noUnusedLocals"] is False
+        assert ts_out["compilerOptions"]["noUnusedParameters"] is False
+
+
 if __name__ == "__main__":
     test_deployment_auditor_frontend_heal()
     print("test_deployment_auditor_frontend_heal: PASSED")

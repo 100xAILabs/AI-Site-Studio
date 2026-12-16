@@ -17,7 +17,7 @@ ALLOWED_PAYLOAD_KEYS = {
     "amount_paid", "amount_refunded", "currency", "method", "created",
     "created_at", "order_id", "payment_intent", "subscription",
     "subscription_id", "invoice", "captured", "error_code", "error_reason",
-    "payment_status", "mode", "livemode"
+    "payment_status", "mode", "livemode", "billing_reason"
 }
 CONTAINER_KEYS = {"data", "object", "payload", "payment", "order", "subscription", "entity"}
 
@@ -1285,7 +1285,8 @@ async def _fulfill_order_licenses(db: AsyncSession, order: Order, user_email: Op
             target_user.subscription_tier = plan_id
             target_user.subscription_expires_at = now_utc + timedelta(days=days)
             target_user.subscription_status = "active"
-            target_user.auto_renew = True
+            # Legacy order purchases have no recurring mandate.
+            target_user.auto_renew = False
             target_user.subscription_id = str(order.order_number)
 
             from app.core.plans import get_plan_config
@@ -1309,7 +1310,8 @@ async def _fulfill_order_licenses(db: AsyncSession, order: Order, user_email: Op
             sub.cancel_at_period_end = False
             sub.current_period_start = now_utc
             sub.current_period_end = target_user.subscription_expires_at
-            sub.next_billing_date = target_user.subscription_expires_at
+            sub.next_billing_date = None
+            sub.provider_subscription_id = None
             sub.last_successful_payment_at = now_utc
             sub.grace_period_end = None
             from app.services.entitlement_service import sync_extreme_seller_templates
@@ -1756,6 +1758,50 @@ async def get_payment_status(
 # ── Webhook Endpoints ────────────────────────────────────────────────────────
 from fastapi import Request
 
+async def _record_billing_adjustment(db, provider, event_id, kind, obj, *, payment_id=None):
+    """Retain non-order refunds and disputes for reconciliation without minting credits."""
+    from app.models.subscription import SubscriptionEvent
+    ref = obj.get("invoice")
+    if provider == "razorpay" and payment_id:
+        original = await db.scalar(select(SubscriptionEvent).where(
+            SubscriptionEvent.provider_event_id == f"razorpay_payment:{payment_id}"))
+    elif provider == "stripe" and ref:
+        original = await db.scalar(select(SubscriptionEvent).where(
+            SubscriptionEvent.provider == provider,
+            SubscriptionEvent.provider_event_type == "subscription.payment_success",
+            (SubscriptionEvent.provider_event_id == f"stripe_invoice:{ref}")
+            | (SubscriptionEvent.payload["invoice"].as_string() == ref)
+            | (SubscriptionEvent.payload["data"]["object"]["invoice"].as_string() == ref),
+        ).limit(1))
+    else:
+        original = None
+    db.add(SubscriptionEvent(
+        provider=provider, provider_event_id=f"adjustment:{provider}:{event_id}",
+        provider_event_type=kind, user_id=original.user_id if original else None,
+        subscription_id=original.subscription_id if original else None,
+        payload=sanitize_gateway_payload(obj), status="review_required",
+    ))
+    await db.commit()
+    return {"status": "review_required"}
+
+
+def _invoice_subscription(invoice):
+    details = (invoice.get("parent") or {}).get("subscription_details") or {}
+    return invoice.get("subscription") or details.get("subscription")
+
+
+def _timestamp(seconds):
+    return datetime.fromtimestamp(int(seconds), timezone.utc) if seconds else None
+
+
+def _service_period(invoice):
+    for line in (invoice.get("lines") or {}).get("data", []):
+        period = line.get("period") or {}
+        if period.get("start") and period.get("end") and not line.get("proration"):
+            return _timestamp(period["start"]), _timestamp(period["end"])
+    return None, None
+
+
 @router.post("/webhook/stripe")
 async def stripe_webhook(
     request: Request,
@@ -1869,7 +1915,8 @@ async def stripe_webhook(
             user_id_str = metadata.get("user_id")
             plan_id = (metadata.get("plan_id") or "").lower()
             billing_cycle = (metadata.get("billing_cycle") or "monthly").lower()
-            if plan_id not in PLANS:
+            if (plan_id not in ("pro", "extreme") or not sub_id or not user_id_str
+                    or billing_cycle not in ("annual", "monthly") or checkout_session.get("mode") != "subscription"):
                 logger.error("Ignoring Stripe subscription checkout with invalid plan_id=%s", plan_id)
                 return {"status": "invalid_plan"}
             plan_cfg = PLANS[plan_id]
@@ -1937,6 +1984,24 @@ async def stripe_webhook(
         subscription_data = event["data"]["object"]
         subscription_id = subscription_data["id"]
         sub_metadata = subscription_data.get("metadata") or {}
+        from app.models.subscription import UserSubscription
+        account_sub = await db.scalar(select(UserSubscription).where(
+            UserSubscription.payment_provider == "stripe",
+            UserSubscription.provider_subscription_id == subscription_id,
+        ))
+        if account_sub:
+            if event["type"] == "customer.subscription.deleted" or subscription_data.get("status") == "canceled":
+                from app.services.subscription_service import SubscriptionService
+                return await SubscriptionService(db).end_subscription("stripe", subscription_id)
+            if event["type"] == "customer.subscription.updated" and "cancel_at_period_end" in subscription_data:
+                account = await db.get(User, account_sub.user_id, with_for_update=True)
+                await db.refresh(account_sub)
+                if account_sub.provider_subscription_id == subscription_id and account_sub.status != "canceled":
+                    account_sub.cancel_at_period_end = bool(subscription_data["cancel_at_period_end"])
+                    account.auto_renew = not account_sub.cancel_at_period_end
+                    account_sub.next_billing_date = account_sub.current_period_end if account.auto_renew else None
+                    await db.commit()
+            return {"status": "success"}
         deployment_id = sub_metadata.get("deployment_id")
         row_result = await db.execute(select(HostingSubscription).where(
             HostingSubscription.stripe_subscription_id == subscription_id
@@ -2031,7 +2096,7 @@ async def stripe_webhook(
 
     elif event["type"] == "invoice.payment_failed":
         invoice = event["data"]["object"]
-        subscription_id = invoice.get("subscription")
+        subscription_id = _invoice_subscription(invoice)
         if subscription_id:
             row_result = await db.execute(select(HostingSubscription).where(
                 HostingSubscription.stripe_subscription_id == subscription_id
@@ -2074,12 +2139,12 @@ async def stripe_webhook(
                     payload=sanitize_gateway_payload(event),
                 )
 
-    elif event["type"] == "invoice.payment_succeeded":
+    elif event["type"] in ("invoice.payment_succeeded", "invoice.paid"):
         invoice = event["data"]["object"]
-        if not invoice.get("paid") or int(invoice.get("amount_paid") or 0) <= 0:
+        if not (invoice.get("paid") or invoice.get("status") == "paid") or int(invoice.get("amount_paid") or 0) <= 0:
             logger.info("Ignoring unpaid/zero invoice.payment_succeeded event %s", event.get("id"))
             return {"status": "ignored_unpaid"}
-        subscription_id = invoice.get("subscription")
+        subscription_id = _invoice_subscription(invoice)
         if subscription_id:
             row_result = await db.execute(select(HostingSubscription).where(
                 HostingSubscription.stripe_subscription_id == subscription_id
@@ -2097,16 +2162,30 @@ async def stripe_webhook(
             u_sub = u_sub_res.scalar_one_or_none()
             if u_sub:
                 from app.services.subscription_service import SubscriptionService
-                sub_svc = SubscriptionService(db)
-                await sub_svc.handle_subscription_payment_success(
-                    provider="stripe",
-                    event_id=event["id"],
-                    user_id=u_sub.user_id,
-                    user_email=None,
-                    plan_id=u_sub.plan_id,
-                    billing_cycle=u_sub.billing_cycle,
-                    provider_sub_id=subscription_id,
-                    payload=sanitize_gateway_payload(event),
+                # Checkout owns the initial allowance. Only a new billing cycle
+                # earns another one, independently of webhook delivery order.
+                if invoice.get("billing_reason") != "subscription_cycle" or not invoice.get("id"):
+                    return {"status": "ignored_non_renewal"}
+                from app.core.plans import PLANS
+                from app.models.subscription import SubscriptionEvent
+                plan = u_sub.plan_id
+                if plan == "free" and u_sub.status == "expired":
+                    last = await db.scalar(select(SubscriptionEvent).where(
+                        SubscriptionEvent.subscription_id == subscription_id,
+                        SubscriptionEvent.provider_event_type == "subscription.payment_success",
+                    ).order_by(SubscriptionEvent.processed_at.desc()).limit(1))
+                    plan = (last.payload or {}).get("plan_id") if last else None
+                if plan not in ("pro", "extreme") or u_sub.payment_provider != "stripe":
+                    return {"status": "ignored"}
+                expected = PLANS[plan][f"{u_sub.billing_cycle}_price_usd"]
+                if invoice.get("currency", "").lower() != "usd" or int(invoice["amount_paid"]) < _minor(expected):
+                    return {"status": "amount_mismatch"}
+                start, end = _service_period(invoice)
+                return await SubscriptionService(db).handle_subscription_payment_success(
+                    provider="stripe", event_id=f"stripe_invoice:{invoice['id']}",
+                    user_id=u_sub.user_id, user_email=None, plan_id=plan,
+                    billing_cycle=u_sub.billing_cycle, provider_sub_id=subscription_id,
+                    payload=invoice, renewal=True, period_start=start, period_end=end,
                 )
 
     elif event["type"] == "payment_intent.succeeded":
@@ -2165,14 +2244,19 @@ async def stripe_webhook(
         await db.flush()
         await db.commit()
 
-    elif event["type"] in ("charge.refunded", "charge.dispute.created"):
+    elif event["type"] in ("charge.refunded", "charge.dispute.created", "charge.dispute.closed"):
         obj = event["data"]["object"]
         pi_id = obj.get("payment_intent") or obj.get("charge")
+        if event["type"].startswith("charge.dispute.") and obj.get("status") != "lost":
+            # An open dispute (or a win) is not a completed refund.
+            return await _record_billing_adjustment(db, "stripe", event_id, event["type"], obj)
         if pi_id:
             pay_res = await db.execute(
                 select(Payment).where(Payment.gateway_payment_id == str(pi_id)).with_for_update()
             )
             payment = pay_res.scalar_one_or_none()
+            if not payment:
+                return await _record_billing_adjustment(db, "stripe", event_id, event["type"], obj)
             if payment:
                 order_obj = await db.scalar(select(Order).where(Order.id == payment.order_id).with_for_update())
                 if (
@@ -2201,25 +2285,22 @@ async def stripe_webhook(
                         except Exception as fee_err:
                             logger.exception("Could not refund Stripe application fee for payment %s", pi_id)
                             raise HTTPException(status_code=502, detail="Stripe refunded the buyer, but Site Studio could not reverse its seller commission. The webhook will retry.") from fee_err
-                refund_ratio = Decimal("0")
-                if event["type"] == "charge.refunded":
-                    charge_total = int(obj.get("amount") or 0)
-                    refund_ratio = min(
-                        Decimal("1"),
-                        Decimal(int(obj.get("amount_refunded") or charge_total)) / Decimal(charge_total or 1),
-                    )
-                payment.status = PaymentStatus.REFUNDED if event["type"] != "charge.refunded" or refund_ratio >= 1 else PaymentStatus.CAPTURED
+                charge_total = int(obj.get("amount") or 0) if event["type"] == "charge.refunded" else _minor(payment.amount)
+                reversed_total = int(obj.get("amount_refunded" if event["type"] == "charge.refunded" else "amount") or 0)
+                if charge_total <= 0 or reversed_total <= 0:
+                    return {"status": "ignored_invalid_adjustment"}
+                order_meta = dict(order_obj.extra_metadata or {}) if order_obj else {}
+                previous_ratio = Decimal(str(order_meta.get("refunded_ratio") or "0"))
+                refund_ratio = max(previous_ratio, min(Decimal("1"), Decimal(reversed_total) / Decimal(charge_total)))
+                payment.status = PaymentStatus.REFUNDED if refund_ratio >= 1 else PaymentStatus.CAPTURED
                 payment.gateway_response = sanitize_gateway_payload(event)
                 if order_obj:
-                    order_obj.status = OrderStatus.REFUNDED if event["type"] != "charge.refunded" or refund_ratio >= 1 else OrderStatus.COMPLETED
-                    if event["type"] == "charge.refunded":
-                        order_meta = dict(order_obj.extra_metadata or {})
-                        previous_ratio = Decimal(str(order_meta.get("refunded_ratio") or "0"))
-                        order_meta["refunded_ratio"] = str(max(previous_ratio, refund_ratio))
-                        order_obj.extra_metadata = order_meta
-                        await _adjust_order_earnings_for_refund(db, order_obj.id, previous_ratio, refund_ratio)
-                        if refund_ratio >= 1:
-                            await _revoke_order_licenses(db, order_obj.id)
+                    order_obj.status = OrderStatus.REFUNDED if refund_ratio >= 1 else OrderStatus.COMPLETED
+                    order_meta["refunded_ratio"] = str(refund_ratio)
+                    order_obj.extra_metadata = order_meta
+                    await _adjust_order_earnings_for_refund(db, order_obj.id, previous_ratio, refund_ratio)
+                    if refund_ratio >= 1:
+                        await _revoke_order_licenses(db, order_obj.id)
                 await db.commit()
                 logger.warning("Stripe %s processed for payment %s (order %s)", event["type"], pi_id, payment.order_id)
 
@@ -2364,12 +2445,12 @@ async def razorpay_webhook(
         sub_id = rz_sub.get("id") or rz_sub_payment.get("subscription_id")
 
         rz_pay_status = str(rz_sub_payment.get("status") or "").lower()
-        if rz_pay_status and rz_pay_status != "captured":
+        if rz_pay_status != "captured" or not rz_sub_payment.get("id") or not sub_id:
             logger.warning("Ignoring uncaptured Razorpay subscription.charged event %s (status=%s)", event_id, rz_pay_status)
             return {"status": "ignored_uncaptured"}
 
         from app.core.plans import PLANS
-        if plan_id not in PLANS:
+        if plan_id not in ("pro", "extreme") or billing_cycle not in ("monthly", "annual"):
             logger.error("Ignoring Razorpay subscription.charged with invalid plan_id=%s", plan_id)
             return {"status": "invalid_plan"}
         plan_cfg = PLANS[plan_id]
@@ -2393,9 +2474,19 @@ async def razorpay_webhook(
             except Exception:
                 pass
 
+        from app.models.subscription import SubscriptionEvent
+        intent = await db.scalar(select(SubscriptionEvent).where(
+            SubscriptionEvent.provider_event_id == f"rzp_intent:{sub_id}"))
+        if intent and (intent.user_id != parsed_user_id or intent.payload.get("plan_id") != plan_id
+                       or intent.payload.get("billing_cycle") != billing_cycle):
+            return {"status": "intent_mismatch"}
+        if intent and intent.status == "pending":
+            intent.status = "processed"
         res = await sub_svc.handle_subscription_payment_success(
             provider="razorpay",
-            event_id=event_id,
+            event_id=f"razorpay_payment:{rz_sub_payment['id']}",
+            period_start=_timestamp(rz_sub.get("current_start")),
+            period_end=_timestamp(rz_sub.get("current_end")),
             user_id=parsed_user_id,
             user_email=user_email,
             plan_id=plan_id,
@@ -2408,50 +2499,19 @@ async def razorpay_webhook(
             res["tier"] = res.get("plan_id", plan_id)
         return res
 
-    elif event in ("subscription.halted", "subscription.completed", "subscription.cancelled"):
-        rz_sub = payload_data.get("subscription", {}).get("entity", {})
-        rz_sub_payment = payload_data.get("payment", {}).get("entity", {})
-        sub_notes = rz_sub.get("notes", {}) or rz_sub_payment.get("notes", {})
-        user_email = sub_notes.get("user_email") or rz_sub_payment.get("email")
-        user_id_str = sub_notes.get("user_id")
-        sub_id = rz_sub.get("id") or rz_sub_payment.get("subscription_id")
-
+    elif event in ("subscription.halted", "subscription.completed", "subscription.cancelled", "subscription.pending"):
         from app.services.subscription_service import SubscriptionService
-        sub_svc = SubscriptionService(db)
-        parsed_user_id = None
-        if user_id_str:
-            try:
-                parsed_user_id = uuid.UUID(user_id_str)
-            except Exception:
-                pass
-
-        await sub_svc.handle_subscription_payment_failure(
-            provider="razorpay",
-            event_id=event_id,
-            user_id=parsed_user_id,
-            user_email=user_email,
-            provider_sub_id=sub_id,
-            error_reason=f"Razorpay {event}",
-            payload=sanitize_gateway_payload(payload_data),
-        )
-
-        target_user = None
-        if parsed_user_id:
-            target_user = await db.get(User, parsed_user_id)
-        if not target_user and user_email:
-            u_res = await db.execute(select(User).where(func.lower(User.email) == user_email.strip().lower()))
-            target_user = u_res.scalar_one_or_none()
-
-        if target_user:
-            target_user.subscription_tier = "free"
-            target_user.subscription_status = "canceled"
-            target_user.ai_credits = max(0, target_user.purchased_ai_credits or 0)
-            from app.services.entitlement_service import sync_extreme_seller_templates
-            await sync_extreme_seller_templates(db, target_user)
-            await db.commit()
-            logger.info(f"Razorpay webhook: {event} downgraded {target_user.email} to free")
-            return {"status": "subscription_revoked", "user_email": target_user.email, "tier": "free"}
-        return {"status": "user_not_found_for_sub", "event": event}
+        from app.models.subscription import UserSubscription
+        sid = payload_data.get("subscription", {}).get("entity", {}).get("id")
+        service = SubscriptionService(db)
+        if event == "subscription.pending" and sid:
+            sub = await db.scalar(select(UserSubscription).where(
+                UserSubscription.payment_provider == "razorpay", UserSubscription.provider_subscription_id == sid))
+            if sub:
+                return await service.handle_subscription_payment_failure(
+                    "razorpay", event_id, sub.user_id, None, sid, payload=payload_data)
+            return {"status": "ignored"}
+        return await service.end_subscription("razorpay", sid)
 
     elif event == "subscription.authenticated":
         logger.info("Razorpay webhook: subscription.authenticated received")
@@ -2469,6 +2529,15 @@ async def razorpay_webhook(
                 order_obj = await db.scalar(select(Order).where(Order.id == rz_pay.order_id).with_for_update())
                 paid_total = _minor(rz_pay.amount)
                 refunded_total = int(refund_entity.get("amount") or 0)
+                if order_obj and rz_pay.settlement_mode != "external":
+                    meta = dict(order_obj.extra_metadata or {})
+                    refunds = dict(meta.get("razorpay_refunds") or {})
+                    refund_id = refund_entity.get("id")
+                    if not refund_id or refunded_total <= 0:
+                        return {"status": "ignored_invalid_adjustment"}
+                    refunds[refund_id] = refunded_total
+                    order_obj.extra_metadata = {**meta, "razorpay_refunds": refunds}
+                    refunded_total = max(sum(refunds.values()), int(rz_payment.get("amount_refunded") or 0))
                 if rz_pay.settlement_mode == "external" and order_obj:
                     try:
                         import warnings
@@ -2510,7 +2579,7 @@ async def razorpay_webhook(
                 await db.commit()
                 logger.warning("Razorpay refund.processed handled for payment %s (order %s)", rz_pay_id, rz_pay.order_id)
                 return {"status": "refund_recorded", "order_id": str(rz_pay.order_id)}
-        return {"status": "ignored_refund_no_record", "event": event}
+        return await _record_billing_adjustment(db, "razorpay", event_id, event, refund_entity, payment_id=rz_pay_id)
 
     return {"status": "unhandled_event", "event": event}
 
@@ -2895,7 +2964,17 @@ async def purchase_plan(
     Creates an official Order and initializes a Razorpay order.
     """
     from app.core.plans import get_plan_config, normalize_plan_id
+    from app.core.plans import PLAN_ALIASES
+    if payload.plan_id not in {*PLAN_ALIASES, "free"} or payload.billing_cycle not in ("monthly", "annual"):
+        raise HTTPException(400, "Invalid plan or billing cycle.")
+    from app.models.subscription import UserSubscription
+    active = await db.scalar(select(UserSubscription).where(UserSubscription.user_id == current_user.id))
     clean_plan_id = normalize_plan_id(payload.plan_id)
+    if active and active.provider_subscription_id and active.status in ("active", "past_due") and active.plan_id != "free":
+        if clean_plan_id == "free":
+            from app.services.subscription_service import SubscriptionService
+            return await SubscriptionService(db).cancel_subscription_at_period_end(current_user)
+        raise HTTPException(409, "Manage the current subscription in Billing first.")
     plan_cfg = get_plan_config(clean_plan_id)
 
     # Free plan instant switch

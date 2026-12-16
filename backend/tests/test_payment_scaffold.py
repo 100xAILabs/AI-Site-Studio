@@ -248,7 +248,10 @@ def test_react_scaffold_checkout_page():
     assert "create-checkout-session" in checkout_tsx
     assert "Stripe Checkout" in checkout_tsx
     assert "Razorpay" in checkout_tsx
-    assert "Test Sandbox" in checkout_tsx
+    assert "Test Sandbox" not in checkout_tsx
+    assert "res.data.checkout_url.startsWith('https://')" in checkout_tsx
+    assert "if (!verified.data.valid) throw" in checkout_tsx
+    assert checkout_tsx.index("if (!verified.data.valid)") < checkout_tsx.index("setCompletedOrder(")
     assert "Payment Confirmed!" in checkout_tsx
 
 

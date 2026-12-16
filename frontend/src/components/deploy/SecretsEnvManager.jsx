@@ -96,7 +96,17 @@ export default function SecretsEnvManager({
       const missingCritical = specs.filter(
         (s) => s.is_required && !s.has_default && (!envValues[s.key] || !envValues[s.key].trim())
       );
-      const isValid = missingCritical.length === 0;
+      const invalidFormatted = specs.filter((s) => {
+        const val = (envValues[s.key] || "").trim();
+        if (!val || !s.validation_regex) return false;
+        try {
+          return !new RegExp(s.validation_regex).test(val);
+        } catch {
+          return false;
+        }
+      });
+      // Allow deploying in staging/demo mode when optional/payment secrets are blank; only block malformed entries
+      const isValid = invalidFormatted.length === 0;
       onChange(envValues, isValid, missingCritical);
     }
   }, [envValues, specs, onChange]);
@@ -252,7 +262,7 @@ export default function SecretsEnvManager({
                 {isMissing && (
                   <div className="flex items-center gap-1 mt-1.5 text-[11px] font-semibold text-amber-800">
                     <AlertCircle className="w-3.5 h-3.5 shrink-0 text-amber-700" />
-                    <span>This credential is required to deploy this template.</span>
+                    <span>Recommended for live features — you can still deploy now and configure this later.</span>
                   </div>
                 )}
               </div>

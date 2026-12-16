@@ -1153,3 +1153,22 @@
   background-color: hsl(var(--background));
   color: hsl(var(--foreground));
 }
+.loader-spinner-container {
+  position: relative;
+  width: 2.75rem;
+  height: 2.75rem;
+}
+.loader-spinner-bg {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  border: 3px solid hsl(var(--primary) / 0.2);
+}
+.loader-spinner-bar {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  border: 3px solid transparent;
+  border-top-color: hsl(var(--primary));
+  animation: app-spin 0.9s linear infinite;
+}

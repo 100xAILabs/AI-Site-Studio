@@ -28,6 +28,45 @@ const tabIsolatedStorage = {
 let activeWs = null;
 let activeWsPingTimer = null;
 let refreshTimer = null;
+let inFlightRefresh = null;
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = 6000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function refreshSessionToken({ timeoutMs = 6000 } = {}) {
+  if (!inFlightRefresh) {
+    inFlightRefresh = (async () => {
+      try {
+        const res = await fetchWithTimeout(
+          `${API_BASE}/auth/refresh`,
+          { method: "POST", credentials: "include" },
+          timeoutMs
+        );
+        if (!res.ok) {
+          return { ok: false, status: res.status, token: null };
+        }
+        const data = await res.json().catch(() => ({}));
+        const nextToken = data?.access_token || null;
+        if (nextToken) {
+          useAuthStore.getState()?.setToken(nextToken);
+        }
+        return { ok: Boolean(nextToken), status: res.status, token: nextToken };
+      } catch (_) {
+        return { ok: false, status: 0, token: null };
+      } finally {
+        inFlightRefresh = null;
+      }
+    })();
+  }
+  return inFlightRefresh;
+}
 
 function initWebSocketSession(token) {
   if (!token) {
@@ -91,11 +130,15 @@ export const useAuthStore = create(
       token: null,
       isSignedIn: false,
       isLoaded: false,          // true once hydrated
+      isLoading: false,
       pendingRedirect: null,    // set after OAuth redirect; consumed by App to navigate()
 
       // ── Actions ────────────────────────────────────────
       /** Called once on app mount to mark as hydrated */
       setLoaded: async () => {
+        // React StrictMode can run the mount effect twice during one exchange.
+        if (get().isLoading || get().isLoaded) return;
+        set({ isLoading: true });
         // Access tokens are memory-only. Remove tokens persisted by older builds;
         // the HttpOnly refresh cookie restores the session without exposing JWTs to JS.
         try {
@@ -105,13 +148,13 @@ export const useAuthStore = create(
           sessionStorage.removeItem("aisitestudio_token");
         } catch (_) {}
         set({ token: null, user: null, isSignedIn: false });
-        // Look for one-time OAuth authorization code in URL (prevent tokens in URL / login CSRF)
-        const urlParams = new URLSearchParams(window.location.search);
-        const urlCode = urlParams.get('code');
-        const urlRedirect = urlParams.get('redirect');
-
-        if (urlCode) {
+        if (window.location.pathname.replace(/\/+$/, "") === "/auth/complete") {
+          const urlParams = new URLSearchParams(window.location.search);
+          const urlCode = urlParams.get("code");
+          const urlRedirect = urlParams.get("redirect") || "/";
           try {
+            window.history.replaceState(window.history.state, "", window.location.pathname);
+            if (!urlCode) return;
             const res = await fetch(`${API_BASE}/auth/exchange`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
@@ -123,32 +166,33 @@ export const useAuthStore = create(
               if (data.access_token) {
                 get().setToken(data.access_token);
                 await get().fetchProfile();
-                if (urlRedirect && urlRedirect.startsWith('/') && !urlRedirect.startsWith('//') && !urlRedirect.includes('://')) {
-                  set({ pendingRedirect: urlRedirect });
+                if (get().isSignedIn) {
+                  const safe = urlRedirect.startsWith("/") && !urlRedirect.startsWith("//")
+                    && !urlRedirect.includes("\\") && !/[\r\n\t]/.test(urlRedirect);
+                  set({ pendingRedirect: safe ? urlRedirect : "/" });
                 }
               }
             }
           } catch (e) {
             console.warn("OAuth code exchange failed:", e);
+          } finally {
+            set({ isLoaded: true, isLoading: false });
           }
-          // Clean authorization code from URL
-          window.history.replaceState({}, document.title, window.location.pathname);
-          set({ isLoaded: true });
         } else {
           try {
-            const refreshRes = await fetch(`${API_BASE}/auth/refresh`, {
-              method: "POST",
-              credentials: "include",
-            });
-            if (refreshRes.ok) {
-              const refreshed = await refreshRes.json();
-              if (refreshed.access_token) get().setToken(refreshed.access_token);
+            let refreshed = await refreshSessionToken({ timeoutMs: 15000 });
+            if (!refreshed.ok && (refreshed.status === 0 || refreshed.status === 503)) {
+              await new Promise((resolve) => setTimeout(resolve, 450));
+              refreshed = await refreshSessionToken({ timeoutMs: 15000 });
+            }
+            if (refreshed.token) {
               await get().fetchProfile();
             }
           } catch (_) {
             // Offline/expired sessions remain signed out; no credential is stored in Web Storage.
+          } finally {
+            set({ isLoaded: true, isLoading: false });
           }
-          set({ isLoaded: true });
         }
       },
 
@@ -160,12 +204,9 @@ export const useAuthStore = create(
         if (token) {
           refreshTimer = setTimeout(async () => {
             try {
-              const res = await fetch(`${API_BASE}/auth/refresh`, { method: "POST", credentials: "include" });
-              if (res.ok) {
-                const refreshed = await res.json();
-                if (refreshed.access_token) get().setToken(refreshed.access_token);
-              } else {
-                get().signOut();
+              const refreshed = await refreshSessionToken({ timeoutMs: 15000 });
+              if (!refreshed.ok && (refreshed.status === 401 || refreshed.status === 403)) {
+                set({ user: null, token: null, isSignedIn: false });
               }
             } catch (_) {
               // A later authenticated request can retry after a transient network interruption.
@@ -181,12 +222,23 @@ export const useAuthStore = create(
         if (!token) return;
 
         try {
-          const res = await fetch(`${API_BASE}/auth/me`, {
+          let res = await fetchWithTimeout(`${API_BASE}/auth/me`, {
             credentials: "include",
             headers: {
               'Authorization': `Bearer ${token}`
             }
-          });
+          }, 12000);
+          if (res.status === 401) {
+            const refreshed = await refreshSessionToken({ timeoutMs: 15000 });
+            if (refreshed.token) {
+              res = await fetchWithTimeout(`${API_BASE}/auth/me`, {
+                credentials: "include",
+                headers: {
+                  'Authorization': `Bearer ${refreshed.token}`
+                }
+              }, 12000);
+            }
+          }
           if (res.ok) {
             const dbUser = await res.json();
             const mappedUser = {
@@ -198,7 +250,8 @@ export const useAuthStore = create(
             };
             set({ user: mappedUser, isSignedIn: true });
           } else if (res.status === 401 || res.status === 403) {
-            get().signOut();
+            // Clear only in-memory auth state so an HTTP 401/race does not wipe a valid refresh cookie on /logout.
+            set({ user: null, token: null, isSignedIn: false });
           } else {
             console.warn("fetchProfile returned non-OK status:", res.status);
           }

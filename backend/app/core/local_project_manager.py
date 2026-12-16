@@ -267,6 +267,78 @@ class LocalProjectManager:
         logger.info("[LocalProjectManager] Saved revision %d (%s) for project '%s'", rev_num, rev_folder_name, project_dir.name)
         return project_dir
 
+    def patch_project_files(
+        self,
+        template_id: UUID | str,
+        changed_files: dict[str, str | bytes],
+        instruction: str = "",
+        slug: str = "",
+        create_revision: bool = True,
+    ) -> Optional[Path]:
+        """
+        Incrementally update only changed_files in 'latest/' (and optionally 'revisions/')
+        without rewriting unchanged media/assets. Returns None if 'latest/' is not initialized.
+        """
+        project_dir = self._resolve_project_dir(slug or str(template_id))
+        if (not project_dir.exists() or not (project_dir / "latest").is_dir()) and slug and str(template_id) != slug:
+            alt_dir = self._resolve_project_dir(str(template_id))
+            if alt_dir.exists() and (alt_dir / "latest").is_dir():
+                project_dir = alt_dir
+
+        latest_dir = project_dir / "latest"
+        if not project_dir.exists() or not _is_within(self.base_dir, project_dir) or not latest_dir.is_dir():
+            return None
+
+        # Write only modified files to latest/
+        rev_dir: Optional[Path] = None
+        rev_folder_name = ""
+        rev_num = 0
+        meta_file = project_dir / "metadata.json"
+        meta: dict[str, Any] = {}
+        if meta_file.exists():
+            try:
+                meta = json.loads(meta_file.read_text(encoding="utf-8-sig"))
+            except Exception:
+                meta = {}
+
+        if create_revision and changed_files:
+            rev_num = int(meta.get("current_revision", 0)) + 1
+            ts_slug = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+            rev_folder_name = f"rev_{rev_num:03d}_{ts_slug}"
+            rev_dir = project_dir / "revisions" / rev_folder_name
+            rev_dir.mkdir(parents=True, exist_ok=True)
+
+        written = 0
+        for rel_path, content in changed_files.items():
+            if not _clean_rel_path(rel_path):
+                continue
+            targets = [latest_dir] + ([rev_dir] if rev_dir is not None else [])
+            for target_base in targets:
+                dest = _contained_path(target_base, rel_path)
+                if dest is None:
+                    continue
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                if isinstance(content, str):
+                    dest.write_text(content, encoding="utf-8", errors="replace")
+                else:
+                    dest.write_bytes(content)
+            written += 1
+
+        if rev_dir is not None and written > 0:
+            meta["current_revision"] = rev_num
+            meta["updated_at"] = datetime.now(timezone.utc).isoformat()
+            rev_list = meta.setdefault("revisions", [])
+            rev_list.append({
+                "revision": rev_num,
+                "folder": rev_folder_name,
+                "instruction": instruction[:300],
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "file_count": written,
+            })
+            meta_file.write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+
+        return project_dir
+
     def clone_project(
         self,
         source_identifier: UUID | str,

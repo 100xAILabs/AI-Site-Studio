@@ -767,7 +767,7 @@ export default function TemplateDetailsPage({ slug: propSlug, creatorSlug: propC
     return base;
   })();
 
-  const effectiveCreatorSlug = creatorSlug || template?.seller?.creator_store_slug || template?.seller?.store_slug;
+  const effectiveCreatorSlug = creatorSlug;
   const demoTargetUrl = template
       ? (effectiveCreatorSlug
         ? `/creator/${encodeURIComponent(effectiveCreatorSlug)}/demo/${encodeURIComponent(template.slug || template.id)}`
@@ -883,7 +883,7 @@ export default function TemplateDetailsPage({ slug: propSlug, creatorSlug: propC
           thumbnail: template.thumbnail_url || template.gallery_images?.[0] || "",
           licenseType: resolvedLic,
           seller_id: template.seller_id,
-          creator_slug: creatorSlug || template.seller?.creator_store_slug,
+          creator_slug: creatorSlug,
           creator_brand_name: creatorStorefront?.brand_name || template.seller?.creator_brand_name,
         });
         navigate(creatorSlug ? `/creator/${creatorSlug}/checkout` : "/checkout");
@@ -922,7 +922,7 @@ export default function TemplateDetailsPage({ slug: propSlug, creatorSlug: propC
       thumbnail: template.thumbnail_url || template.gallery_images?.[0] || "",
       licenseType: activeLicense,
       seller_id: template.seller_id,
-      creator_slug: creatorSlug || template.seller?.creator_store_slug,
+      creator_slug: creatorSlug,
       creator_brand_name: creatorStorefront?.brand_name || template.seller?.creator_brand_name,
     });
   };
@@ -943,7 +943,7 @@ export default function TemplateDetailsPage({ slug: propSlug, creatorSlug: propC
         thumbnail: template.thumbnail_url || template.gallery_images?.[0] || "",
         licenseType: activeLicense,
         seller_id: template.seller_id,
-        creator_slug: creatorSlug || template.seller?.creator_store_slug,
+        creator_slug: creatorSlug,
         creator_brand_name: creatorStorefront?.brand_name || template.seller?.creator_brand_name,
       });
     }

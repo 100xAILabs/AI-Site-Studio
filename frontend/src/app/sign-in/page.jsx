@@ -38,8 +38,9 @@ export default function SignInPage({ isRegister = false }) {
   const searchCreatorSlug = new URLSearchParams(location.search).get("creator");
   const creatorSlug = routeCreatorSlug || searchCreatorSlug;
 
-  const from = new URLSearchParams(location.search).get("from") || "/dashboard";
-  const urlError = new URLSearchParams(location.search).get("error") || "";
+  const searchQuery = new URLSearchParams(location.search);
+  const from = searchQuery.get("from") || searchQuery.get("redirect") || "/dashboard";
+  const urlError = searchQuery.get("error") || "";
 
   const { isSignedIn, isLoaded } = useAppUser();
   const cartItems = useCartStore((s) => s.items);
@@ -198,17 +199,6 @@ export default function SignInPage({ isRegister = false }) {
       setAuthLoading(false);
     }
   };
-
-  if (!isLoaded) {
-    return (
-      <div className="auth-loading-state">
-        <div className="loader-spinner-container">
-          <div className="loader-spinner-bg" />
-          <div className="loader-spinner-bar" />
-        </div>
-      </div>
-    );
-  }
 
   const roleLabel = role === "seller" ? "Seller" : "Buyer";
 

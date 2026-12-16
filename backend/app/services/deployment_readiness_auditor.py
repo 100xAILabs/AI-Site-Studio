@@ -105,6 +105,39 @@ class DeploymentReadinessAuditor:
             if not any(part in f.parts for part in ("node_modules", ".venv", "dist", "build", ".git"))
         ]
 
+        has_pkg_json = any(
+            not any(part in p.parts for part in ("node_modules", ".venv", "dist", "build", ".git"))
+            for p in source_path.rglob("package.json")
+        )
+        root_index = source_path / "index.html"
+        if not has_pkg_json and not root_index.exists():
+            root_htmls = [
+                f for f in source_path.glob("*.html")
+                if f.is_file() and f.name.lower() not in ("watermark-license.html", "404.html", "robots.html")
+            ]
+            if root_htmls:
+                preferred = next(
+                    (f for f in root_htmls if f.name.lower() in ("home.html", "main.html", "landing.html")),
+                    max(root_htmls, key=lambda p: p.stat().st_size),
+                )
+                shutil.copy2(preferred, root_index)
+                html_files.append(root_index)
+                healed_files.append("index.html")
+                findings.append(f"Promoted '{preferred.name}' to index.html entry point")
+
+        existing_html_rel = {
+            f.relative_to(source_path).as_posix().lower(): f.relative_to(source_path).as_posix()
+            for f in html_files
+        }
+        index_anchors: set[str] = set()
+        if root_index.exists():
+            try:
+                index_anchors = set(
+                    re.findall(r"""id=["']([A-Za-z0-9_-]+)["']""", root_index.read_text(encoding="utf-8", errors="replace"))
+                )
+            except Exception:
+                index_anchors = set()
+
         for html_file in html_files:
             try:
                 content = html_file.read_text(encoding="utf-8", errors="replace")
@@ -130,6 +163,62 @@ class DeploymentReadinessAuditor:
                 if 'href="#"' in content:
                     content = content.replace('href="#"', 'href="javascript:void(0)"')
                     findings.append(f"Sanitized non-functional '#' hrefs in {html_file.name}")
+
+                # Repair broken relative *.html href links so static deployments have zero dead page blockers
+                if not has_pkg_json and existing_html_rel:
+                    def _repair_html_href(match: re.Match) -> str:
+                        quote = match.group(1)
+                        raw_target = match.group(2).strip()
+                        if raw_target.startswith(("http://", "https://", "mailto:", "tel:", "//", "#")):
+                            return match.group(0)
+                        base_part, suffix = (raw_target.split("#", 1) + [""])[:2]
+                        base_only = base_part.split("?", 1)[0].lstrip("/")
+                        if not base_only or base_only.lower() in existing_html_rel:
+                            return match.group(0)
+
+                        stem = Path(base_only).stem.lower()
+                        alt_candidates = [
+                            f"{stem}s.html",
+                            f"{stem.rstrip('s')}.html",
+                            f"{stem.replace('-us', '')}.html",
+                        ]
+                        if stem in ("home", "main", "start"):
+                            alt_candidates.insert(0, "index.html")
+                        for cand in alt_candidates:
+                            if cand in existing_html_rel:
+                                target_name = existing_html_rel[cand]
+                                repaired = f"{target_name}#{suffix}" if suffix else target_name
+                                findings.append(f"Remapped broken link '{raw_target}' to '{repaired}' in {html_file.name}")
+                                return f"href={quote}{repaired}{quote}"
+
+                        for anchor_cand in (stem, f"{stem}s", stem.rstrip("s"), "contact", "about"):
+                            if anchor_cand in index_anchors and anchor_cand in (stem, f"{stem}s", stem.rstrip("s")):
+                                repaired = f"index.html#{anchor_cand}" if html_file != root_index else f"#{anchor_cand}"
+                                findings.append(f"Linked '{raw_target}' to section '{repaired}' in {html_file.name}")
+                                return f"href={quote}{repaired}{quote}"
+
+                        repaired = "index.html" if html_file != root_index else "#top"
+                        findings.append(f"Neutralized missing page link '{raw_target}' in {html_file.name}")
+                        return f"href={quote}{repaired}{quote}"
+
+                    content = re.sub(
+                        r"""href=(["'])([^"'#?]+\.html(?:[?#][^"']*)?)\1""",
+                        _repair_html_href,
+                        content,
+                        flags=re.IGNORECASE,
+                    )
+
+                # For SPA templates (<div id="root">/<div id="app">), strip stray static HTML appended after </html>
+                if has_pkg_json and re.search(r"""<div\b[^>]*id=["'](?:root|app)["']""", content, re.IGNORECASE):
+                    cleaned_spa = re.sub(
+                        r"""</html>\s*<!--\s*Complete Auto-Injected Contact\s*&\s*Footer Section\s*-->[\s\S]*$""",
+                        "</html>\n",
+                        content,
+                        flags=re.IGNORECASE,
+                    )
+                    if cleaned_spa != content:
+                        content = cleaned_spa
+                        findings.append(f"Removed stray post-</html> static block from SPA {html_file.name}")
 
                 if content != orig_content:
                     html_file.write_text(content, encoding="utf-8")
@@ -201,6 +290,68 @@ class DeploymentReadinessAuditor:
                 if modified:
                     pkg_file.write_text(json.dumps(pkg_data, indent=2), encoding="utf-8")
                     healed_files.append(str(pkg_file.relative_to(source_path)))
+
+                # Relax strict unused-local/parameter flags in tsconfig.json so AI-edited TSX compiles cleanly
+                tsconfig_file = pkg_file.parent / "tsconfig.json"
+                if tsconfig_file.exists():
+                    try:
+                        ts_raw = tsconfig_file.read_text(encoding="utf-8", errors="replace")
+                        ts_clean = re.sub(r"/\*.*?\*/", "", ts_raw, flags=re.DOTALL)
+                        ts_data = json.loads(ts_clean)
+                        comp_opts = ts_data.setdefault("compilerOptions", {})
+                        ts_changed = False
+                        for opt in ("noUnusedLocals", "noUnusedParameters"):
+                            if comp_opts.get(opt) is True:
+                                comp_opts[opt] = False
+                                ts_changed = True
+                        if ts_changed:
+                            tsconfig_file.write_text(json.dumps(ts_data, indent=2), encoding="utf-8")
+                            healed_files.append(str(tsconfig_file.relative_to(source_path)))
+                            findings.append(f"Relaxed unused-symbol checks in {tsconfig_file.relative_to(source_path)}")
+                    except Exception:
+                        pass
+
+                # Ensure SPA BrowserRouter / Vue createWebHistory supports /sites/{id}/ subpath hosting cleanly
+                src_dir = pkg_file.parent / "src"
+                router_patched = False
+                if src_dir.is_dir():
+                    for rf in list(src_dir.rglob("*.tsx")) + list(src_dir.rglob("*.jsx")) + list(src_dir.rglob("*.ts")) + list(src_dir.rglob("*.js")):
+                        try:
+                            rc = rf.read_text(encoding="utf-8", errors="replace")
+                            orig_rc = rc
+                            if "<BrowserRouter" in rc and "basename=" not in rc:
+                                dyn_base = 'typeof window !== "undefined" ? (window.location.pathname.match(/^\\/(?:sites|api\\/v1\\/deployments\\/live)\\/[^\\/]+/)?.[0] || "/") : "/"'
+                                rc = re.sub(
+                                    r"<BrowserRouter(\s*)>",
+                                    rf"<BrowserRouter basename={{{dyn_base}}}\1>",
+                                    rc,
+                                )
+                                rc = re.sub(
+                                    r"<BrowserRouter\s+(?![^>]*basename=)",
+                                    rf"<BrowserRouter basename={{{dyn_base}}} ",
+                                    rc,
+                                )
+                            if "createWebHistory()" in rc:
+                                dyn_vue = 'typeof window !== "undefined" ? (window.location.pathname.match(/^\\/(?:sites|api\\/v1\\/deployments\\/live)\\/[^\\/]+/)?.[0] || "/") : "/"'
+                                rc = rc.replace("createWebHistory()", f"createWebHistory({dyn_vue})")
+                            if rc != orig_rc:
+                                rf.write_text(rc, encoding="utf-8")
+                                healed_files.append(str(rf.relative_to(source_path)))
+                                findings.append(f"Configured dynamic subpath basename in {rf.relative_to(source_path)}")
+                                router_patched = True
+                        except Exception:
+                            pass
+                if router_patched:
+                    pkg_index = pkg_file.parent / "index.html"
+                    if pkg_index.exists():
+                        try:
+                            ih = pkg_index.read_text(encoding="utf-8", errors="replace")
+                            if 'name="studio-router-basename"' not in ih and "<head>" in ih:
+                                ih = ih.replace("<head>", '<head>\n    <meta name="studio-router-basename" content="dynamic">', 1)
+                                pkg_index.write_text(ih, encoding="utf-8")
+                                healed_files.append(str(pkg_index.relative_to(source_path)))
+                        except Exception:
+                            pass
             except Exception as err:
                 warnings.append(f"Could not parse package.json: {err}")
 

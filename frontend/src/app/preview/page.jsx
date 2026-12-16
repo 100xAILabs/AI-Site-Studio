@@ -664,6 +664,7 @@ export default function PreviewPage() {
   const [loadingTemplate, setLoadingTemplate] = useState(false);
 
   // Authentication & AI Token State
+  const isLoaded = useAuthStore((s) => s.isLoaded);
   const isSignedIn = useAuthStore((s) => s.isSignedIn);
   const authToken = useAuthStore((s) => s.token);
   const user = useAuthStore((s) => s.user);
@@ -677,7 +678,7 @@ export default function PreviewPage() {
     let active = true;
     setPreviewAccessUrl("");
     setPreviewAccessError("");
-    if (!effectiveTemplateId || effectiveTemplateId === "default") {
+    if (!effectiveTemplateId || effectiveTemplateId === "default" || !isLoaded) {
       return () => { active = false; };
     }
     if (!authToken && templateData && templateData.status !== "published") {
@@ -698,7 +699,7 @@ export default function PreviewPage() {
         if (active) setPreviewAccessError(error?.message || "Could not authorize the live preview. Please retry.");
       });
     return () => { active = false; };
-  }, [effectiveTemplateId, authToken, previewAccessRetry]);
+  }, [effectiveTemplateId, authToken, isLoaded, previewAccessRetry]);
 
   useEffect(() => {
     if (typeof user?.ai_credits === "number") {
@@ -814,11 +815,16 @@ export default function PreviewPage() {
   const assetFileInputRef = useRef(null);
   const [selectedAssetForUpload, setSelectedAssetForUpload] = useState(null);
 
-  const fetchProjectAssets = async () => {
-    if (!templateId) return;
+  const fetchProjectAssets = async (explicitTemplateId = null) => {
+    const targetId = explicitTemplateId || effectiveTemplateId || templateId;
+    if (!targetId) return;
     setLoadingAssets(true);
     try {
-      const res = await fetch(`${API_BASE}/preview/live/${templateId}/assets`);
+      const assetsEndpoint = (!explicitTemplateId && previewAccessUrl)
+        ? `${previewAccessUrl.replace(/\/+$/, "")}/assets`
+        : `${API_BASE}/preview/live/${targetId}/assets`;
+      const headers = authToken ? { Authorization: `Bearer ${authToken}` } : {};
+      const res = await fetch(assetsEndpoint, { headers, credentials: "include" });
       if (res.ok) {
         const data = await res.json();
         setProjectAssets(data.assets || []);
@@ -834,7 +840,7 @@ export default function PreviewPage() {
     if (editorMode === "assets") {
       fetchProjectAssets();
     }
-  }, [editorMode, templateId]);
+  }, [editorMode, effectiveTemplateId, previewAccessUrl, authToken]);
 
   const handleTriggerReplaceAsset = (asset) => {
     setSelectedAssetForUpload(asset);
@@ -904,7 +910,7 @@ export default function PreviewPage() {
         );
         setNotice(`✓ Replaced photo "${selectedAssetForUpload.filename}"! Code remains 100% intact.`);
         setTimeout(() => setNotice(""), 4000);
-        await fetchProjectAssets();
+        await fetchProjectAssets(draftId);
       } else {
         if (res.status === 402 || data?.detail?.includes("token") || data?.detail?.includes("credit")) {
           setShowTokensDepletedModal(true);
@@ -924,12 +930,12 @@ export default function PreviewPage() {
     if (!asset || !templateId) return;
     setRestoringAssetPath(asset.rel_path);
     try {
-      const draftId = customDraftId || activeTemplateId;
+      const draftId = customDraftId || effectiveTemplateId || activeTemplateId;
       const res = await fetch(`${API_BASE}/preview/live/${draftId}/assets/restore`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${authToken}`,
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
         },
         body: JSON.stringify({ target_rel_path: asset.rel_path }),
       });
@@ -944,11 +950,20 @@ export default function PreviewPage() {
           return next;
         });
         setProjectAssets((prev) =>
-          prev.map((a) => (a.rel_path === asset.rel_path ? { ...a, has_backup: false, timestamp: newTs } : a))
+          prev.map((a) =>
+            a.rel_path === asset.rel_path
+              ? {
+                  ...a,
+                  has_backup: false,
+                  timestamp: newTs,
+                  ...(data.restored_code_ref ? { preview_url: data.restored_code_ref, code_ref: data.restored_code_ref } : {}),
+                }
+              : a
+          )
         );
         setNotice(`✓ Returned original photo for "${asset.filename}"!`);
         setTimeout(() => setNotice(""), 4000);
-        await fetchProjectAssets();
+        await fetchProjectAssets(draftId);
       } else {
         alert(data.detail || "Failed to return asset.");
       }
@@ -985,18 +1000,32 @@ export default function PreviewPage() {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [iframeKey, setIframeKey] = useState(0);
 
-  // Multi-Page Visual AI Studio State
+  // Multi-Page Visual AI Studio State (populated strictly from real physical template pages once loaded)
   const [pages, setPages] = useState([
     { id: "index.html", title: "Home", icon: "🏠", sectionKey: "hero", path: "index.html" },
-    { id: "about.html", title: "About", icon: "🏢", sectionKey: "about", path: "about.html" },
-    { id: "services.html", title: "Services", icon: "⚙️", sectionKey: "services", path: "services.html" },
-    { id: "pricing.html", title: "Pricing", icon: "💳", sectionKey: "pricing", path: "pricing.html" },
-    { id: "contact.html", title: "Contact", icon: "✉️", sectionKey: "contact", path: "contact.html" },
   ]);
   const [activePage, setActivePage] = useState(() => searchParams.get("page") || "index.html");
   const [showAddPageModal, setShowAddPageModal] = useState(false);
   const [newPageName, setNewPageName] = useState("");
   const [newPagePreset, setNewPagePreset] = useState("content");
+  const [newPagePrompt, setNewPagePrompt] = useState("");
+  const [addPageError, setAddPageError] = useState("");
+  const [creatingPage, setCreatingPage] = useState(false);
+  const [pageBuildStage, setPageBuildStage] = useState(0);
+  const [pageBuildResult, setPageBuildResult] = useState(null);
+
+  useEffect(() => {
+    if (!creatingPage) return undefined;
+    setPageBuildStage(0);
+    const t1 = setTimeout(() => setPageBuildStage(1), 1600);
+    const t2 = setTimeout(() => setPageBuildStage(2), 5500);
+    const t3 = setTimeout(() => setPageBuildStage(3), 12000);
+    return () => {
+      clearTimeout(t1);
+      clearTimeout(t2);
+      clearTimeout(t3);
+    };
+  }, [creatingPage]);
 
   const handleSelectPage = async (page) => {
     const isFile = page.id && !page.id.startsWith("#");
@@ -1045,63 +1074,89 @@ export default function PreviewPage() {
     setTimeout(() => setNotice(""), 3000);
   };
 
-  const handleConfirmAddPage = () => {
-    if (!newPageName.trim()) return;
-    const cleanSlug = newPageName.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  const handleConfirmAddPage = async () => {
+    const title = newPageName.trim();
+    if (!title || creatingPage) return;
+    const cleanSlug = title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
     if (!cleanSlug) {
-      setNotice("Use at least one letter or number in the page title.");
+      setAddPageError("Use at least one letter or number in the page title.");
       return;
     }
-    const currentFw = (detectedFramework || templateData?.framework || "").toLowerCase();
-    const isReact = currentFw.includes("react") || currentFw.includes("next");
-    const isVue = currentFw.includes("vue");
-    const pageExt = isReact ? ".jsx" : isVue ? ".vue" : ".html";
-    const pageFileName = `${cleanSlug}${pageExt}`;
-    if (pages.some((page) => page.id.toLowerCase() === pageFileName.toLowerCase())) {
-      setNotice("A page with that name already exists.");
-      return;
-    }
-    const newPageObj = {
-      id: pageFileName,
-      title: newPageName.trim(),
-      icon: isReact ? "⚛️" : isVue ? "🟢" : "📄",
-      path: pageFileName,
-      sectionKey: cleanSlug,
-      isNew: true,
-    };
-    setPages((prev) => [...prev, newPageObj]);
 
-    // If section does not exist in the left filter column, register it dynamically
-    if (!sections.some((s) => s.id === cleanSlug)) {
-      const newSec = {
-        id: cleanSlug,
-        name: `${newPageName.trim()} Page`,
-        category: "Custom Subpages",
-        icon: FileText,
-        desc: `Custom dynamic page layout for ${newPageName.trim()}`,
-        targetSection: cleanSlug,
-      };
-      setSections((prev) => [...prev, newSec]);
-      setSectionProps((prev) => ({
-        ...prev,
-        [cleanSlug]: {
-          headline: newPageName.trim(),
-          subheadline: `Discover our specialized ${newPageName.trim()} solutions and resources.`,
-          sectionTitle: newPageName.trim(),
-          sectionSubtitle: `Welcome to the official ${newPageName.trim()} subpage.`,
-          story: `This page is fully integrated into your multi-page website studio. Customize its layout, copy, and components lively.`,
-          primaryCta: "Learn More",
-          themeColor: brand.primary_color || "#c89666",
+    const targetId = customDraftId || activeTemplateId;
+    if (!targetId || targetId === "default") {
+      setAddPageError("Open a real template draft to create persistent pages.");
+      return;
+    }
+
+    setAddPageError("");
+    setPageBuildResult(null);
+    setCreatingPage(true);
+    try {
+      const effectiveToken = authToken || useAuthStore.getState()?.token;
+      const res = await api.post(
+        `/preview/live/${targetId}/pages`,
+        {
+          title,
+          preset: newPagePreset,
+          description: newPagePrompt.trim() || undefined,
         },
-      }));
+        effectiveToken,
+        { timeoutMs: 240000 }
+      );
+      const nextDraftId = res?.template_id || targetId;
+      if (nextDraftId && nextDraftId !== customDraftId) {
+        setCustomDraftId(nextDraftId);
+        try {
+          const u = new URL(window.location.href);
+          u.searchParams.set("template", nextDraftId);
+          window.history.replaceState(null, "", u.pathname + u.search);
+        } catch (_) {}
+      }
+      if (Array.isArray(res?.pages) && res.pages.length > 0) {
+        setPages(res.pages);
+      }
+      const createdId = res?.page?.id || `${cleanSlug.replace(/-page$/, "")}.html`;
+      setPageBuildStage(4);
+      setPageBuildResult({
+        title,
+        pageId: createdId,
+        createdFile: res?.created_file || createdId,
+        connectedFiles: Array.isArray(res?.connected_files) ? res.connected_files : [],
+        message: res?.message || `Created "${title}" and connected it to your template.`,
+      });
+      setActivePage(createdId);
+      setIframeKey((k) => k + 1);
+      setHasUnfinalizedChanges(false);
+      try {
+        queryClient.invalidateQueries({ queryKey: ["seller-templates"] });
+        queryClient.invalidateQueries({ queryKey: ["my-templates"] });
+        queryClient.invalidateQueries({ queryKey: ["creator-templates"] });
+      } catch (_) {}
+      // Load real extracted sections for the newly created page
+      try {
+        const extRes = await api.get(`/preview/live/${nextDraftId}/extracted-data?page=${encodeURIComponent(createdId)}`, effectiveToken);
+        if (extRes?.status === "success" && extRes?.sections) {
+          setSectionProps((prev) => ({ ...prev, ...extRes.sections }));
+          initialSectionPropsRef.current = { ...initialSectionPropsRef.current, ...extRes.sections };
+          if (extRes.sections_list?.length > 0) {
+            const realDetected = extRes.sections_list.map((s) => ({
+              ...s,
+              icon: ICON_MAP[s.icon] || SECTION_ICONS[s.id] || Globe,
+            }));
+            setSections(realDetected);
+            setSelectedSectionId(realDetected[0].id);
+          }
+        }
+      } catch (_) {}
+      setNotice(res?.message || `✓ AI created "${title}" and connected it to your website!`);
+      setTimeout(() => setNotice(""), 5500);
+    } catch (err) {
+      console.warn("Could not create real template page:", err);
+      setAddPageError(err?.message || "Could not create the new page. Please try again.");
+    } finally {
+      setCreatingPage(false);
     }
-
-    setActivePage(pageFileName);
-    setSelectedSectionId(cleanSlug);
-    setShowAddPageModal(false);
-    setNewPageName("");
-    setNotice(`Added "${newPageName.trim()}" to this editor session. A source page file is not created yet.`);
-    setTimeout(() => setNotice(""), 4000);
   };
 
   // Master Brand State
@@ -1269,10 +1324,10 @@ export default function PreviewPage() {
         if (data) {
           setTemplateData(data);
 
-          // If the template is already an owned draft, bind directly to it
-          if (data.status === "draft" && data.seller_id === user?.id) {
+          // If the template is already an owned custom draft, bind directly to it; otherwise fork an isolated copy
+          if (data.status === "draft" && data.template_origin !== "studio" && data.seller_id === user?.id) {
             setCustomDraftId(data.id);
-          } else if (isSignedIn && data.status === "published" && !customDraftId) {
+          } else if (isSignedIn && !customDraftId) {
             // Check if user already owns a private draft clone for this purchased template
             api.post(`/preview/live/${activeTemplateId}/fork-draft`, {}, effectiveToken).then((fRes) => {
               const dId = fRes?.draft_id || fRes?.data?.draft_id;
@@ -1292,49 +1347,51 @@ export default function PreviewPage() {
           const isVueTemplate = fwStr.includes("vue");
           const homePageFile = isReactTemplate ? "App.jsx" : isVueTemplate ? "App.vue" : "index.html";
 
-          // Dynamically load generated project pages into multi-page switcher
-          if (data.changelog?.plan?.pages && Array.isArray(data.changelog.plan.pages) && data.changelog.plan.pages.length > 0) {
-            const dynamicPages = data.changelog.plan.pages.map((p, idx) => {
-              const baseName = (p.name || "page").toLowerCase().replace(/[^a-z0-9]+/g, "-");
-              const isHome = idx === 0 || p.filename === "index.html" || (p.name || "").toLowerCase() === "home";
-              const targetFname = isHome
-                ? homePageFile
-                : isReactTemplate
-                ? `${(p.name || "Page").replace(/[^a-zA-Z0-9]/g, "")}.jsx`
-                : isVueTemplate
-                ? `${(p.name || "Page").replace(/[^a-zA-Z0-9]/g, "")}.vue`
-                : (p.filename || `${baseName}.html`);
-              return {
-                id: targetFname,
-                title: isHome ? (isReactTemplate ? "App (Home)" : isVueTemplate ? "App (Home)" : "Home") : (p.name || targetFname.replace(/\.[a-z]+$/, "").replace(/[-_]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())),
-                icon: isHome ? (isReactTemplate ? "⚛️" : isVueTemplate ? "🟢" : "🏠") : (isReactTemplate ? "⚛️" : isVueTemplate ? "🟢" : "📄"),
-                path: targetFname,
-                sectionKey: targetFname.replace(/\.[a-z]+$/, ""),
-              };
-            });
-            setPages(dynamicPages);
-            setActivePage(homePageFile);
-          } else if (data.included_pages && Array.isArray(data.included_pages) && data.included_pages.length > 0) {
-            const dynamicPages = data.included_pages.map((pName, idx) => {
-              const clean = String(pName);
-              const isHome = idx === 0 || clean.toLowerCase() === "home" || clean.toLowerCase() === (data.title || "").toLowerCase();
-              const targetFname = isHome
-                ? homePageFile
-                : isReactTemplate
-                ? `${clean.replace(/[^a-zA-Z0-9]/g, "")}.jsx`
-                : isVueTemplate
-                ? `${clean.replace(/[^a-zA-Z0-9]/g, "")}.vue`
-                : (clean.endsWith(".html") ? clean : `${clean.toLowerCase().replace(/[^a-z0-9]+/g, "-")}.html`);
-              return {
-                id: targetFname,
-                title: isHome ? (isReactTemplate ? "App (Home)" : isVueTemplate ? "App (Home)" : "Home") : clean.replace(/\.[a-z]+$/, "").replace(/[-_]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()),
-                icon: isHome ? (isReactTemplate ? "⚛️" : isVueTemplate ? "🟢" : "🏠") : (isReactTemplate ? "⚛️" : isVueTemplate ? "🟢" : "📄"),
-                path: targetFname,
-                sectionKey: targetFname.replace(/\.[a-z]+$/, ""),
-              };
-            });
-            setPages(dynamicPages);
-            setActivePage(homePageFile);
+          // Only fall back to DB plan/included_pages if live source extraction didn't return physical pages
+          if (!(extracted?.status === "success" && Array.isArray(extracted.pages) && extracted.pages.length > 0)) {
+            if (data.changelog?.plan?.pages && Array.isArray(data.changelog.plan.pages) && data.changelog.plan.pages.length > 0) {
+              const dynamicPages = data.changelog.plan.pages.map((p, idx) => {
+                const baseName = (p.name || "page").toLowerCase().replace(/[^a-z0-9]+/g, "-");
+                const isHome = idx === 0 || p.filename === "index.html" || (p.name || "").toLowerCase() === "home";
+                const targetFname = isHome
+                  ? homePageFile
+                  : isReactTemplate
+                  ? `${(p.name || "Page").replace(/[^a-zA-Z0-9]/g, "")}.jsx`
+                  : isVueTemplate
+                  ? `${(p.name || "Page").replace(/[^a-zA-Z0-9]/g, "")}.vue`
+                  : (p.filename || `${baseName}.html`);
+                return {
+                  id: targetFname,
+                  title: isHome ? (isReactTemplate ? "App (Home)" : isVueTemplate ? "App (Home)" : "Home") : (p.name || targetFname.replace(/\.[a-z]+$/, "").replace(/[-_]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())),
+                  icon: isHome ? (isReactTemplate ? "⚛️" : isVueTemplate ? "🟢" : "🏠") : (isReactTemplate ? "⚛️" : isVueTemplate ? "🟢" : "📄"),
+                  path: targetFname,
+                  sectionKey: targetFname.replace(/\.[a-z]+$/, ""),
+                };
+              });
+              setPages(dynamicPages);
+              setActivePage(homePageFile);
+            } else if (data.included_pages && Array.isArray(data.included_pages) && data.included_pages.length > 0) {
+              const dynamicPages = data.included_pages.map((pName, idx) => {
+                const clean = String(pName);
+                const isHome = idx === 0 || clean.toLowerCase() === "home" || clean.toLowerCase() === (data.title || "").toLowerCase();
+                const targetFname = isHome
+                  ? homePageFile
+                  : isReactTemplate
+                  ? `${clean.replace(/[^a-zA-Z0-9]/g, "")}.jsx`
+                  : isVueTemplate
+                  ? `${clean.replace(/[^a-zA-Z0-9]/g, "")}.vue`
+                  : (clean.endsWith(".html") ? clean : `${clean.toLowerCase().replace(/[^a-z0-9]+/g, "-")}.html`);
+                return {
+                  id: targetFname,
+                  title: isHome ? (isReactTemplate ? "App (Home)" : isVueTemplate ? "App (Home)" : "Home") : clean.replace(/\.[a-z]+$/, "").replace(/[-_]+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()),
+                  icon: isHome ? (isReactTemplate ? "⚛️" : isVueTemplate ? "🟢" : "🏠") : (isReactTemplate ? "⚛️" : isVueTemplate ? "🟢" : "📄"),
+                  path: targetFname,
+                  sectionKey: targetFname.replace(/\.[a-z]+$/, ""),
+                };
+              });
+              setPages(dynamicPages);
+              setActivePage(homePageFile);
+            }
           }
 
           if (primaryColor === "#c89666" && data.color_scheme) {
@@ -1486,7 +1543,7 @@ export default function PreviewPage() {
   const ensureUserDraftCopy = useCallback(async () => {
     if (customDraftId) return customDraftId;
     if (forkingRef.current) return null;
-    if (templateData && templateData.status === "draft") {
+    if (templateData?.status === "draft" && templateData.template_origin !== "studio") {
       setCustomDraftId(templateData.id);
       return templateData.id;
     }
@@ -1682,11 +1739,7 @@ export default function PreviewPage() {
   // ─────────────────────────────────────────────────────────────────────────
   const handleApplyThemeColorToProject = async (newColor) => {
     setHasUnfinalizedChanges(true);
-    let targetId = customDraftId;
-    if (!targetId && templateData?.status !== "draft") {
-      targetId = await ensureUserDraftCopy();
-    }
-    if (!targetId) targetId = effectiveTemplateId;
+    let targetId = customDraftId || effectiveTemplateId;
 
     if (!targetId || targetId === "default") {
       setNotice("Theme color preview updated in memory.");
@@ -1742,8 +1795,30 @@ export default function PreviewPage() {
 
   const [savingManual, setSavingManual] = useState(false);
   const [savingWithAi, setSavingWithAi] = useState(false);
+  const saveInFlightRef = useRef(false);
+  const pendingAutoSaveRef = useRef(false);
 
   const handleSaveManual = async (useAi = false, isAutoSave = false) => {
+    if (!isAutoSave && autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+
+    if (saveInFlightRef.current) {
+      if (isAutoSave) {
+        pendingAutoSaveRef.current = true;
+        return false;
+      }
+      // Wait briefly for an in-flight background auto-save to finish before sending explicit save
+      const waitStart = Date.now();
+      while (saveInFlightRef.current && Date.now() - waitStart < 5000) {
+        await new Promise((resolve) => setTimeout(resolve, 60));
+      }
+    }
+
+    saveInFlightRef.current = true;
+    pendingAutoSaveRef.current = false;
+
     if (!isAutoSave) {
       if (useAi) {
         setSavingWithAi(true);
@@ -1805,7 +1880,7 @@ export default function PreviewPage() {
           page_edits,
           use_ai: !!useAi,
           is_auto_save: !!isAutoSave
-        }, effectiveToken);
+        }, effectiveToken, { timeoutMs: useAi ? 240000 : 30000 });
         const newDraftId = res?.template_id || res?.data?.template_id;
         if (!newDraftId) throw new Error("The save endpoint did not return a draft ID.");
         if (typeof res?.ai_credits === "number") {
@@ -1827,7 +1902,9 @@ export default function PreviewPage() {
         } catch (_) {}
 
         if (!isAutoSave) {
-          navigate(`/preview?template=${newDraftId}&mode=live${activePage ? `&page=${encodeURIComponent(activePage)}` : ""}`, { replace: true });
+          if (newDraftId !== activeTemplateId) {
+            navigate(`/preview?template=${newDraftId}&mode=live${activePage ? `&page=${encodeURIComponent(activePage)}` : ""}`, { replace: true });
+          }
           setViewMode("live");
           setIframeKey((prev) => prev + 1);
           setShowSaveSuccess(true);
@@ -1858,11 +1935,18 @@ export default function PreviewPage() {
         setNotice(`Could not save changes: ${e?.message || "Please try again."}`);
       }
     } finally {
+      saveInFlightRef.current = false;
       if (!isAutoSave) {
         setSavingManual(false);
         setSavingWithAi(false);
       }
       setTimeout(() => setNotice(""), 3500);
+      if (isAutoSave && pendingAutoSaveRef.current) {
+        pendingAutoSaveRef.current = false;
+        autoSaveTimerRef.current = setTimeout(() => {
+          handleSaveManual(false, true);
+        }, 400);
+      }
     }
   };
   const handleFinalizeChanges = async (useAi = false) => {
@@ -1876,33 +1960,19 @@ export default function PreviewPage() {
   const handleSaveSingleSection = async (sectionId) => {
     const secObj = sections.find((s) => s.id === sectionId) || currentSection;
     const secName = secObj?.name || sectionId;
-    setSavingManual(true);
     setNotice(`💾 Saving "${secName}" section to project...`);
-    try {
-      const res = await handleSaveManual();
-      if (res !== false) {
-        setNotice(`✓ Saved "${secName}" section successfully!`);
-      }
-    } catch (err) {
-      setNotice(`Could not save "${secName}": ${err?.message || "Please try again."}`);
-    } finally {
-      setSavingManual(false);
+    const res = await handleSaveManual(false, false);
+    if (res) {
+      setNotice(`✓ Saved "${secName}" section successfully!`);
       setTimeout(() => setNotice(""), 5000);
     }
   };
 
   const handleSaveAllSections = async () => {
-    setSavingManual(true);
     setNotice("⚡ Saving all sections at once across your website...");
-    try {
-      const res = await handleSaveManual();
-      if (res !== false) {
-        setNotice("✓ Successfully saved all sections at once to your project draft!");
-      }
-    } catch (err) {
-      setNotice(`Could not save all sections: ${err?.message || "Please try again."}`);
-    } finally {
-      setSavingManual(false);
+    const res = await handleSaveManual(false, false);
+    if (res) {
+      setNotice("✓ Successfully saved all sections at once to your project draft!");
       setTimeout(() => setNotice(""), 5000);
     }
   };
@@ -2084,24 +2154,71 @@ export default function PreviewPage() {
     ]);
     setAiInput("");
     setIsAiProcessing(true);
-    setHasUnfinalizedChanges(true);
     setAiLogs(["Sending your request to the editor..."]);
     await persistBuildMessage("user", promptToRun);
 
-    const targetId = customDraftId || activeTemplateId;
+    let targetId = customDraftId || activeTemplateId;
     try {
       if (targetId !== "default") {
-        const res = await api.post(`/preview/live/${targetId}/edit-ai`, { prompt: promptToRun, model: selectedAiModel });
+        if (!customDraftId && isSignedIn) {
+          const ensuredDraftId = await ensureUserDraftCopy().catch(() => null);
+          if (ensuredDraftId) {
+            targetId = ensuredDraftId;
+            setCustomDraftId(ensuredDraftId);
+          }
+        }
+        const res = await api.post(`/preview/live/${targetId}/edit-ai`, {
+          prompt: promptToRun,
+          model: selectedAiModel,
+          active_page: activePage || undefined,
+        }, undefined, { timeoutMs: 240000 });
         if (typeof res?.ai_credits === "number") {
           setUserTokens(res.ai_credits);
+        }
+        if (res?.status === "warning") {
+          const warnMsg = res?.message || "Could not match target code for that prompt. Try naming the exact section or text.";
+          setNotice(warnMsg);
+          setAiHistory((prev) => [...prev, {
+            id: (Date.now() + 1).toString(),
+            role: "assistant",
+            text: warnMsg,
+            timestamp: "Just now",
+          }]);
+          await persistBuildMessage("assistant", warnMsg, "clarification");
+          return;
         }
         const newDraftId = res?.template_id || res?.data?.template_id;
         if (!newDraftId) throw new Error("The editor did not return a saved draft.");
         setCustomDraftId(newDraftId);
+        if (Array.isArray(res?.pages) && res.pages.length > 0) {
+          setPages(res.pages);
+          if (Array.isArray(res?.created_files) && res.created_files.length > 0) {
+            const createdBase = res.created_files.map((f) => f.split("/").pop()?.toLowerCase());
+            const matchedNewPage = res.pages.find((p) => createdBase.includes(String(p.id || "").toLowerCase()));
+            if (matchedNewPage) {
+              setActivePage(matchedNewPage.id);
+            }
+          }
+        }
         const buildQuery = studioBuildId ? `&build=${encodeURIComponent(studioBuildId)}` : "";
-        navigate(`/preview?template=${newDraftId}&mode=live${buildQuery}`, { replace: true });
+        // The editor already persisted this change. Do not resubmit stale manual fields.
+        queryClient.invalidateQueries({ queryKey: ["seller-templates"] });
+        queryClient.invalidateQueries({ queryKey: ["my-templates"] });
+        queryClient.invalidateQueries({ queryKey: ["creator-templates"] });
+        const pageQuery = activePage ? `&page=${encodeURIComponent(activePage)}` : "";
+        navigate(`/preview?template=${newDraftId}&mode=live${buildQuery}${pageQuery}`, { replace: true });
         setViewMode("live");
         setIframeKey((k) => k + 1);
+        // Refresh sidebar extracted sections so edited copy/titles stay in sync with the live iframe
+        try {
+          const effToken = authToken || useAuthStore.getState()?.token;
+          const pageParam = activePage && !String(activePage).startsWith("#") ? `?page=${encodeURIComponent(activePage)}` : "";
+          const extRes = await api.get(`/preview/live/${newDraftId}/extracted-data${pageParam}`, effToken);
+          if (extRes && extRes.status === "success" && extRes.sections) {
+            setSectionProps((prev) => ({ ...prev, ...extRes.sections }));
+            initialSectionPropsRef.current = { ...initialSectionPropsRef.current, ...extRes.sections };
+          }
+        } catch (_) {}
         const assistantText = res?.message || `✓ Applied your request: "${promptToRun}". Live preview in the center is updated!`;
         setAiHistory((prev) => [...prev, {
           id: (Date.now() + 1).toString(),
@@ -2166,7 +2283,8 @@ export default function PreviewPage() {
         const forkedId = await ensureUserDraftCopy();
         if (forkedId) targetId = forkedId;
       }
-      const res = await api.post(`/preview/live/${targetId}/ai-debug`, {});
+      const res = await api.post(`/preview/live/${targetId}/ai-debug`, {}, undefined, { timeoutMs: 240000 });
+      if (res?.template_id) setCustomDraftId(res.template_id);
       if (typeof res?.ai_credits === "number") {
         setUserTokens(res.ai_credits);
       }
@@ -2232,13 +2350,17 @@ export default function PreviewPage() {
   const isHomePage = !activePage || activePage === "index.html" || activePage === "App.jsx" || activePage === "App.vue";
   const pageRouteParam = !isHomePage ? activePage : "";
 
-  const currentColorForIframe = sectionProps[currentSection?.id]?.themeColor || sectionProps.navbar?.themeColor || sectionProps.hero?.themeColor || brand?.primary_color || "";
-  const stableColorForIframeRef = useRef(currentColorForIframe);
-  useEffect(() => {
-    // Synchronize initial primaryColor query parameter only when the iframe is explicitly reloaded (e.g. on manual save, reset, or page navigation)
-    stableColorForIframeRef.current = currentColorForIframe;
-  }, [iframeKey]);
-
+  // Saved colors come from the draft. The color picker sends transient edits via postMessage.
+  if (!isLoaded) {
+    return (
+      <div className="app-loading-screen">
+        <div className="app-loading-spinner">
+          <div className="app-spinner-track" />
+          <div className="app-spinner-head" />
+        </div>
+      </div>
+    );
+  }
   // 🔒 Lock Check: Require sign-in to access Site Studio Editor
   if (!isSignedIn) {
     return (
@@ -2382,7 +2504,7 @@ export default function PreviewPage() {
     ? `${previewAccessBase}${String(pageRouteParam || "").replace(/^\/+/, "")}`
     : "";
   const liveServerUrl = effectiveTemplateId && effectiveTemplateId !== "default"
-    ? (previewBase ? `${previewBase}?v=${iframeKey}${stableColorForIframeRef.current ? `&primaryColor=${encodeURIComponent(stableColorForIframeRef.current)}` : ""}${detectedFrameworkParam ? `&framework=${encodeURIComponent(detectedFrameworkParam)}` : ""}` : null)
+    ? (previewBase ? `${previewBase}?v=${iframeKey}${detectedFrameworkParam ? `&framework=${encodeURIComponent(detectedFrameworkParam)}` : ""}` : null)
     : null;
 
   return (
@@ -2687,8 +2809,12 @@ export default function PreviewPage() {
                 <button
                   type="button"
                   onClick={() => {
-                    const targetId = customDraftId || activeTemplateId;
-                    navigate(`/dashboard?tab=deployments&deployTemplate=${targetId}&autoOpen=true`);
+                    const targetId = customDraftId || (activeTemplateId && activeTemplateId !== "default" ? activeTemplateId : "");
+                    navigate(
+                      targetId
+                        ? `/dashboard?tab=deployments&deployTemplate=${encodeURIComponent(targetId)}&autoOpen=true`
+                        : `/dashboard?tab=deployments&autoOpen=true`
+                    );
                   }}
                   className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-gradient-to-r from-[#f94406] to-[#ff6b2b] hover:opacity-95 text-white text-xs font-bold shadow-sm transition-all border-0 cursor-pointer whitespace-nowrap shrink-0"
                   title="Deploy this website live with managed hosting"
@@ -2987,7 +3113,7 @@ export default function PreviewPage() {
               })}
               <button
                 type="button"
-                onClick={() => setShowAddPageModal(true)}
+                onClick={() => { setPageBuildResult(null); setAddPageError(""); setShowAddPageModal(true); }}
                 className="sb-add-page-btn whitespace-nowrap"
                 title="Create a new subpage in this website"
               >
@@ -3568,7 +3694,9 @@ export default function PreviewPage() {
                             src={
                               asset.preview_url && /^https?:\/\//i.test(asset.preview_url)
                                 ? asset.preview_url
-                                : `${API_BASE}/preview/live/${templateId}/${asset.rel_path}?t=${asset.timestamp || assetTimestamp}`
+                                : previewAccessBase
+                                  ? `${previewAccessBase}${String(asset.rel_path || "").replace(/^\/+/, "")}?t=${asset.timestamp || assetTimestamp}`
+                                  : `${API_BASE}/preview/live/${templateId}/${asset.rel_path}?t=${asset.timestamp || assetTimestamp}`
                             }
                             alt={asset.filename}
                             className="w-full h-full object-cover"
@@ -3975,66 +4103,185 @@ export default function PreviewPage() {
               </button>
             </div>
 
-            <div className="space-y-3">
-              <div>
-                <label className="block text-xs font-semibold text-muted-foreground mb-1.5">Page Title</label>
-                <input
-                  type="text"
-                  value={newPageName}
-                  onChange={(e) => setNewPageName(e.target.value)}
-                  maxLength={50}
-                  placeholder="e.g. Careers, Blog, FAQ, Features..."
-                  className="sb-control-input text-xs w-full"
-                  autoFocus
-                />
-              </div>
+            {(creatingPage || pageBuildResult) ? (
+              <div className="space-y-3 py-1">
+                <div className="rounded-xl border border-border/70 bg-muted/30 p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-foreground">
+                      {pageBuildResult ? "✓ Page Created & Connected" : "Creating Template Page Files..."}
+                    </span>
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[#f94406]/10 text-[#f94406] font-semibold">
+                      {pageBuildResult ? pageBuildResult.pageId : `${newPageName.trim() || "page"}`}
+                    </span>
+                  </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-muted-foreground mb-1.5">Page Preset / Blueprint</label>
-                <div className="grid grid-cols-2 gap-2">
-                  {[
-                    { id: "content", label: "📄 Content / Story", desc: "Hero, story cards, text" },
-                    { id: "features", label: "⚙️ Features & Grid", desc: "Bento cards, feature specs" },
-                    { id: "pricing", label: "💳 Pricing & Plans", desc: "Tiers, FAQ, comparison" },
-                    { id: "contact", label: "✉️ Contact & Lead Form", desc: "Form, map, direct info" },
-                  ].map((preset) => (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      onClick={() => setNewPagePreset(preset.id)}
-                      className={cn(
-                        "p-2.5 rounded-xl border text-left transition-all text-xs",
-                        newPagePreset === preset.id
-                          ? "border-[#f94406] bg-[#f94406]/10 text-[#f94406] font-bold"
-                          : "border-border/60 hover:bg-muted/40 text-muted-foreground"
+                  <div className="space-y-2 pt-1">
+                    {[
+                      { label: "Analyzing existing CSS, fonts, header & footer", idx: 0 },
+                      { label: "Synthesizing new page files (AI + fallback models)", idx: 1 },
+                      { label: "Connecting navbar, footer & route links", idx: 2 },
+                      { label: "Saving ZIP archive & syncing live canvas", idx: 3 },
+                    ].map((st) => {
+                      const isDone = pageBuildResult ? true : pageBuildStage > st.idx;
+                      const isActive = !pageBuildResult && pageBuildStage === st.idx;
+                      return (
+                        <div key={st.idx} className="flex items-center gap-2.5 text-xs">
+                          {isDone ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-500 flex-shrink-0" />
+                          ) : isActive ? (
+                            <RefreshCw className="w-3.5 h-3.5 text-[#f94406] animate-spin flex-shrink-0" />
+                          ) : (
+                            <div className="w-3.5 h-3.5 rounded-full border border-border/80 flex-shrink-0" />
+                          )}
+                          <span className={cn(isDone ? "text-foreground font-medium" : isActive ? "text-foreground font-semibold" : "text-muted-foreground")}>
+                            {st.label}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {pageBuildResult && (
+                  <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 space-y-2 text-xs">
+                    <div className="font-semibold text-emerald-600 dark:text-emerald-400">
+                      {pageBuildResult.message}
+                    </div>
+                    <div className="space-y-1 text-[11px] font-mono text-foreground/90">
+                      <div>+ Created: <span className="font-bold">{pageBuildResult.createdFile}</span></div>
+                      {pageBuildResult.connectedFiles?.length > 0 && (
+                        <div>~ Connected: {pageBuildResult.connectedFiles.join(", ")}</div>
                       )}
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-end gap-2 pt-2 border-t border-border/40">
+                  {pageBuildResult ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowAddPageModal(false);
+                        setPageBuildResult(null);
+                        setNewPageName("");
+                        setNewPagePrompt("");
+                      }}
+                      className="sb-primary-gradient-btn text-xs"
                     >
-                      <div className="font-semibold text-foreground">{preset.label}</div>
-                      <div className="text-[10px] text-muted-foreground mt-0.5">{preset.desc}</div>
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Open Page in Preview</span>
                     </button>
-                  ))}
+                  ) : (
+                    <span className="text-[11px] text-muted-foreground">
+                      Generating and linking files in your template...
+                    </span>
+                  )}
                 </div>
               </div>
-            </div>
+            ) : (
+              <>
+                <div className="space-y-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-muted-foreground mb-1.5">Page Name / Title</label>
+                    <input
+                      type="text"
+                      value={newPageName}
+                      onChange={(e) => { setNewPageName(e.target.value); setAddPageError(""); }}
+                      maxLength={50}
+                      placeholder="e.g. Contact, Pricing, Careers, FAQ..."
+                      className="sb-control-input text-xs w-full"
+                      autoFocus
+                    />
+                  </div>
 
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-border/40">
-              <button
-                type="button"
-                onClick={() => setShowAddPageModal(false)}
-                className="sb-ghost-btn text-xs"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmAddPage}
-                disabled={!newPageName.trim()}
-                className="sb-primary-gradient-btn text-xs disabled:opacity-50"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Create Subpage</span>
-              </button>
-            </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-muted-foreground mb-1.5">Page Preset / Blueprint</label>
+                    <div className="grid grid-cols-2 gap-2">
+                      {[
+                        { id: "content", label: "📄 Content / Story", desc: "Hero, story cards, text" },
+                        { id: "features", label: "⚙️ Features & Grid", desc: "Bento cards, feature specs" },
+                        { id: "pricing", label: "💳 Pricing & Plans", desc: "Tiers, FAQ, comparison" },
+                        { id: "contact", label: "✉️ Contact & Lead Form", desc: "Form, map, direct info" },
+                      ].map((preset) => (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => setNewPagePreset(preset.id)}
+                          className={cn(
+                            "p-2.5 rounded-xl border text-left transition-all text-xs",
+                            newPagePreset === preset.id
+                              ? "border-[#f94406] bg-[#f94406]/10 text-[#f94406] font-bold"
+                              : "border-border/60 hover:bg-muted/40 text-muted-foreground"
+                          )}
+                        >
+                          <div className="font-semibold text-foreground">{preset.label}</div>
+                          <div className="text-[10px] text-muted-foreground mt-0.5">{preset.desc}</div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label className="block text-xs font-semibold text-muted-foreground">
+                        How should it look &amp; what details do you want?
+                      </label>
+                      <span className="text-[10px] font-semibold text-[#f94406]">AI Prompt</span>
+                    </div>
+                    <textarea
+                      rows={3}
+                      value={newPagePrompt}
+                      onChange={(e) => setNewPagePrompt(e.target.value)}
+                      maxLength={1200}
+                      placeholder="Describe the layout, sections, details, style (e.g., 'Match my navy/gold hero, add an interactive inquiry form, office address, FAQ accordion, and link the Inquire button here')..."
+                      className="sb-control-input text-xs w-full resize-none leading-relaxed"
+                    />
+                    <div className="flex flex-wrap gap-1.5 mt-1.5">
+                      {[
+                        "Match existing template style & header/footer",
+                        "Include interactive form + FAQ section",
+                        "Link CTA button to this new page",
+                      ].map((chip) => (
+                        <button
+                          key={chip}
+                          type="button"
+                          onClick={() => setNewPagePrompt((prev) => (prev.trim() ? `${prev.trim()}. ${chip}` : chip))}
+                          className="text-[10px] px-2 py-0.5 rounded-full border border-border/60 bg-muted/40 hover:bg-muted text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                        >
+                          + {chip}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {addPageError && (
+                    <p className="text-[11px] font-medium text-red-500 bg-red-500/10 border border-red-500/20 rounded-lg px-2.5 py-1.5">
+                      {addPageError}
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-2 border-t border-border/40">
+                  <button
+                    type="button"
+                    onClick={() => { setShowAddPageModal(false); setAddPageError(""); setPageBuildResult(null); }}
+                    disabled={creatingPage}
+                    className="sb-ghost-btn text-xs disabled:opacity-50"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleConfirmAddPage}
+                    disabled={!newPageName.trim() || creatingPage}
+                    className="sb-primary-gradient-btn text-xs disabled:opacity-50"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>Create &amp; Connect Page</span>
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}
@@ -4639,6 +4886,7 @@ function ThemeColorPicker({
   const [copied, setCopied] = useState(false);
   const [isApplying, setIsApplying] = useState(false);
   const [isApplied, setIsApplied] = useState(false);
+  const [applyError, setApplyError] = useState("");
   const [localInput, setLocalInput] = useState(() => getFormattedColor(currentColor, "HEX"));
 
   useEffect(() => {
@@ -4653,6 +4901,7 @@ function ThemeColorPicker({
   const handleInputChange = (e) => {
     const raw = e.target.value;
     setLocalInput(raw);
+    setApplyError("");
     const parsedHex = normalizeToHex(raw);
     if (/^#[0-9a-fA-F]{6}$/.test(parsedHex)) {
       onChange("themeColor", parsedHex);
@@ -4666,13 +4915,16 @@ function ThemeColorPicker({
 
   const handleSelectColor = (hex) => {
     const cleanHex = normalizeToHex(hex);
+    setApplyError("");
     onChange("themeColor", cleanHex);
     setLocalInput(getFormattedColor(cleanHex, format));
     dispatchLiveIframeColor(cleanHex);
   };
 
   const handleApplyColorToCode = async (hexToApply) => {
+    if (isApplying) return;
     const cleanHex = normalizeToHex(hexToApply || currentColor);
+    setApplyError("");
     setIsApplying(true);
     try {
       if (onApplyColor) {
@@ -4687,6 +4939,7 @@ function ThemeColorPicker({
       setTimeout(() => setIsApplied(false), 3000);
     } catch (err) {
       console.warn("Could not apply color to code:", err);
+      setApplyError(err?.message || "Could not update website color. Please try again.");
     } finally {
       setIsApplying(false);
     }
@@ -4924,6 +5177,11 @@ function ThemeColorPicker({
             </>
           )}
         </button>
+        {applyError && (
+          <p className="mt-1.5 text-[11px] font-medium text-red-500">
+            {applyError}
+          </p>
+        )}
       </div>
     </div>
   );

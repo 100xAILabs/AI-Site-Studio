@@ -134,7 +134,9 @@ class TemplateRepository:
             select(Template)
             .options(selectinload(Template.category))
             .where(
-                Template.is_marketplace == True,
+                Template.is_marketplace.is_(True),
+                Template.template_origin != "custom_draft",
+                (Template.forked_from_template_id.is_(None) | Template.template_origin.in_(["studio_raw", "studio_edited"])),
                 Template.status == TemplateStatus.PUBLISHED,
                 Template.is_deleted.is_(False),
                 or_(
@@ -471,7 +473,9 @@ class TemplateRepository:
             select(Template)
             .options(selectinload(Template.category))
             .where(
-                Template.is_marketplace == True,
+                Template.is_marketplace.is_(True),
+                Template.template_origin != "custom_draft",
+                (Template.forked_from_template_id.is_(None) | Template.template_origin.in_(["studio_raw", "studio_edited"])),
                 Template.is_featured == True,
                 Template.status == TemplateStatus.PUBLISHED,
                 Template.is_deleted.is_(False),
@@ -495,7 +499,9 @@ class TemplateRepository:
             select(Template)
             .options(selectinload(Template.category))
             .where(
-                Template.is_marketplace == True,
+                Template.is_marketplace.is_(True),
+                Template.template_origin != "custom_draft",
+                (Template.forked_from_template_id.is_(None) | Template.template_origin.in_(["studio_raw", "studio_edited"])),
                 Template.id.in_(ids),
                 Template.status == TemplateStatus.PUBLISHED,
                 Template.is_deleted.is_(False),
@@ -517,7 +523,9 @@ class TemplateRepository:
             select(func.count())
             .select_from(Template)
             .where(
-                Template.is_marketplace == True,
+                Template.is_marketplace.is_(True),
+                Template.template_origin != "custom_draft",
+                (Template.forked_from_template_id.is_(None) | Template.template_origin.in_(["studio_raw", "studio_edited"])),
                 Template.status == TemplateStatus.PUBLISHED,
                 Template.is_deleted.is_(False),
                 or_(

@@ -159,6 +159,9 @@ class TemplateAdminUpdate(TemplateUpdate):
 
 
 class TemplateResponse(BaseModel):
+    studio_kind: Optional[str] = None
+    is_studio_generated: bool = False
+    can_retail: bool = False
     id: uuid.UUID
     title: str
     slug: str

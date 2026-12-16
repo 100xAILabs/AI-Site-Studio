@@ -324,16 +324,20 @@ def generate_runtime_js(
       return;
     }}
     if (window.location && window.location.protocol && window.location.protocol.indexOf("http") === 0) {{
-      try {{
-        var xhr = new XMLHttpRequest();
-        xhr.open("HEAD", "watermark-license.html", true);
-        xhr.onreadystatechange = function () {{
-          if (xhr.readyState === 4 && (xhr.status === 404 || xhr.status === 410)) {{
-            triggerIntegrityError("Missing required license documentation (watermark-license.html)");
-          }}
-        }};
-        xhr.send();
-      }} catch (err) {{}}
+      var nowMs = Date.now();
+      if (!window.__SS_LAST_HEAD_CHECK__ || (nowMs - window.__SS_LAST_HEAD_CHECK__) > 30000) {{
+        window.__SS_LAST_HEAD_CHECK__ = nowMs;
+        try {{
+          var xhr = new XMLHttpRequest();
+          xhr.open("HEAD", "watermark-license.html", true);
+          xhr.onreadystatechange = function () {{
+            if (xhr.readyState === 4 && (xhr.status === 404 || xhr.status === 410)) {{
+              triggerIntegrityError("Missing required license documentation (watermark-license.html)");
+            }}
+          }};
+          xhr.send();
+        }} catch (err) {{}}
+      }}
     }}
   }}
 

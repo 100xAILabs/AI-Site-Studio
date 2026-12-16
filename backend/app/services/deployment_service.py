@@ -92,14 +92,12 @@ class DeploymentService:
         Attaches creator deployment brand metadata if initiated by or authored by a creator.
         """
         provider_type = (provider_type or "local").strip().lower()
-        if provider_type in {"cloudflare", "netlify", "fullstack"}:
+        if provider_type in {"vercel", "cloudflare", "netlify", "fullstack"}:
             raise ValueError(f"Provider '{provider_type}' is not independently configured.")
         self.provider = get_deployment_provider(provider_type)
         local_deployments_enabled = settings.LOCAL_DEPLOYMENT_ENABLED or settings.ENVIRONMENT in {"development", "local", "test"}
         if provider_type in {"local", "docker", "container"} and not local_deployments_enabled:
-            raise ValueError("Local server deployments are disabled. Configure Vercel or explicitly enable trusted local builds.")
-        if provider_type == "vercel" and not settings.VERCEL_TOKEN:
-            raise ValueError("Vercel deployment is unavailable until VERCEL_TOKEN is configured on the backend.")
+            raise ValueError("Local server deployments are disabled. Explicitly enable LOCAL_DEPLOYMENT_ENABLED for trusted local builds.")
         clean_name = "".join(c for c in project_name.lower() if c.isalnum() or c in (" ", "-", "_")).strip()
         subdomain_slug = clean_name.replace(" ", "-")
         rand_suffix = uuid.uuid4().hex[:4].lower()
@@ -287,9 +285,18 @@ class DeploymentService:
                             except Exception as zip_err:
                                 logger.warning(f"Failed to extract stored template file: {zip_err}")
 
-                        # 2b. Check generated_projects for customized code
+                        # 2b. Check generated_projects for customized code (and parent template if forked draft is empty)
                         from app.core.local_project_manager import local_project_manager
                         candidate_idents = [str(template.id), template.slug or "", deployment.project_name]
+                        forked_from_id = getattr(template, "forked_from_template_id", None)
+                        parent_template = None
+                        if forked_from_id:
+                            candidate_idents.append(str(forked_from_id))
+                            parent_res = await db.execute(select(Template).where(Template.id == forked_from_id))
+                            parent_template = parent_res.scalar_one_or_none()
+                            if parent_template and parent_template.slug:
+                                candidate_idents.append(parent_template.slug)
+
                         for c_id in candidate_idents:
                             if not c_id:
                                 continue
@@ -301,6 +308,25 @@ class DeploymentService:
                                     logger.info(f"Loaded customized project code from generated_projects/{p_dir.name}/latest")
                                     break
 
+                        # 2b-fallback: If draft was empty and parent template has a StoredFile ZIP, extract it
+                        if not os.listdir(source_dir) and parent_template is not None:
+                            parent_assets = getattr(parent_template, "download_assets", None) or {}
+                            parent_zip_uuid = (
+                                _extract_uuid(getattr(parent_template, "source_file_id", None))
+                                or _extract_uuid(parent_assets.get("source_file_id"))
+                                or _extract_uuid(parent_assets.get("zip"))
+                                or _extract_uuid(parent_assets.get("html"))
+                            )
+                            if parent_zip_uuid:
+                                try:
+                                    stored_parent = await storage.get_file(db, parent_zip_uuid)
+                                    if stored_parent:
+                                        from app.services.security_scanner import security_scanner
+                                        security_scanner.sanitize_extract_zip(stored_parent[0], source_dir)
+                                        logger.info(f"Extracted parent template source zip for forked draft {template.title}")
+                                except Exception as parent_zip_err:
+                                    logger.warning(f"Failed to extract parent template file: {parent_zip_err}")
+
                         # 2c. Check local static template directory on disk
                         if not os.listdir(source_dir):
                             base_dir = Path(__file__).resolve().parents[2]
@@ -309,6 +335,12 @@ class DeploymentService:
                                 base_dir / "static" / "templates" / (template.slug or ""),
                                 base_dir / "static" / "previews" / str(template.id),
                             ]
+                            if parent_template is not None:
+                                possible_paths.extend([
+                                    base_dir / "static" / "templates" / str(parent_template.id),
+                                    base_dir / "static" / "templates" / (parent_template.slug or ""),
+                                    base_dir / "static" / "previews" / str(parent_template.id),
+                                ])
                             for p in possible_paths:
                                 if p.exists() and p.is_dir() and any(p.iterdir()):
                                     copytree_without_symlinks(p, source_dir, dirs_exist_ok=True)
@@ -329,6 +361,35 @@ class DeploymentService:
                 # A deployment must contain the user's actual source. Never report a generated placeholder as their live site.
                 if not os.listdir(source_dir):
                     raise RuntimeError("No deployable source files were found. Re-upload the template archive or select a project with source files.")
+
+                # Remove preview-only watermark artifacts from isolated deployment workspace
+                for wm_file in list(source_dir.rglob("watermark-license.html")) + list(source_dir.rglob("site-studio-runtime.js")):
+                    try:
+                        if wm_file.is_file():
+                            wm_file.unlink()
+                    except Exception:
+                        pass
+                for html_f in source_dir.rglob("*.html"):
+                    if any(p in html_f.parts for p in ("node_modules", ".venv", "dist", "build", ".git")):
+                        continue
+                    try:
+                        h_txt = html_f.read_text(encoding="utf-8", errors="replace")
+                        h_new = re.sub(
+                            r"""<!--\s*SITE_STUDIO_INSIDE_WATERMARK_START\s*-->.*?<!--\s*SITE_STUDIO_INSIDE_WATERMARK_END\s*-->\s*""",
+                            "",
+                            h_txt,
+                            flags=re.IGNORECASE | re.DOTALL,
+                        )
+                        h_new = re.sub(
+                            r"""<script\b[^>]*src=["'][^"']*site-studio-runtime\.js[^"']*["'][^>]*>\s*</script>\s*""",
+                            "",
+                            h_new,
+                            flags=re.IGNORECASE,
+                        )
+                        if h_new != h_txt:
+                            html_f.write_text(h_new, encoding="utf-8")
+                    except Exception:
+                        pass
 
                 mounted_count = len(list(source_dir.iterdir()))
                 deployment.logs += f"[{datetime.now().strftime('%H:%M:%S')}] [INFO] Mounted project codebase ({mounted_count} items ready in sandbox).\n"

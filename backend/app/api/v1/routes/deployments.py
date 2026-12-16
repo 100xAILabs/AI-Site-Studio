@@ -263,8 +263,13 @@ async def get_hosting_price(
 
     if is_extreme:
         return {
-            "checkout_url": None,
+            "configured": True,
+            "amount_minor": 0,
+            "currency": "USD",
+            "interval": "month",
             "free": True,
+            "display_price": "$0.00",
+            "checkout_url": None,
             "message": "Managed cloud edge hosting is 100% included with your Extreme Plan subscription.",
         }
 
@@ -279,8 +284,13 @@ async def get_hosting_price(
         live_count = dep_count_res.scalar_one() or 0
         if live_count <= 3:
             return {
-                "checkout_url": None,
+                "configured": True,
+                "amount_minor": 0,
+                "currency": "USD",
+                "interval": "month",
                 "free": True,
+                "display_price": "$0.00",
+                "checkout_url": None,
                 "message": "Managed cloud edge hosting is 100% included with your Pro Plan (up to 3 live websites).",
             }
 
@@ -406,8 +416,13 @@ async def create_hosting_checkout(
 
     if is_extreme:
         return {
-            "checkout_url": None,
+            "configured": True,
+            "amount_minor": 0,
+            "currency": "USD",
+            "interval": "month",
             "free": True,
+            "display_price": "$0.00",
+            "checkout_url": None,
             "message": "Managed cloud edge hosting is 100% included with your Extreme Plan subscription.",
         }
 
@@ -422,8 +437,13 @@ async def create_hosting_checkout(
         live_count = dep_count_res.scalar_one() or 0
         if live_count <= 3:
             return {
-                "checkout_url": None,
+                "configured": True,
+                "amount_minor": 0,
+                "currency": "USD",
+                "interval": "month",
                 "free": True,
+                "display_price": "$0.00",
+                "checkout_url": None,
                 "message": "Managed cloud edge hosting is 100% included with your Pro Plan (up to 3 live websites).",
             }
 
@@ -1629,17 +1649,11 @@ async def check_subdomain_availability(
 async def list_deployment_providers(current_user: User = Depends(get_current_user)):
     """Return configured deployment targets without exposing provider credentials."""
     local_enabled = settings.LOCAL_DEPLOYMENT_ENABLED or settings.ENVIRONMENT in {"development", "local", "test"}
-    preferred_provider = settings.DEPLOYMENT_PROVIDER.strip().lower()
-    enabled_ids = {"local"} if local_enabled else set()
-    if settings.VERCEL_TOKEN:
-        enabled_ids.add("vercel")
-    if preferred_provider not in enabled_ids:
-        preferred_provider = next(iter(enabled_ids), "")
+    preferred_provider = "local" if local_enabled else ""
     return {
         "default_provider": preferred_provider,
         "providers": [
             {"id": "local", "label": "AI Site Studio server hosting", "enabled": local_enabled},
-            {"id": "vercel", "label": "Vercel static deployment", "enabled": bool(settings.VERCEL_TOKEN)},
         ]
     }
 
@@ -1710,6 +1724,15 @@ async def scan_deployment_environment(
                                         file_contents[zn] = zf.read(zn).decode("utf-8", errors="ignore")
                 except Exception:
                     pass
+
+            # Only infer auth/payment secrets from description keywords when backend/app code exists
+            has_server_or_app_code = bool(stack_key) or any(
+                p.lower().endswith((".py", ".ts", ".tsx", ".jsx", ".yml", ".yaml"))
+                for p in file_contents
+            )
+            if not has_server_or_app_code:
+                auth_required = False
+                stripe_needed = False
 
     specs = env_scanner_service.scan_env_requirements(
         env_keys=payload.env_keys,
@@ -2923,10 +2946,7 @@ async def delete_deployment(
             raise HTTPException(status_code=502, detail="Could not stop recurring hosting billing, so the site was not deleted.") from exc
 
     provider = get_deployment_provider(deployment.provider)
-    if deployment.provider == "vercel":
-        removed = await provider.remove_by_url(deployment.live_url)
-    else:
-        removed = await provider.remove(deployment.site_id)
+    removed = await provider.remove(deployment.site_id)
     if not removed:
         if hosting_subscription:
             try:
@@ -3195,8 +3215,6 @@ async def add_custom_domain(
     deployment = d_res.scalar_one_or_none()
     if not deployment:
         raise HTTPException(status_code=404, detail="Deployment not found.")
-    if deployment.provider == "vercel":
-        raise HTTPException(status_code=400, detail="Connect custom domains for this deployment in Vercel.")
 
     user_tier = str(getattr(current_user, "subscription_tier", "free") or "free").lower()
     is_admin = _is_platform_admin(current_user)
@@ -3210,13 +3228,13 @@ async def add_custom_domain(
         )
 
     clean_domain = (payload.domain or "").strip().lower().replace("https://", "").replace("http://", "").strip("/")
-    if "." not in clean_domain or len(clean_domain) < 4 or " " in clean_domain:
-        raise HTTPException(status_code=400, detail="Please enter a valid domain name (e.g. 'www.mybrand.com').")
-
     from app.services.dns_verification_service import PROTECTED_SYSTEM_DOMAINS
     for protected in PROTECTED_SYSTEM_DOMAINS:
         if clean_domain == protected or clean_domain.endswith(f".{protected}"):
             raise HTTPException(status_code=403, detail=f"Domain '{clean_domain}' is protected and cannot be linked.")
+
+    if "." not in clean_domain or len(clean_domain) < 4 or " " in clean_domain:
+        raise HTTPException(status_code=400, detail="Please enter a valid domain name (e.g. 'www.mybrand.com').")
 
     existing_dom = await db.execute(
         select(Domain).where(Domain.domain == clean_domain, Domain.user_id != current_user.id)

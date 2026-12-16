@@ -20,7 +20,7 @@ async def rights_root(db: AsyncSession, template: Template) -> Optional[Template
     If the template is not a fork, returns the template itself.
     """
     fork_id = getattr(template, "forked_from_template_id", None)
-    if not fork_id:
+    if not fork_id or template.is_studio_listing:
         return template
     return await db.get(Template, fork_id)
 
@@ -39,6 +39,9 @@ async def source_rights(
     role = str(getattr(user.role, "value", user.role)).lower()
     if role in ("admin", "super_admin"):
         return True, None, root
+
+    if template.forked_from_template_id and not template.is_studio_listing and template.seller_id != user.id:
+        return False, None, root
 
     if root is None:
         return False, None, None

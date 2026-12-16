@@ -1,7 +1,7 @@
 {
   "version": "1.0",
-  "updated_at": "2026-12-11T15:33:49.008165+00:00",
-  "total_mistakes_logged": 197,
+  "updated_at": "2026-12-15T17:10:01.065683+00:00",
+  "total_mistakes_logged": 213,
   "lessons": [
     {
       "id": "lesson_multi_page_nav_hashes",
@@ -10,8 +10,8 @@
       "rule": "In multi-page websites, never use bare anchor hashes (#section) on secondary pages. Always prefix with index.html#section or point to the dedicated page.",
       "mistake_trigger": "navigation_hash_anchor",
       "severity": "high",
-      "occurrence_count": 14,
-      "last_seen": "2026-12-11T15:33:48.984568+00:00",
+      "occurrence_count": 29,
+      "last_seen": "2026-12-15T17:10:01.065683+00:00",
       "last_file": "index.html"
     },
     {
@@ -128,8 +128,8 @@
       "rule": "Every HTML document must end cleanly with </html> and have no unclosed tags or trailing markdown fences.",
       "mistake_trigger": "unclosed_html_root",
       "severity": "high",
-      "occurrence_count": 1,
-      "last_seen": "2026-12-11T15:33:49.008165+00:00",
+      "occurrence_count": 2,
+      "last_seen": "2026-12-15T12:56:43.472398+00:00",
       "last_file": "index.html"
     }
   ]

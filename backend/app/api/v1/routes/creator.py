@@ -1120,7 +1120,22 @@ async def get_public_creator_storefront(
     Returns creator branding, bio, stats, and all their published templates.
     """
     clean_slug, creator = await _resolve_creator_by_slug(db, slug)
+    if not creator.can_retail_templates:
+        raise HTTPException(status_code=404, detail="This storefront is closed.")
+    return await _creator_catalog(db, clean_slug, creator)
 
+
+@router.get("/checkout-options/{slug}")
+async def get_creator_checkout_options(slug: str, db: AsyncSession = Depends(get_db)):
+    """Keep connected gateway selection available independently of storefront access."""
+    clean_slug, creator = await _resolve_creator_by_slug(db, slug)
+    catalog = await _creator_catalog(db, clean_slug, creator, checkout_only=True)
+    return catalog.model_dump(include={
+        "has_creator_store", "store_slug", "brand_name", "payment_options", "payout_status_message"
+    })
+
+
+async def _creator_catalog(db: AsyncSession, clean_slug: str, creator: User, *, checkout_only=False):
     # Fetch this creator's published templates
     stmt = (
         select(Template)
@@ -1128,6 +1143,8 @@ async def get_public_creator_storefront(
         .where(
             Template.seller_id == creator.id,
             Template.status.in_([TemplateStatus.PUBLISHED, TemplateStatus.APPROVED]),
+            Template.template_origin != "custom_draft",
+            (Template.forked_from_template_id.is_(None) | Template.template_origin.in_(["studio_raw", "studio_edited"])),
             Template.is_deleted.is_(False),
             or_(
                 cast(Template.tags, String).ilike("%retailed%"),
@@ -1142,8 +1159,7 @@ async def get_public_creator_storefront(
         .order_by(Template.is_featured.desc(), Template.downloads_count.desc(), Template.created_at.desc())
     )
 
-    result = await db.execute(stmt)
-    templates = list(result.scalars().all())
+    templates = [] if checkout_only else list((await db.scalars(stmt)).all())
 
     total_templates = len(templates)
     total_sales = sum(t.downloads_count for t in templates)
@@ -1331,6 +1347,8 @@ async def submit_creator_storefront_contact(
 
     clean_slug, creator = await _resolve_creator_by_slug(db, slug)
 
+    if not creator.can_retail_templates:
+        raise HTTPException(status_code=404, detail="This storefront is closed.")
     if not global_contact_rate_limiter.is_allowed(f"storefront:{clean_slug}:{client_ip}"):
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -1484,7 +1502,7 @@ async def attribute_client_to_creator(
     creator = await db.scalar(
         select(User).where(func.lower(User.creator_store_slug) == clean_slug)
     )
-    if not creator:
+    if not creator or not creator.can_retail_templates:
         raise HTTPException(status_code=404, detail="Creator not found")
 
     if current_user.id != creator.id and not current_user.client_of_creator_id:

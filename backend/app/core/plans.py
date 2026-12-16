@@ -61,8 +61,10 @@ PLANS: Dict[str, Dict[str, Any]] = {
         "monthly_price_usd": Decimal("19.00"),
         "annual_price_usd": Decimal("190.00"),  # 10 months price = 2 months free
         "annual_monthly_equivalent_usd": Decimal("15.83"),
-        "monthly_price_inr": Decimal("1600.00"),
-        "annual_price_inr": Decimal("16000.00"),
+        # Rounded India-local price for the $19 plan (exchange rates vary).
+        # Annual billing is ten months of the monthly price: two months free.
+        "monthly_price_inr": Decimal("1800.00"),
+        "annual_price_inr": Decimal("18000.00"),
         "included_ai_credits": 150,
         "free_generation_allowance": 999,
         "trial_deployment_days": 0,  # Full subscription, not a trial
@@ -101,8 +103,10 @@ PLANS: Dict[str, Dict[str, Any]] = {
         "monthly_price_usd": Decimal("50.00"),
         "annual_price_usd": Decimal("500.00"),  # 10 months price = 2 months free
         "annual_monthly_equivalent_usd": Decimal("41.67"),
-        "monthly_price_inr": Decimal("4200.00"),
-        "annual_price_inr": Decimal("42000.00"),
+        # Rounded India-local price for the $50 plan (exchange rates vary).
+        # Annual billing is ten months of the monthly price: two months free.
+        "monthly_price_inr": Decimal("4500.00"),
+        "annual_price_inr": Decimal("45000.00"),
         "included_ai_credits": 500,
         "free_generation_allowance": 999,
         "trial_deployment_days": 0,

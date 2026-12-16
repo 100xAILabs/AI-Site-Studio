@@ -244,5 +244,19 @@ class Template(UUIDMixin, TimestampMixin, Base):
     def seller_total_sales(self) -> int:
         return 0
 
+    @property
+    def studio_kind(self):
+        if hasattr(self, "_studio_kind"):
+            return self._studio_kind
+        if self.template_origin == "studio_edited":
+            return "edited"
+        if self.template_origin in ("studio", "studio_raw"):
+            return "raw"
+        return None
+
+    @property
+    def is_studio_listing(self):
+        return self.template_origin in ("studio_raw", "studio_edited")
+
     def __repr__(self) -> str:
         return f"<Template {self.title} [{self.status}]>"

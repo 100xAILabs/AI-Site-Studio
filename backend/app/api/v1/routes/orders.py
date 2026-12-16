@@ -124,7 +124,8 @@ async def create_order(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Template {item_data.template_id} not found",
             )
-        if template.status != TemplateStatus.PUBLISHED:
+        if (template.status != TemplateStatus.PUBLISHED or (template.forked_from_template_id and not template.is_studio_listing)
+                or template.template_origin == "custom_draft"):
             raise HTTPException(status_code=404, detail="This template is not available for purchase.")
         if template.seller_id == current_user.id:
             raise HTTPException(status_code=400, detail="You cannot purchase your own template.")
@@ -179,6 +180,11 @@ async def create_order(
     if canonical_seller_id and canonical_seller_id != current_user.id:
         s_res = await db.execute(select(User).where(User.id == canonical_seller_id))
         creator_obj = s_res.scalar_one_or_none()
+
+    if creator_obj and not creator_obj.can_retail_templates:
+        storefront_request = data.creator_slug and not data.marketplace_cart_checkout
+        if storefront_request or any(not template.is_marketplace for template, _ in order_items):
+            raise HTTPException(status_code=404, detail="This storefront is closed.")
 
     # A connected payment processor is sufficient for storefront checkout; a
     # separate manual bank payout setup is not required for direct settlement.

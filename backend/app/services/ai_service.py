@@ -415,8 +415,11 @@ class AIService:
         if response_mime_type == "application/json":
             payload["generationConfig"]["responseMimeType"] = "application/json"
 
-        timeout_val = max(180.0, float(request_timeout_seconds or getattr(settings, "AI_GEMINI_TIMEOUT_SECONDS", 600.0) or 600.0))
-        httpx_timeout = httpx.Timeout(timeout_val, connect=30.0, read=timeout_val, write=60.0, pool=60.0)
+        if request_timeout_seconds is not None:
+            timeout_val = max(10.0, float(request_timeout_seconds))
+        else:
+            timeout_val = max(180.0, float(getattr(settings, "AI_GEMINI_TIMEOUT_SECONDS", 600.0) or 600.0))
+        httpx_timeout = httpx.Timeout(timeout_val, connect=min(20.0, timeout_val), read=timeout_val, write=30.0, pool=30.0)
 
         # Skip models whose quota/availability cooldown is still active. Gemini
         # daily quotas are model-specific, so another configured model may work.
@@ -436,6 +439,7 @@ class AIService:
         ordered_keys = keys[start:] + keys[:start]
 
         async with httpx.AsyncClient(timeout=httpx_timeout) as client:
+            gemini_timeouts = 0
             for model_idx, try_model in enumerate(model_sequence):
                 model_payload = {**payload}  # fresh copy so model-specific changes don't bleed
                 if response_mime_type == "application/json":
@@ -496,8 +500,13 @@ class AIService:
                         # Let outer loop move to next key / model
                         continue
                     except (httpx.TimeoutException, httpx.NetworkError) as exc:
+                        _gemini_model_cooldowns[try_model] = time.monotonic() + 60.0
+                        gemini_timeouts += 1
                         logger.warning("Gemini key %d/%d request failed (%s) for model %s", key_index + 1, len(keys), type(exc).__name__, try_model)
                         safe_print(f"   ⚠️ [AI Service] Gemini model '{try_model}' timed out ({type(exc).__name__}); trying next Gemini model...")
+                        if request_timeout_seconds is not None and request_timeout_seconds <= 45.0 and gemini_timeouts >= 2:
+                            safe_print("   ↪ [AI Service] Switching quickly to next fallback AI provider...")
+                            return None
                         break
         return None
 
@@ -606,8 +615,8 @@ class AIService:
                                 continue
                             if response.status_code == 413 or "tpm" in str(err_msg).lower():
                                 current_model = str(payload.get("model", ""))
-                                alt_groq = "llama-3.3-70b-versatile" if current_model != "llama-3.3-70b-versatile" else "openai/gpt-oss-20b"
-                                safe_print(f"   ⚠️ [AI Service] Groq {current_model} hit token/TPM limit; falling back to high-capacity Groq model ({alt_groq})...")
+                                alt_groq = "openai/gpt-oss-20b" if current_model != "openai/gpt-oss-20b" else "llama-3.1-8b-instant"
+                                safe_print(f"   ⚠️ [AI Service] Groq {current_model} hit token/TPM limit; falling back to Groq model ({alt_groq})...")
                                 payload["model"] = alt_groq
                                 continue
                             retry_match = re.search(r"try again in\s+([0-9]+(?:\.[0-9]+)?)\s*s", str(err_msg), re.IGNORECASE)
@@ -1936,39 +1945,7 @@ def repair_truncated_html(code: str) -> str:
     unclosed_tag_match = re.search(r'<[A-Za-z/][^>]*$', repaired_code)
     if unclosed_tag_match:
         repaired_code = repaired_code[:unclosed_tag_match.start()]
-
-    # If footer tag is missing due to LLM output cutoff, inject complete fallback sections & footer
-    if "<footer" not in repaired_code.lower():
-        fallback_sections = """
-  <!-- Complete Auto-Injected Contact & Footer Section -->
-  <section id="contact" class="py-16 bg-slate-950/90 border-t border-white/10 relative z-10">
-    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 text-center">
-      <div class="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-sky-500/10 border border-sky-500/30 text-sky-400 text-xs font-mono mb-4">
-        <span>Get In Touch</span>
-      </div>
-      <h2 class="text-3xl font-bold text-white mb-4">Ready to Collaborate on Next-Gen Solutions?</h2>
-      <p class="text-slate-400 mb-8 max-w-2xl mx-auto text-sm">Send a direct message for technical consultations, project inquiries, or system architecture audits.</p>
-      <div class="flex items-center justify-center gap-4">
-        <a href="mailto:contact@domain.com" class="px-6 py-3.5 rounded-xl font-semibold text-sm text-white bg-gradient-to-r from-sky-600 to-blue-600 hover:from-sky-500 hover:to-blue-500 shadow-lg shadow-sky-600/20 transition-all">
-          Contact Engineer
-        </a>
-      </div>
-    </div>
-  </section>
-  <footer class="bg-slate-950 py-8 border-t border-white/10 text-xs text-slate-400 relative z-10">
-    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-4">
-      <span class="font-mono">&copy; 2026 Site Studio. All rights reserved.</span>
-      <div class="flex items-center gap-6 text-slate-300 font-medium">
-        <a href="index.html" class="hover:text-sky-400 transition-colors">Home</a>
-        <a href="#architecture" class="hover:text-sky-400 transition-colors">Architecture</a>
-        <a href="#contact" class="hover:text-sky-400 transition-colors">Contact</a>
-      </div>
-    </div>
-  </footer>
-"""
-        repaired_code += fallback_sections
     
-    import re
     tag_pattern = re.compile(r'<(/)?([A-Za-z][A-Za-z0-9.-]*)(?:\s+[^>]*?)?(/)?>')
     open_tags = []
     self_closing_tags = {'img', 'br', 'hr', 'input', 'link', 'meta', 'source', 'col'}

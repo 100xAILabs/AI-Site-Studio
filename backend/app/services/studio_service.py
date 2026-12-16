@@ -71,14 +71,10 @@ CODE_PROVIDER_ORDER = ["gemini", "groq", "cline"]
 STUDIO_CLINERULES = """# Studio website code rules
 - Follow the approved brief, plan, owner answers, and UI design system.
 - MODERN AESTHETIC DIRECTIVES (PHASE 9 PREMIUM VISUAL GENERATION):
-  * Premium Dark Luxe:
-    - Deep rich obsidian canvas (#0B0D13, #0F1117) paired with luminous text (#F8FAFC) and subtle borders (1px solid rgba(255, 255, 255, 0.08)).
-    - Controlled ambient glow: radial background gradients behind hero elements (radial-gradient(circle at 50% 0%, var(--glow-color, rgba(99, 102, 241, 0.18)) 0%, transparent 60%)).
-    - Glassmorphic card styling (backdrop-filter: blur(16px); background: rgba(255, 255, 255, 0.03)) with layered depth shadows.
-  * Clean Modern SaaS:
-    - Crisp snow/slate canvas (#FFFFFF, #F8FAFC) with deep slate typography (#0F172A).
-    - Elevated card hierarchy with subtle multi-layer borders and soft diffused shadows (box-shadow: 0 4px 24px rgba(0, 0, 0, 0.06)).
-    - High-density information design with crisp badge chips, icon containers, and tight typography tracking (-0.025em).
+  * ALWAYS prioritize the USER-APPROVED COLOR PALETTE (`background`/Canvas, `surface`, `primary`, `accent`, `text`) when provided — NEVER override a user-chosen light or pastel canvas with dark `#0B0D13` / `#121013` backgrounds.
+  * Fallback Presets (ONLY when no custom user palette is specified):
+    - Premium Dark Luxe: Deep rich obsidian canvas (#0B0D13, #0F1117) paired with luminous text (#F8FAFC) and subtle borders (1px solid rgba(255, 255, 255, 0.08)).
+    - Clean Modern SaaS: Crisp snow/slate canvas (#FFFFFF, #F8FAFC) with deep slate typography (#0F172A).
   * Multi-Breakpoint Fluid Grids & Scaling:
     - Use clamp() for fluid typography (e.g. font-size: clamp(2.25rem, 4vw + 1rem, 4rem) for hero titles).
     - Fluid spacing (gap: clamp(1rem, 2vw, 2.5rem); padding: clamp(1.5rem, 3vw, 4rem)).
@@ -877,7 +873,112 @@ def _add_image_fallback(html: str, genre: str) -> str:
     return f"{html}\n{script}"
 
 
-def _ensure_styles(html: str) -> str:
+def _hex_luminance(hex_color: str) -> float | None:
+    raw = str(hex_color or "").strip().lstrip("#")
+    if len(raw) == 3 and all(c in "0123456789abcdefABCDEF" for c in raw):
+        raw = "".join(c * 2 for c in raw)
+    if len(raw) != 6 or not all(c in "0123456789abcdefABCDEF" for c in raw):
+        return None
+    r, g, b = (int(raw[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
+    def _lin(c: float) -> float:
+        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+    return 0.2126 * _lin(r) + 0.7152 * _lin(g) + 0.0722 * _lin(b)
+
+
+def _contrast_text_for_bg(bg_hex: str) -> tuple[str, str, bool]:
+    lum = _hex_luminance(bg_hex)
+    is_light = lum is not None and lum > 0.38
+    if is_light:
+        return "#111827", "rgba(17, 24, 39, 0.72)", True
+    return "#F8FAFC", "rgba(248, 250, 252, 0.75)", False
+
+
+def _enforce_design_palette(html: str, design_system: dict[str, Any] | None = None) -> str:
+    """Apply user-approved palette tokens and clean :where() defaults so unstyled browser blue/white elements never appear."""
+    ds = design_system if isinstance(design_system, dict) else {}
+    bg = str(ds.get("background") or "").strip()
+    surface = str(ds.get("surface") or "").strip()
+    primary = str(ds.get("primary") or "").strip()
+    accent = str(ds.get("accent") or "").strip()
+    if not any(re.match(r"^#[0-9a-fA-F]{3,8}$", c) for c in (bg, surface, primary, accent) if c):
+        return html
+
+    bg_hex = bg if re.match(r"^#[0-9a-fA-F]{3,8}$", bg) else "#0F1117"
+    text_hex, muted_hex, is_light = _contrast_text_for_bg(bg_hex)
+    primary_hex = primary if re.match(r"^#[0-9a-fA-F]{3,8}$", primary) else "#3156c9"
+    accent_hex = accent if re.match(r"^#[0-9a-fA-F]{3,8}$", accent) else primary_hex
+    surface_hex = surface if re.match(r"^#[0-9a-fA-F]{3,8}$", surface) else ("#ffffff" if is_light else "#1a1c23")
+    btn_text = "#111827" if (_hex_luminance(primary_hex) or 0) > 0.45 else "#ffffff"
+    border_col = "rgba(17, 24, 39, 0.14)" if is_light else "rgba(255, 255, 255, 0.14)"
+    input_bg = "rgba(255, 255, 255, 0.72)" if is_light else "rgba(255, 255, 255, 0.06)"
+
+    palette_css = f"""<style id="studio-approved-palette">
+:root {{
+  --studio-bg: {bg_hex};
+  --studio-surface: {surface_hex};
+  --studio-primary: {primary_hex};
+  --studio-accent: {accent_hex};
+  --studio-text: {text_hex};
+  --studio-text-muted: {muted_hex};
+  --color-bg: {bg_hex};
+  --color-bg-dark: {bg_hex};
+  --color-background: {bg_hex};
+  --bg-color: {bg_hex};
+  --canvas: {bg_hex};
+  --color-surface: {surface_hex};
+  --surface: {surface_hex};
+  --color-primary: {primary_hex};
+  --primary: {primary_hex};
+  --color-accent: {accent_hex};
+  --accent: {accent_hex};
+  --color-text: {text_hex};
+  --color-text-muted: {muted_hex};
+}}
+html, body {{
+  background-color: {bg_hex} !important;
+  background-image: none !important;
+  color: {text_hex} !important;
+}}
+:where(a) {{ color: inherit; text-decoration: none; transition: opacity 0.2s ease, color 0.2s ease; }}
+:where(a:hover) {{ opacity: 0.85; }}
+:where(p, li, small) {{ color: {muted_hex}; }}
+h1, h2, h3, h4 {{ color: {text_hex}; }}
+:where(input:not([type="checkbox"]):not([type="radio"]), textarea, select) {{
+  width: 100%;
+  min-height: 44px;
+  padding: 0.75rem 1rem;
+  border-radius: 0.65rem;
+  border: 1px solid {border_col};
+  background-color: {input_bg};
+  color: {text_hex};
+  font: inherit;
+}}
+:where(button, .btn, .button, [type="submit"]) {{
+  min-height: 44px;
+  padding: 0.75rem 1.4rem;
+  border-radius: 0.65rem;
+  border: none;
+  background-color: {primary_hex};
+  color: {btn_text};
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}}
+:where(footer) {{
+  border-top: 1px solid {border_col};
+  padding: 2.5rem 0;
+  margin-top: 4rem;
+}}
+</style>"""
+    if "studio-approved-palette" in html:
+        return html
+    head_end = html.lower().find("</head>")
+    if head_end >= 0:
+        return f"{html[:head_end]}{palette_css}\n{html[head_end:]}"
+    return f"{palette_css}\n{html}"
+
+
+def _ensure_styles(html: str, design_system: dict[str, Any] | None = None) -> str:
     # 1. Guarantee mobile viewport meta tag in <head> for 100% all-device support
     if not re.search(r"<meta\s+name=[\"']viewport[\"']", html, re.IGNORECASE):
         viewport_tag = '<meta name="viewport" content="width=device-width, initial-scale=1.0">'
@@ -903,21 +1004,21 @@ img, video, iframe { max-width: 100%; height: auto; }
 
     style_blocks = re.findall(r"<style\b[^>]*>(.*?)</style\s*>", html, flags=re.IGNORECASE | re.DOTALL)
     if sum(len(css.strip()) for css in style_blocks) >= 180:
-        return inject_modern_motion_system(html)
+        return inject_modern_motion_system(_enforce_design_palette(html, design_system))
     baseline = """<style>
 *{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:#f7f8fb;color:#172033;font:16px/1.65 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}header,nav{display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap;padding:1rem clamp(1rem,5vw,4rem);background:#fff;border-bottom:1px solid #e3e8f0}nav a,header a{color:inherit;text-decoration:none;font-weight:600}main{width:min(100% - 2rem,1120px);margin:0 auto;padding:clamp(2rem,6vw,5rem) 0}section{margin-block:2rem}h1,h2,h3{line-height:1.15;letter-spacing:-.035em}h1{font-size:clamp(2.3rem,6vw,4.6rem);max-width:16ch}p{max-width:68ch;color:#556176}img{display:block;width:100%;max-width:100%;height:auto;object-fit:cover;border-radius:1rem}.grid,.cards,.product-grid,.card-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:1.2rem}.card,article{padding:1.1rem;border:1px solid #e3e8f0;border-radius:1rem;background:#fff;box-shadow:0 8px 24px rgba(20,34,57,.06)}a.button,button,.button{display:inline-flex;align-items:center;justify-content:center;min-height:2.8rem;padding:.7rem 1rem;border:0;border-radius:.7rem;background:#3156c9;color:#fff;text-decoration:none;font:inherit;font-weight:650}a:focus-visible,button:focus-visible{outline:3px solid #79a4ff;outline-offset:3px}@media(max-width:640px){header,nav{align-items:flex-start}main{width:min(100% - 1.25rem,1120px)}}@media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;transition-duration:.01ms!important}}
 </style>"""
     head_end = html.lower().find("</head>")
     if head_end >= 0:
-        return inject_modern_motion_system(f"{html[:head_end]}{baseline}\n{html[head_end:]}")
+        return inject_modern_motion_system(_enforce_design_palette(f"{html[:head_end]}{baseline}\n{html[head_end:]}", design_system))
     head_open = re.search(r"<head\b[^>]*>", html, flags=re.IGNORECASE)
     if head_open:
-        return inject_modern_motion_system(f"{html[:head_open.end()]}{baseline}\n{html[head_open.end():]}")
+        return inject_modern_motion_system(_enforce_design_palette(f"{html[:head_open.end()]}{baseline}\n{html[head_open.end():]}", design_system))
     html_tag = re.search(r"<html\b[^>]*>", html, flags=re.IGNORECASE)
     if html_tag:
         head = f"<head><meta charset=\"UTF-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">{baseline}</head>"
-        return inject_modern_motion_system(f"{html[:html_tag.end()]}{head}\n{html[html_tag.end():]}")
-    return inject_modern_motion_system(f"{baseline}\n{html}")
+        return inject_modern_motion_system(_enforce_design_palette(f"{html[:html_tag.end()]}{head}\n{html[html_tag.end():]}", design_system))
+    return inject_modern_motion_system(_enforce_design_palette(f"{baseline}\n{html}", design_system))
 
 
 def _split_inline_assets(pages: dict[str, str]) -> tuple[dict[str, str], dict[str, str]]:
@@ -2024,10 +2125,13 @@ Return JSON only with keys: title, summary, architecture_type (single_page or mu
         data["summary"] = str(data.get("summary") or "A website planned from your brief.")[:500]
         data["design_direction"] = str(data.get("design_direction") or "")[:2000]
         preview = data.get("preview") if isinstance(data.get("preview"), dict) else {}
+        raw_primary_action = preview.get("primary_action")
+        if isinstance(raw_primary_action, dict):
+            raw_primary_action = raw_primary_action.get("label") or raw_primary_action.get("text") or "Explore"
         data["preview"] = {
             "headline": str(preview.get("headline") or data["title"])[:120],
             "subheadline": str(preview.get("subheadline") or data["summary"])[:240],
-            "primary_action": str(preview.get("primary_action") or "Explore")[:80],
+            "primary_action": str(raw_primary_action or "Explore")[:80],
         }
         design_prompt = f"""You are the UI Designer Agent. Create the visual direction the user will preview before approving the build.
 Brief: {prompt[:100000]}
@@ -2178,14 +2282,19 @@ Return JSON only: {{\"aesthetic_direction\":\"dark_luxe\" or \"clean_saas\",\"pr
             explicit_display_name = _owner_display_name(prompt, answers)
 
             yield status("design", "running", "Building the shared visual system and motion rules.")
-            user_ds = plan.get("design_system") if isinstance(plan.get("design_system"), dict) else {}
+            user_ds = dict(plan.get("design_system")) if isinstance(plan.get("design_system"), dict) else {}
+            if user_ds.get("background"):
+                auto_text, auto_muted, is_light_bg = _contrast_text_for_bg(str(user_ds["background"]))
+                user_ds["text"] = auto_text
+                user_ds["text_muted"] = auto_muted
+                user_ds["aesthetic_direction"] = "clean_editorial" if is_light_bg else "dark_luxe"
             palette_pairs = [
                 f"{k}: {user_ds[k]}"
-                for k in ("primary", "accent", "surface", "background", "text", "aesthetic_direction")
+                for k in ("primary", "accent", "surface", "background", "text", "text_muted", "aesthetic_direction")
                 if user_ds.get(k)
             ]
             palette_mandate = (
-                "USER-APPROVED COLOR PALETTE (MANDATORY — USE THESE EXACT HEX COLORS FOR CSS VARIABLES, BACKGROUNDS, SURFACES, BUTTONS, AND ACCENTS; DO NOT SUBSTITUTE OTHER COLORS): "
+                "USER-APPROVED COLOR PALETTE (MANDATORY — USE THESE EXACT HEX COLORS FOR CSS VARIABLES, BACKGROUNDS, SURFACES, TEXT, BUTTONS, AND ACCENTS; DO NOT SUBSTITUTE DARK #0B0D13/#121013 BACKGROUNDS WHEN A LIGHT OR CUSTOM CANVAS IS SPECIFIED): "
                 + ", ".join(palette_pairs)
                 if palette_pairs
                 else ""
@@ -2783,7 +2892,8 @@ Specify exact palette, typography, spacing, layout grid, components, responsive 
                         if len(candidate_html) > len(best_raw_html):
                             best_raw_html = candidate_html
                         html = candidate_html
-                        if len(html) >= 600 and "<html" in html.lower() and "</html>" in html.lower():
+                        has_rich_markup = len(html) >= 2200 and "<footer" in html.lower()
+                        if (has_rich_markup or attempt == 2 and len(html) >= 600) and "<html" in html.lower() and "</html>" in html.lower():
                             break
                         logger.warning(
                             "Frontend Dev Agent returned incomplete HTML for %s on attempt %d (chars=%d, has_html=%s, has_close=%s).",
@@ -2839,7 +2949,7 @@ Return JSON: {{\"summary\":\"...\",\"repair_pages\":[\"filename\"],\"findings\":
                             provider_order_override=CODE_PROVIDER_ORDER,
                             request_timeout_seconds=150.0, max_local_model_attempts=2,
                         ))
-                        if "</html>" in repaired.lower() and len(repaired) >= 600:
+                        if "</html>" in repaired.lower() and len(repaired) >= max(1200, int(len(pages[filename]) * 0.75)):
                             pages[filename] = repaired
                     except Exception as exc:
                         logger.warning("SEO repair skipped for %s due to AI error: %s", filename, exc)
@@ -2895,7 +3005,13 @@ Files: {json.dumps({k: (v if len(v) <= 6000 else f"{v[:3800]}\n<!-- ... [interio
                 if "index.html" in pages and _wrong_homepage(pages["index.html"]):
                     repair_names.insert(0, "index.html")
                 for filename, html in pages.items():
-                    if not re.search(r"<style\b|rel=[\"']stylesheet[\"']", html, re.IGNORECASE) or not re.search(r"<meta\s+name=[\"']viewport[\"']", html, re.IGNORECASE):
+                    style_blocks = re.findall(r"<style\b[^>]*>(.*?)</style\s*>", html, flags=re.IGNORECASE | re.DOTALL)
+                    total_css_len = sum(len(s.strip()) for s in style_blocks)
+                    if (
+                        total_css_len < 300
+                        or "<footer" not in html.lower()
+                        or not re.search(r"<meta\s+name=[\"']viewport[\"']", html, re.IGNORECASE)
+                    ):
                         repair_names.append(filename)
                 repair_names = list(dict.fromkeys(repair_names))
                 for filename in repair_names:
@@ -2915,7 +3031,7 @@ Files: {json.dumps({k: (v if len(v) <= 6000 else f"{v[:3800]}\n<!-- ... [interio
                             provider_order_override=CODE_PROVIDER_ORDER,
                             request_timeout_seconds=150.0, max_local_model_attempts=2,
                         ))
-                        if "</html>" in repaired.lower() and len(repaired) >= 600:
+                        if "</html>" in repaired.lower() and len(repaired) >= max(1200, int(len(pages[filename]) * 0.75)):
                             pages[filename] = repaired
                     except Exception as exc:
                         logger.warning("Audit repair skipped for %s due to AI error: %s", filename, exc)
@@ -2946,7 +3062,7 @@ Files: {json.dumps({k: (v if len(v) <= 6000 else f"{v[:3800]}\n<!-- ... [interio
                     audit["summary"] = f"Full-stack {stack} framework verified and production-ready."
 
             if pages:
-                pages = {filename: _add_image_fallback(_ensure_styles(html), genre) for filename, html in pages.items()}
+                pages = {filename: _add_image_fallback(_ensure_styles(html, user_ds), genre) for filename, html in pages.items()}
                 for filename, html in pages.items():
                     for asset_url, asset_path in local_asset_paths.items():
                         html = html.replace(asset_url, asset_path)
@@ -2987,7 +3103,7 @@ HTML:
                             provider_order_override=CODE_PROVIDER_ORDER,
                             request_timeout_seconds=150.0, max_local_model_attempts=2,
                         ))
-                        if "</html>" in repaired.lower() and len(repaired) >= 600:
+                        if "</html>" in repaired.lower() and len(repaired) >= max(1200, int(len(pages[filename]) * 0.75)):
                             pages[filename] = repaired
                     except Exception as exc:
                         logger.warning("Reference repair skipped for %s due to AI error: %s", filename, exc)

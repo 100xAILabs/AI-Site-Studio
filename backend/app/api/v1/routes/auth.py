@@ -225,7 +225,8 @@ from app.core.redis import get_redis
 
 _active_background_tasks = set()
 _login_attempts: dict[str, list[float]] = {}
-_refresh_tokens_used: dict[str, float] = {}
+_refresh_tokens_used: dict[str, tuple[float, str]] = {}
+_REFRESH_GRACE_SECONDS = 15.0
 
 
 def _is_local_auth_environment() -> bool:
@@ -249,8 +250,21 @@ async def _mark_refresh_token_used(token: str, payload: dict, *, once: bool) -> 
         redis_client = await get_redis()
         if redis_client:
             if once:
-                return bool(await redis_client.set(key, "1", ex=ttl, nx=True))
-            await redis_client.set(key, "1", ex=ttl)
+                created = bool(await redis_client.set(key, f"rotated:{now:.3f}", ex=ttl, nx=True))
+                if created:
+                    return True
+                existing = await redis_client.get(key)
+                if isinstance(existing, bytes):
+                    existing = existing.decode("utf-8", errors="ignore")
+                if isinstance(existing, str) and existing.startswith("rotated:"):
+                    try:
+                        rotated_at = float(existing.split(":", 1)[1])
+                        if 0 <= (now - rotated_at) <= _REFRESH_GRACE_SECONDS:
+                            return True
+                    except ValueError:
+                        pass
+                return False
+            await redis_client.set(key, "revoked", ex=ttl)
             return True
     except Exception as exc:
         logger.warning("Refresh-token revocation store unavailable: %s", type(exc).__name__)
@@ -258,12 +272,25 @@ async def _mark_refresh_token_used(token: str, payload: dict, *, once: bool) -> 
     if not _is_local_auth_environment():
         return None
 
-    expired = [used_key for used_key, expires_at in _refresh_tokens_used.items() if expires_at <= now]
+    expired = [used_key for used_key, entry in _refresh_tokens_used.items() if entry[0] <= now]
     for used_key in expired:
         _refresh_tokens_used.pop(used_key, None)
-    if once and key in _refresh_tokens_used:
-        return False
-    _refresh_tokens_used[key] = now + ttl
+    if once:
+        existing = _refresh_tokens_used.get(key)
+        if existing is not None:
+            marker = existing[1]
+            if marker.startswith("rotated:"):
+                try:
+                    rotated_at = float(marker.split(":", 1)[1])
+                    if 0 <= (now - rotated_at) <= _REFRESH_GRACE_SECONDS:
+                        return True
+                except ValueError:
+                    pass
+            return False
+        _refresh_tokens_used[key] = (now + ttl, f"rotated:{now:.3f}")
+        return True
+
+    _refresh_tokens_used[key] = (now + ttl, "revoked")
     return True
 
 async def enforce_login_rate_limit(request: Request, email: str) -> None:
@@ -315,6 +342,55 @@ async def enforce_login_rate_limit(request: Request, email: str) -> None:
             raise HTTPException(status_code=429, detail="Too many sign-in attempts. Try again later.")
         attempts.append(now)
         _login_attempts[key] = attempts
+
+
+async def _enforce_ip_otp_limit(
+    request: Request,
+    action: str,
+    max_requests: int = 25,
+    window_seconds: int = 900,
+) -> None:
+    """Rate-limit OTP and password-reset endpoints by client IP across accounts."""
+    client_ip = request.client.host if request and request.client else "unknown"
+    ip_fp = hashlib.sha256(str(client_ip).encode("utf-8")).hexdigest()
+    key = f"auth:otp_ip:{action}:{ip_fp}"
+
+    try:
+        redis_client = await get_redis()
+    except Exception:
+        redis_client = None
+
+    if redis_client:
+        try:
+            count = await redis_client.incr(key)
+            if count == 1:
+                await redis_client.expire(key, window_seconds)
+            if count > max_requests:
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail="Too many requests from this network. Please wait before trying again.",
+                )
+            return
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.warning("Shared OTP IP rate-limit store unavailable: %s", type(exc).__name__)
+
+    if not _is_local_auth_environment():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Verification is temporarily unavailable. Please try again shortly.",
+        )
+
+    now = time.monotonic()
+    attempts = [stamp for stamp in _login_attempts.get(key, []) if now - stamp < window_seconds]
+    if len(attempts) >= max_requests:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many requests from this network. Please wait before trying again.",
+        )
+    attempts.append(now)
+    _login_attempts[key] = attempts
 
 async def _get_required_redis():
     """Fail with a controlled service error when OTP state cannot be kept safely."""
@@ -604,15 +680,15 @@ async def exchange_oauth_code(
     redis_client = await get_redis()
     stored_user_id = None
     if redis_client:
-        stored_user_id = await redis_client.get(f"oauth_code:{code}")
-        await redis_client.delete(f"oauth_code:{code}")
+        # Consume atomically across workers, even when the browser session is missing.
+        stored_user_id = await redis_client.getdel(f"oauth_code:{code}")
     else:
         entry = _oauth_codes.pop(code, None)
         if entry and entry[1] > time.time():
             stored_user_id = entry[0]
 
     session_code = request.session.pop("oauth_code", None)
-    if not stored_user_id or (session_code is not None and session_code != code):
+    if not stored_user_id or session_code != code:
         raise HTTPException(status_code=400, detail="Invalid authorization code or session expired")
 
     from uuid import UUID
@@ -1047,6 +1123,7 @@ async def verify_otp(
     request_data: VerifyOTPRequest,
     db: AsyncSession = Depends(get_db)
 ):
+    await _enforce_ip_otp_limit(request, "verify_otp")
     email = request_data.email.strip().lower()
     otp = request_data.otp.strip()
     
@@ -1145,9 +1222,11 @@ class ResendOTPRequest(BaseModel):
 
 @router.post("/resend-otp")
 async def resend_otp(
+    request: Request,
     request_data: ResendOTPRequest,
     db: AsyncSession = Depends(get_db)
 ):
+    await _enforce_ip_otp_limit(request, "resend_otp")
     email = request_data.email.strip().lower()
     
     repo = UserRepository(db)
@@ -1177,19 +1256,16 @@ class ForgotPasswordRequest(BaseModel):
 
 @router.post("/forgot-password")
 async def forgot_password(
+    request: Request,
     request_data: ForgotPasswordRequest,
     db: AsyncSession = Depends(get_db)
 ):
-    """Send a password reset OTP to the user's email."""
+    """Send a password reset OTP to the user's email without disclosing account existence or auth type."""
+    await _enforce_ip_otp_limit(request, "forgot_password")
     email = request_data.email.strip().lower()
-    
+
     repo = UserRepository(db)
     user = await repo.get_by_email(email)
-    if user and user.google_id and not user.hashed_password:
-        raise HTTPException(
-            status_code=400,
-            detail="This account was registered using Google Sign-In and does not use a password. Please sign in using 'Continue with Google'."
-        )
     sent = False
     if user and user.hashed_password:
         try:
@@ -1202,7 +1278,7 @@ async def forgot_password(
         "status": "otp_required",
         "email": email,
         "sent": sent,
-        "message": "A password reset code has been sent to your email." if sent else "Could not deliver reset email. Please check that your email address is correct."
+        "message": "If an account with password sign-in exists for this email, a reset code has been sent.",
     }
 
 
@@ -1214,10 +1290,12 @@ class ResetPasswordRequest(BaseModel):
 
 @router.post("/reset-password")
 async def reset_password(
+    request: Request,
     request_data: ResetPasswordRequest,
     db: AsyncSession = Depends(get_db)
 ):
     """Reset user's password using OTP verification."""
+    await _enforce_ip_otp_limit(request, "reset_password")
     email = request_data.email.strip().lower()
     otp = request_data.otp.strip()
     new_password = request_data.new_password

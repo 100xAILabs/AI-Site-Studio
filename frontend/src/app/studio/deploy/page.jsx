@@ -429,9 +429,14 @@ export default function StudioDeployPage() {
   };
 
   const displayTitle = effectiveTemplate?.displayTitle || effectiveTemplate?.title || queryName || "My Studio Website";
-  const isReact = effectiveTemplate?.framework === "react";
+  const frameworkLower = String(effectiveTemplate?.framework || "").toLowerCase();
+  const isReact = ["react", "vue", "nextjs", "next", "nuxt", "nuxtjs", "svelte", "vite"].includes(frameworkLower);
   const defaultBuildCommand = isReact ? "npm run build" : "none";
-  const defaultOutputDir = isReact ? "dist" : ".";
+  const defaultOutputDir = (frameworkLower === "nextjs" || frameworkLower === "next")
+    ? ".next"
+    : (frameworkLower === "nuxt" || frameworkLower === "nuxtjs")
+      ? ".output/public"
+      : isReact ? "dist" : ".";
   const targetIdentifier = effectiveTemplate?.id || selectedTemplateId || initialTemplateId;
 
   // Set default project name if empty
@@ -530,7 +535,11 @@ export default function StudioDeployPage() {
 
       // Automatically redirect to the dedicated Deployed Website Details & Health page
       setTimeout(() => {
-        navigate(`/deployments/${encodeURIComponent(newDeploymentId)}`);
+        if (newDeploymentId) {
+          navigate(`/deployments/${encodeURIComponent(newDeploymentId)}`);
+        } else {
+          navigate("/dashboard?tab=deployments");
+        }
       }, 700);
     } catch (err) {
       setDeploying(false);

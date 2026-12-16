@@ -219,6 +219,11 @@ class TestFullLifecycleLoginToResell:
                 assert health_res.json().get("status") == "healthy"
 
         # Register template in database as an AI-generated Studio project
+        from app.models.stored_file import StoredFile
+        package = StoredFile(storage_key="studio-projects/nexus-ai.zip", original_filename="nexus-ai.zip",
+                             content_type="application/zip", data=zip_bytes, size=len(zip_bytes))
+        db.add(package)
+        await db.flush()
         template = Template(
             title="Nexus AI Agent Studio Draft",
             slug="nexus-ai-agent-studio-draft",
@@ -232,9 +237,14 @@ class TestFullLifecycleLoginToResell:
             status=TemplateStatus.DRAFT,
             template_origin="studio",
             tags=["studio-project", "ai-generated", "saas"],
-            download_assets={"zip": "https://storage.sitestudio.io/projects/nexus-ai.zip"},
+            download_assets={"zip": f"/api/v1/files/{package.id}"},
         )
+        template.is_marketplace = False
         db.add(template)
+        await db.flush()
+        from app.models.studio_build import StudioBuild
+        db.add(StudioBuild(user_id=creator.id, template_id=template.id, status="completed",
+                           title=template.title, initial_prompt="Create Nexus", category="Tech", site_type="SaaS"))
         await db.commit()
         await db.refresh(template)
 

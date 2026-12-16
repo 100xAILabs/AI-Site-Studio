@@ -233,7 +233,7 @@ function Marketplace() {
   const [deployModalOpen, setDeployModalOpen] = useState(false);
   const [selectedDeployItem, setSelectedDeployItem] = useState(null);
   const [deployProjectName, setDeployProjectName] = useState("");
-  const [deployProvider, setDeployProvider] = useState("cloudflare");
+  const [deployProvider, setDeployProvider] = useState("local");
   const [deployEnvVars, setDeployEnvVars] = useState({});
   const [isDeployEnvValid, setIsDeployEnvValid] = useState(true);
   const [isDeploying, setIsDeploying] = useState(false);
@@ -243,7 +243,7 @@ function Marketplace() {
   const handleOpenDeployModal = (item) => {
     setSelectedDeployItem(item);
     setDeployProjectName(item.deployment?.project_name || (item.slug || "my-site").toLowerCase().replace(/[^a-z0-9-]/g, "-"));
-    setDeployProvider(item.deployment?.provider || "cloudflare");
+    setDeployProvider(item.deployment?.provider === "docker" ? "docker" : "local");
     setDeployEnvVars(item.deployment?.env_vars || {});
     setIsDeployEnvValid(true);
     setDeploySuccess(null);
@@ -1214,7 +1214,7 @@ function Marketplace() {
                               ) : (
                                 <div className="purchased-status-pill idle">
                                   <span className="purchased-idle-dot" />
-                                  <span>Ready to Deploy • Local / Vercel / Cloudflare</span>
+                                  <span>Ready to Deploy • Studio Edge CDN</span>
                                 </div>
                               )}
                             </div>
@@ -1426,27 +1426,9 @@ function Marketplace() {
                 </div>
 
                 <div className="space-y-1">
-                  <label className="font-semibold text-muted-foreground">Cloud Provider</label>
-                  <div className="grid grid-cols-3 gap-2">
-                    {[
-                      { id: "local", label: "Managed VPS" },
-                      { id: "vercel", label: "Vercel" },
-                      { id: "cloudflare", label: "Cloudflare" },
-                    ].map((prov) => (
-                      <button
-                        key={prov.id}
-                        type="button"
-                        onClick={() => setDeployProvider(prov.id)}
-                        className={cn(
-                          "py-2 px-3 rounded-lg border font-medium text-center transition-all cursor-pointer text-xs",
-                          deployProvider === prov.id
-                            ? "bg-primary/20 border-primary text-primary font-bold"
-                            : "bg-muted/20 border-border/50 text-muted-foreground hover:border-border"
-                        )}
-                      >
-                        {prov.label}
-                      </button>
-                    ))}
+                  <label className="font-semibold text-muted-foreground">Hosting Platform</label>
+                  <div className="py-2 px-3 rounded-lg border bg-primary/10 border-primary/40 text-primary font-semibold text-xs">
+                    Studio Edge CDN (Built-in Hosting)
                   </div>
                 </div>
 

@@ -201,12 +201,23 @@ volumes:
         fe_dir = p_source / "frontend" if (p_source / "frontend").is_dir() else p_source
         if (fe_dir / "package.json").exists():
             logs.append("📦 Building frontend SPA distribution...")
-            # Detect existing dist or stage
+            # Detect existing dist or build via LocalDeploymentProvider
             candidate_dist = (fe_dir / clean_out_dir).resolve()
             dist_dir = candidate_dist if (candidate_dist.is_relative_to(fe_dir.resolve()) and candidate_dist.is_dir()) else fe_dir / "dist"
-            if not dist_dir.is_dir():
-                # Run build script if needed or create clean static fallback
-                logs.append("   Compiling static bundle...")
+            if not (dist_dir.is_dir() and (dist_dir / "index.html").exists()):
+                logs.append("   Compiling frontend bundle...")
+                from app.services.deployment_providers.local_provider import local_deployment_provider
+                fe_ok, fe_logs, fe_artifact = await local_deployment_provider.build(
+                    source_path=str(fe_dir),
+                    build_command=build_command or "npm run build",
+                    output_dir=clean_out_dir,
+                    env_vars=env_vars,
+                    deployment_id=deployment_id,
+                )
+                if fe_logs:
+                    logs.extend(fe_logs.splitlines()[-30:])
+                if not fe_ok or not fe_artifact:
+                    return False, "\n".join(logs), ""
 
         # 2. Stage container artifacts bundle
         bundle_stage = p_source / ".container_stage"

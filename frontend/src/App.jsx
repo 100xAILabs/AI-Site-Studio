@@ -142,8 +142,10 @@ function AppRouteContent() {
           <Route path="/purchased" element={<Navigate to="/purchases" replace />} />
           <Route path="/dashboard/purchases" element={<Navigate to="/purchases" replace />} />
           <Route path="/dashboard" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
+          <Route path="/deployments" element={<ProtectedRoute><Navigate to="/dashboard?tab=deployments" replace /></ProtectedRoute>} />
           <Route path="/deployments/:id" element={<ProtectedRoute><DeployedWebsiteDetailsPage /></ProtectedRoute>} />
           <Route path="/dashboard/deployments/:id" element={<ProtectedRoute><DeployedWebsiteDetailsPage /></ProtectedRoute>} />
+          <Route path="/null" element={<Navigate to="/dashboard?tab=deployments" replace />} />
           <Route path="/domains/buy" element={<ProtectedRoute><DomainPurchasePage /></ProtectedRoute>} />
           <Route path="/dashboard/receipt/:orderId" element={<ReceiptPage />} />
           <Route path="/dashboard/payout-receipt/:withdrawalId" element={<PayoutReceiptPage />} />

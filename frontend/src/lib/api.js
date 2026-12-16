@@ -3,11 +3,10 @@
  * All API calls go through this client so auth headers are consistently applied.
  */
 
-import { useAuthStore } from "../store/authStore";
+import { useAuthStore, refreshSessionToken } from "../store/authStore";
 import { API_BASE } from "./apiBase";
 
 const API_URL = API_BASE;
-let refreshPromise = null;
 
 export class ApiError extends Error {
   constructor(status, message, data) {
@@ -22,8 +21,21 @@ export function getApiErrorMessage(err, fallback = "Something went wrong. Please
   return err?.data?.detail || err?.response?.data?.detail || err?.message || fallback;
 }
 
+async function fetchWithTimeout(url, options = {}, timeoutMs = 30000) {
+  if (!timeoutMs || options.signal) {
+    return fetch(url, options);
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function request(path, options = {}) {
-  let { token, ...fetchOptions } = options;
+  let { token, timeoutMs = 30000, ...fetchOptions } = options;
 
   // Auto-resolve token from Zustand auth store or persisted storage if not explicitly supplied
   if (!token) {
@@ -44,12 +56,19 @@ async function request(path, options = {}) {
 
   let res;
   try {
-    res = await fetch(`${API_URL}${path}`, {
+    res = await fetchWithTimeout(`${API_URL}${path}`, {
       ...fetchOptions,
       headers,
       credentials: "include",
-    });
+    }, timeoutMs);
   } catch (err) {
+    if (err?.name === "AbortError") {
+      throw new ApiError(
+        408,
+        "Request timed out. Please try again.",
+        { timeout: true }
+      );
+    }
     if (err.name === "TypeError" || err.message?.includes("fetch")) {
       throw new ApiError(
         0,
@@ -61,27 +80,20 @@ async function request(path, options = {}) {
   }
 
   if (res.status === 401 && token && path !== "/auth/refresh") {
-    if (!refreshPromise) {
-      refreshPromise = fetch(`${API_URL}/auth/refresh`, { method: "POST", credentials: "include" })
-        .then(async (refreshRes) => {
-          if (!refreshRes.ok) return null;
-          const refreshed = await refreshRes.json();
-          if (refreshed.access_token) useAuthStore.getState()?.setToken(refreshed.access_token);
-          return refreshed.access_token || null;
-        })
-        .catch(() => null)
-        .finally(() => { refreshPromise = null; });
-    }
-    const refreshedToken = await refreshPromise;
+    const refreshed = await refreshSessionToken({ timeoutMs: 15000 });
+    const refreshedToken = refreshed?.token;
     if (refreshedToken) {
       headers.Authorization = `Bearer ${refreshedToken}`;
       try {
-        res = await fetch(`${API_URL}${path}`, {
+        res = await fetchWithTimeout(`${API_URL}${path}`, {
           ...fetchOptions,
           headers,
           credentials: "include",
-        });
+        }, timeoutMs);
       } catch (err) {
+        if (err?.name === "AbortError") {
+          throw new ApiError(408, "Request timed out. Please try again.", { timeout: true });
+        }
         throw new ApiError(0, "Unable to connect to the server. Please check your internet connection and try again.", { networkError: true });
       }
     }
@@ -98,38 +110,42 @@ async function request(path, options = {}) {
 
 // Convenience methods
 export const api = {
-  get: (path, token) =>
-    request(path, { method: "GET", token }),
+  get: (path, token, options = {}) =>
+    request(path, { method: "GET", token, ...options }),
 
-  post: (path, body, token) =>
+  post: (path, body, token, options = {}) =>
     request(path, {
       method: "POST",
       body: body instanceof FormData ? body : JSON.stringify(body),
       token,
+      ...options,
     }),
 
-  patch: (path, body, token) =>
+  patch: (path, body, token, options = {}) =>
     request(path, {
       method: "PATCH",
       body: body instanceof FormData ? body : JSON.stringify(body),
       token,
+      ...options,
     }),
 
-  put: (path, body, token) =>
+  put: (path, body, token, options = {}) =>
     request(path, {
       method: "PUT",
       body: body instanceof FormData ? body : JSON.stringify(body),
       token,
+      ...options,
     }),
 
-  delete: (path, token) =>
-    request(path, { method: "DELETE", token }),
+  delete: (path, token, options = {}) =>
+    request(path, { method: "DELETE", token, ...options }),
 
-  upload: (path, formData, token) =>
+  upload: (path, formData, token, options = {}) =>
     request(path, {
       method: "POST",
       body: formData,
       token,
+      ...options,
     }),
 
   raw: async (path, options = {}) => {

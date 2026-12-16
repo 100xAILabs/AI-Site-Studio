@@ -40,6 +40,9 @@ async def get_current_user(
 
     from app.core.security import authenticate_token
     user = await authenticate_token(db, credentials.credentials, "access")
+    if user.subscription_tier in ("pro", "extreme"):
+        from app.services.entitlement_service import EntitlementService
+        await EntitlementService(db).refresh_annual_allowance(user)
     return user
 
 
