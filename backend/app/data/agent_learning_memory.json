@@ -1,7 +1,7 @@
 {
   "version": "1.0",
-  "updated_at": "2026-12-15T17:10:01.065683+00:00",
-  "total_mistakes_logged": 213,
+  "updated_at": "2026-12-17T15:02:19.842295+00:00",
+  "total_mistakes_logged": 214,
   "lessons": [
     {
       "id": "lesson_multi_page_nav_hashes",
@@ -117,8 +117,8 @@
       "rule": "Verify the same source that is packaged. Preserve repaired files before reporting success. Timeouts mean verification is incomplete; retain source with explicit warnings and do not repeatedly send infrastructure timeouts to code repair agents.",
       "mistake_trigger": "build_verification_contract",
       "severity": "high",
-      "occurrence_count": 2,
-      "last_seen": "2026-12-11T14:52:26.445350+00:00",
+      "occurrence_count": 3,
+      "last_seen": "2026-12-17T15:02:19.841758+00:00",
       "last_file": "frontend_build"
     },
     {

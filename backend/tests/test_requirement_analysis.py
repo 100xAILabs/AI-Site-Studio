@@ -286,3 +286,93 @@ async def test_fullstack_scaffold_fallback_produces_valid_backend_and_react_fron
     assert "frontend/vite.config.ts" in frontend_files
     assert "frontend/src/index.css" in frontend_files
     assert "frontend/src/styles/theme.css" in frontend_files
+
+
+def test_post_plan_chooses_fullstack_when_plan_needs_backend():
+    """Post-plan analysis selects Full-Stack (React + FastAPI + PostgreSQL) when planned pages need DB/auth/CRUD."""
+    plan = {
+        "title": "Clinic Booking Hub",
+        "summary": "Patient portal with login, appointment booking database, and admin dashboard.",
+        "pages": [
+            {"name": "Home", "filename": "index.html", "purpose": "Overview", "sections": ["Hero", "Services"]},
+            {"name": "Dashboard", "filename": "dashboard.html", "purpose": "Manage appointments", "sections": ["Bookings Table", "CRUD Modal"]},
+            {"name": "Login", "filename": "login.html", "purpose": "User sign in", "sections": ["JWT Login Form"]},
+        ],
+    }
+    spec = requirement_analyzer.analyze_post_plan(
+        prompt="Create a modern clinic website.",
+        category="Healthcare",
+        genre="Clinic",
+        plan=plan,
+    )
+    assert spec.architecture_type == ArchitectureType.FULLSTACK
+    assert spec.stack_key == "react-fastapi-postgresql"
+    assert spec.backend_required is True
+    assert spec.database_type == "postgresql"
+
+
+def test_post_plan_chooses_static_when_fullstack_not_needed():
+    """Post-plan analysis chooses Static (HTML + CSS + JS) when planned pages have no backend/database requirements."""
+    plan = {
+        "title": "Artisan Bistro",
+        "summary": "Showcase restaurant website with menu, chef story, and location details.",
+        "pages": [
+            {"name": "Home", "filename": "index.html", "purpose": "Hero and highlights", "sections": ["Hero", "Featured Dishes"]},
+            {"name": "Menu", "filename": "menu.html", "purpose": "Food and drink menu", "sections": ["Starters", "Mains"]},
+            {"name": "Contact", "filename": "contact.html", "purpose": "Hours and contact form", "sections": ["Contact Form", "Map"]},
+        ],
+    }
+    spec = requirement_analyzer.analyze_post_plan(
+        prompt="Create a website for Artisan Bistro with menu and contact form.",
+        category="Restaurant & Food",
+        genre="Restaurant",
+        plan=plan,
+    )
+    assert spec.architecture_type == ArchitectureType.STATIC
+    assert spec.stack_key == "html-css-js"
+    assert spec.backend_required is False
+    assert spec.database_required is False
+
+
+@pytest.mark.asyncio
+async def test_studio_service_plan_selects_stack_after_planning(monkeypatch):
+    """studio_service.plan() runs planning first, then attaches post-plan framework_recommendation."""
+    import json
+    from app.services.studio_service import studio_service
+    from app.services.ai_service import ai_service
+
+    async def fake_generate(prompt_arg, **kwargs):
+        if kwargs.get("feature_name") == "planning_agent":
+            return json.dumps({
+                "title": "TeamFlow CRM",
+                "summary": "CRM workspace with customer database and login.",
+                "architecture_type": "multi_page",
+                "needs_fullstack": True,
+                "recommended_stack": "react-fastapi-postgresql",
+                "framework_reasoning": "Requires PostgreSQL persistence and authenticated CRM dashboard.",
+                "design_direction": "Clean modern SaaS",
+                "preview": {"headline": "TeamFlow", "subheadline": "CRM", "primary_action": "Get started"},
+                "pages": [
+                    {"name": "Dashboard", "filename": "index.html", "purpose": "Overview", "required": True, "sections": ["KPIs", "Pipeline"]},
+                    {"name": "Contacts", "filename": "manage.html", "purpose": "Customer CRUD", "required": False, "sections": ["Contacts Table"]},
+                ],
+                "questions": [],
+                "image_uploads": [],
+                "image_searches": [],
+                "facts_to_confirm": [],
+            })
+        return json.dumps({"aesthetic_direction": "clean_saas", "primary": "#2563EB", "accent": "#4F46E5", "background": "#FFFFFF", "surface": "#F8FAFC", "text": "#0F172A", "text_muted": "#475569"})
+
+    monkeypatch.setattr(ai_service, "_generate_content", fake_generate)
+
+    result = await studio_service.plan(
+        prompt="Build a CRM platform to manage leads and customer pipelines.",
+        category="Business",
+        genre="CRM",
+        page_structure="multi_page",
+        stack="auto",
+    )
+    assert result["stack"] == "react-fastapi-postgresql"
+    assert result["architecture_tier"] == "fullstack"
+    assert result["framework_recommendation"]["needs_fullstack"] is True
+    assert result["framework_recommendation"]["stack"] == "react-fastapi-postgresql"

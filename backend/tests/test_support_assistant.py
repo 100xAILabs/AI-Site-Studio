@@ -72,3 +72,35 @@ async def test_support_chat_uses_llm_structured_json_and_sanitizes_routes(admin_
     assert [a["href"] for a in data["actions"]] == ["/creator/setup"]
     assert data["follow_ups"] == ["Connect Razorpay payouts", "Preview my storefront"]
     assert data["audio"] is None
+
+
+@pytest.mark.asyncio
+async def test_support_chat_handles_malformed_follow_ups_and_list_payload(client: AsyncClient):
+    """Non-list follow_ups or single-item JSON arrays returned by Gemini must never raise 500."""
+    llm_payload = """[{
+      "reply": "Here are top marketplace templates tailored for your site.",
+      "spoken_summary": "Here are top marketplace templates for your site.",
+      "category": "marketplace",
+      "actions": [{"label": "Browse Marketplace", "href": "/marketplace"}],
+      "follow_ups": 123
+    }]"""
+
+    with patch(
+        "app.services.ai_service.ai_service._generate_content",
+        new=AsyncMock(return_value=llm_payload),
+    ) as mock_gen:
+        res = await client.post(
+            "/api/v1/ai/chat",
+            json={
+                "message": "Recommend a template for me",
+                "current_path": "/",
+                "include_audio": False,
+            },
+        )
+
+    assert res.status_code == 200, res.text
+    assert mock_gen.call_args.kwargs.get("request_timeout_seconds") == 18.0
+    data = res.json()
+    assert "marketplace templates" in data["reply"]
+    assert data["follow_ups"] == []
+    assert data["actions"] == [{"label": "Browse Marketplace", "href": "/marketplace"}]

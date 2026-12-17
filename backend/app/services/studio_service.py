@@ -522,16 +522,31 @@ PORTFOLIO_TERMS = (
     "profile", "bio", "curriculum vitae", "software company", "company", "agency",
 )
 
-def detect_stack_from_prompt(prompt: str, category: str = "", genre: str = "", requested_stack: str = "auto") -> str:
+def detect_stack_from_prompt(
+    prompt: str,
+    category: str = "",
+    genre: str = "",
+    requested_stack: str = "auto",
+    plan: dict[str, Any] | None = None,
+) -> str:
     """
-    Intelligently analyzes the user's prompt and requirements using RequirementAnalyzer:
-    - Pure static showcase websites default to 'html-css-js' (HTML5 + CSS + JavaScript).
-    - Content-driven websites with interactive forms / emails default to 'hybrid-serverless-api'.
-    - Full-stack applications (ATS, applicant tracking, candidate portals, CRM, SaaS, ecommerce) -> 'react-fastapi-postgresql'.
+    Intelligently analyzes the user's prompt (and post-planning sitemap when provided):
+    - When `plan` is supplied, uses post-planning binary evaluation:
+      Full-Stack (`react-fastapi-postgresql`) if backend/database/auth/CRUD is needed, else Static (`html-css-js`).
     - Explicit requested frameworks/stacks take priority.
     - Developer skills and bio/experience are scrubbed to prevent false fullstack classification of resumes.
     """
     req = (requested_stack or "auto").strip().lower()
+    if plan is not None:
+        effective_req = req if req not in ("", "auto") else str(plan.get("stack") or "auto").strip().lower()
+        spec = requirement_analyzer.analyze_post_plan(
+            prompt=prompt,
+            category=category,
+            genre=genre,
+            plan=plan,
+            requested_stack=effective_req,
+        )
+        return spec.stack_key
     cat = (category or "").strip().lower()
     gen = (genre or "").strip().lower()
     if req in ("", "auto") and ("portfolio" in cat or "portfolio" in gen):
@@ -1828,18 +1843,14 @@ class StudioService:
         return stock_assets
 
     async def plan(self, prompt: str, category: str, genre: str, page_structure: str = "multi_page", stack: str = "auto") -> dict[str, Any]:
-        # Intelligent requirement analysis & automatic architecture selection
-        project_spec = requirement_analyzer.analyze_requirements(
-            prompt=prompt,
-            category=category,
-            genre=genre,
-            requested_stack=stack,
-            page_structure=page_structure,
-        )
-        stack = project_spec.stack_key
+        requested_stack = (stack or "auto").strip().lower() or "auto"
         profile = _site_profile(category, genre, prompt)
         profile_guidance = _profile_guidance(profile)
-        stack_guidance = _stack_guidance(stack)
+        stack_guidance = (
+            _stack_guidance(requested_stack)
+            if requested_stack != "auto"
+            else "ARCHITECTURE EVALUATION AFTER PLANNING: Plan the sitemap, pages, and sections first from the user brief. Then evaluate whether the planned website actually needs a full-stack backend (database persistence, user authentication, CRUD dashboard, bookings DB, or e-commerce cart/checkout -> react-fastapi-postgresql) or is best as a fast Static site (HTML5, CSS3, JavaScript -> html-css-js)."
+        )
 
         # Pre-extract all facts and entities already supplied in the user's prompt
         extracted_facts = _extract_prompt_details(prompt)
@@ -1889,7 +1900,7 @@ CRITICAL QUESTION ATOMICITY & ZERO-REDUNDANCY DIRECTIVES:
 DYNAMIC SEPARATE IMAGE UPLOADS:
 Provide 2 to 4 separate, atomic upload slots matching the specific business type (e.g. Profile photo for portfolio; Products for store; Property exterior & rooms for hotel; Signature dishes for restaurant; UI screenshots for SaaS).
 
-Return JSON only with keys: title, summary, architecture_type (single_page or multi_page), design_direction, preview ({{headline, subheadline, primary_action}}), pages (array of {{name, filename, purpose, required, sections, primary_action}}), questions (array of {{id, question, input_type, options, required, placeholder}}), image_uploads (array of {{role, label, hint, multiple}}), image_searches (array of {{query, purpose}}), and facts_to_confirm (array of strings)."""
+Return JSON only with keys: title, summary, architecture_type (single_page or multi_page), needs_fullstack (boolean: true only if database, auth, CRUD, payments, or dynamic server APIs are needed; false for static sites), recommended_stack ("react-fastapi-postgresql" if needs_fullstack is true else "html-css-js"), framework_reasoning (1-2 sentences explaining why Full-Stack or Static is best for this planned site), design_direction, preview ({{headline, subheadline, primary_action}}), pages (array of {{name, filename, purpose, required, sections, primary_action}}), questions (array of {{id, question, input_type, options, required, placeholder}}), image_uploads (array of {{role, label, hint, multiple}}), image_searches (array of {{query, purpose}}), and facts_to_confirm (array of strings)."""
 
         raw = await ai_service._generate_content(
             request, response_mime_type="application/json", feature_name="planning_agent",
@@ -2152,9 +2163,26 @@ Return JSON only: {{\"aesthetic_direction\":\"dark_luxe\" or \"clean_saas\",\"pr
         except Exception:
             raw_design = {}
         data["design_system"] = _normalize_design_system(raw_design, category=category, genre=genre, prompt=prompt)
+        # Choose framework and architecture AFTER planning using the planned pages, sections, and summary
+        project_spec = requirement_analyzer.analyze_post_plan(
+            prompt=prompt,
+            category=category,
+            genre=genre,
+            plan=data,
+            requested_stack=requested_stack,
+            page_structure=page_structure,
+        )
+        resolved_stack = project_spec.stack_key
         data["project_specification"] = project_spec.model_dump()
         data["architecture_tier"] = project_spec.architecture_type.value
-        data["stack"] = stack
+        data["stack"] = resolved_stack
+        data["framework_recommendation"] = {
+            "stack": resolved_stack,
+            "architecture_type": project_spec.architecture_type.value,
+            "needs_fullstack": project_spec.architecture_type == ArchitectureType.FULLSTACK,
+            "label": SUPPORTED_STACKS.get(resolved_stack, {}).get("label", "Static Website (HTML5 / CSS / JS)"),
+            "reasoning": project_spec.reasoning,
+        }
         return data
 
     async def create_build_prompt(
@@ -2169,7 +2197,7 @@ Return JSON only: {{\"aesthetic_direction\":\"dark_luxe\" or \"clean_saas\",\"pr
         image_assets: list[dict[str, str]],
         stack: str = "auto",
     ) -> str:
-        stack = detect_stack_from_prompt(prompt, category, genre, requested_stack=stack)
+        stack = detect_stack_from_prompt(prompt, category, genre, requested_stack=stack, plan=plan)
         profile_guidance = _profile_guidance(_site_profile(category, genre, prompt))
         stack_guidance = _stack_guidance(stack)
         return await production_prompt_agent.generate_production_prompt(
@@ -2334,8 +2362,8 @@ Specify exact palette, typography, spacing, layout grid, components, responsive 
             # ----------------------------------------------------------------
             backend_files: dict[str, str] = {}
             architecture: dict[str, Any] = {}
-            # Enforce strict stack detection to ensure portfolios and static categories stay HTML
-            stack = detect_stack_from_prompt(prompt, category=category_name, genre=genre, requested_stack=stack)
+            # Enforce post-planning stack decision (respects Step 2 user override or post-plan recommendation)
+            stack = detect_stack_from_prompt(prompt, category=category_name, genre=genre, requested_stack=stack, plan=plan)
             is_fullstack = stack in {"react-fastapi-postgresql", "vue-fastapi-postgresql", "angular-fastapi-postgresql"}
 
             yield {"type": "agent", "agent": AGENTS["architect"], "status": "running", "detail": f"Architect Agent designing project manifest and component contracts for {stack}…"}

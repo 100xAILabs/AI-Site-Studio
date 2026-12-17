@@ -376,7 +376,13 @@ async def generate_studio_project(
         )
     credit_allocation = dict(getattr(current_user, "_last_ai_credit_allocation", {}))
 
-    resolved_stack = detect_stack_from_prompt(request.prompt, request.category, request.genre, requested_stack=request.stack or "auto")
+    resolved_stack = detect_stack_from_prompt(
+        request.prompt,
+        request.category,
+        request.genre,
+        requested_stack=request.stack or "auto",
+        plan=request.plan,
+    )
     build = StudioBuild(
         user_id=current_user.id,
         title=str(request.plan.get("title") or request.genre)[:255],

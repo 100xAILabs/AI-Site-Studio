@@ -48,10 +48,10 @@ const AGENTS = [
 ];
 
 const STACK_LABELS = {
-  "vue-fastapi-postgresql": "Vue · FastAPI · PostgreSQL",
-  "angular-fastapi-postgresql": "Angular · FastAPI · PostgreSQL",
-  "react-fastapi-postgresql": "React · FastAPI · PostgreSQL",
+  "react-fastapi-postgresql": "React · Python (FastAPI) · PostgreSQL",
   "html-css-js": "HTML · CSS · JavaScript",
+  "vue-fastapi-postgresql": "React · Python (FastAPI) · PostgreSQL",
+  "angular-fastapi-postgresql": "React · Python (FastAPI) · PostgreSQL",
 };
 
 /* Image-upload suggestions per kind of site. First match wins (same order as before). */
@@ -222,70 +222,7 @@ export default function StudioPage() {
   );
   const availableSubCategories = useMemo(() => selectedCategory?.subCategories || [], [selectedCategory]);
 
-  const autoDetectedStack = useMemo(() => {
-    const categoryName = (displayCategories.find((c) => String(c.id) === String(categoryId) || c.slug === categoryId)?.name || "").toLowerCase();
-    const catSlug = (displayCategories.find((c) => String(c.id) === String(categoryId) || c.slug === categoryId)?.slug || "").toLowerCase();
-    const genreLower = (genre || "").toLowerCase();
-    const promptLower = (prompt || "").toLowerCase();
-
-    // Explicit stack instructions take priority over the type of project.
-    const frameworkContext = `${promptLower} ${genreLower}`;
-    const frameworkMatch = frameworkContext.match(/\b(?:use|using|built\s+with|build\s+with|create(?:d)?\s+(?:it\s+)?(?:in|with)|develop(?:ed)?\s+(?:it\s+)?(?:in|with)|framework\s*(?:is|:)?|tech\s+stack\s*(?:is|:)?|stack\s*(?:is|:)?)\s+(?:the\s+)?(react(?:\.js)?|vue(?:\.js)?|angular)\b|\b(react(?:\.js)?|vue(?:\.js)?|angular)\s+(?:website|site|app|application|portfolio)\b|\b(?:website|site|app|application|portfolio)\s+(?:in|with|using)\s+(react(?:\.js)?|vue(?:\.js)?|angular)\b|\b(?:create|build|make|develop|write|built|made|created|developed|written)\b.{0,100}\b(?:in|with|using)\s+(react(?:\.js)?|vue(?:\.js)?|angular)\b/i);
-    if (frameworkMatch) {
-      const requestedFramework = (frameworkMatch.slice(1).find(Boolean) || "react").toLowerCase().replace(".js", "");
-      return `${requestedFramework}-fastapi-postgresql`;
-    }
-
-    // Ordinary showcase and business websites use the lightweight static stack.
-    const htmlCategories = [
-      "portfolio", "personal", "resume", "cv", "showcase", "photography",
-      "artist", "restaurant", "cafe", "food", "menu", "bakery", "event",
-      "wedding", "conference", "landing page", "one page", "brochure",
-      "coming soon", "creative", "blog", "business", "company", "agency",
-      "corporate", "consulting", "services", "profile", "brochure website",
-    ];
-    const isHtmlCat = htmlCategories.some((c) => categoryName.includes(c) || catSlug.includes(c) || genreLower.includes(c));
-
-    const isShowcaseOrPortfolio = /\b(?:portfolio|resume|résumé|cv|curriculum\s+vitae|personal\s+(?:site|website)|developer\s+portfolio|designer\s+portfolio|freelancer\s+portfolio|photographer|showcase\s+my\s+work|showcase\s+our\s+work|show\s+what\s+we\s+do|show\s+the\s+user\s+what\s+they\s+do|software\s+company(?:\s+website)?|company\s+website|agency\s+website|startup\s+showcase|agency|consultancy)\b/i.test(promptLower);
-
-    // Scrub developer skills, experience, and bio so they never trigger a full-stack build.
-    let scrubbedPrompt = promptLower;
-    const skillScrubPatterns = [
-      /(?:skills?|technologies|tech\s+stack|tools?|languages?|proficiency)\s*[:\-][^\.\n;]+/g,
-      /(?:skilled|experienced|proficient|worked|knowledge|background)\s+(?:in|with)\s+[^\.\n;]+/g,
-      /(?:familiar|specializ(?:ed|ing))\s+(?:with|in)\s+[^\.\n;]+/g,
-      /(?:projects?|apps?)\s+(?:built|developed|created)\s+(?:with|using|in)\s+[^\.\n;]+/g,
-      /(?:full[\s\-]*stack|front[\s\-]*end|back[\s\-]*end|software|web|ui[\s\/]*ux|python|react|node|fastapi)\s+(?:developer|engineer|programmer|specialist|designer|creator|freelancer)/g,
-      /\b(?:years?\s+of\s+experience|work\s+experience|career\s+highlights|job\s+history)\b[^\.\n;]*/g,
-      /\b(?:react(?:\.?js)?|next(?:\.?js)?|vue(?:\.?js)?|angular|tailwind|typescript|javascript|html5?|css3?|python|fastapi|django|flask|postgresql?|sqlite3?|mongodb|mysql)\b/g,
-    ];
-    for (const pat of skillScrubPatterns) {
-      scrubbedPrompt = scrubbedPrompt.replace(pat, " ");
-    }
-
-    const explicitBackendTriggers = /\b(?:user\s+login\s+system|user\s+authentication\s+system|user\s+registration\s+system|shopping\s+cart|stripe|checkout|payments?|billing|subscriptions?|order\s+management|(?:hotel\s+)?booking\s+(?:system|engine)|(?:room|table)\s+reservation\s+(?:system|database)|admin\s+crud\s+portal|saas\s+dashboard\s+with\s+database\s+crud|full[\s\-]*stack\s+(?:web\s+)?(?:app(?:lication)?|website|site|project)|build\s+(?:a\s+|an\s+)?full[\s\-]*stack\s+(?:app(?:lication)?|website|site|project)|frontend\s+and\s+backend|backend\s+and\s+frontend|ats|applicant\s+tracking|resume\s+(?:checker|analy[sz]er|analysis|scanner|parser))\b/i;
-    const hasExplicitBackend = explicitBackendTriggers.test(scrubbedPrompt);
-
-    const isFullStackCategory = /\b(?:saas|tech(?:nology)?|e[\s\-]*commerce|ecommerce|online\s+(?:store|shop|marketplace))\b/i.test(`${categoryName} ${catSlug} ${genreLower}`);
-    if (isFullStackCategory && !isShowcaseOrPortfolio) {
-      return "react-fastapi-postgresql";
-    }
-
-    const isPortfolioCategory = /\bportfolio\b/i.test(`${categoryName} ${catSlug} ${genreLower}`);
-    if (isPortfolioCategory) {
-      return "html-css-js";
-    }
-
-    if ((isHtmlCat || isShowcaseOrPortfolio) && !hasExplicitBackend) {
-      return "html-css-js";
-    }
-
-    const fullText = `${scrubbedPrompt} ${genreLower} ${categoryName}`;
-    const dynamicBackendRegex = /\b(?:saas|software\s+as\s+a\s+service|e[\s\-]*commerce|ecommerce|online\s+(?:store|shop|marketplace)|tech\s+(?:platform|startup|product|app|portal|dashboard|website|site)|ats|applicant\s+tracking|resume\s+(?:checker|analy[sz]er|analysis|scanner|parser)|full[\s\-]*stack|fullstack|frontend\s+and\s+backend|backend\s+and\s+frontend|live\s+database|postgres(?:ql)?\s+database|sqlite\s+database|database\s+schema|database\s+crud|table\s+schema|persist\s+data\s+to\s+db|user\s+authentication|user\s+login|sign[\s\-]?in\s+portal|sign[\s\-]?up\s+portal|register\s+account|password\s+reset|jwt\s+tokens?|admin\s+panel|admin\s+dashboard|management\s+portal|crm\s+system|booking\s+system|reservation\s+system|shopping\s+cart|payment\s+gateway|payments?|checkout|billing|subscriptions?|stripe\s+checkout|process\s+payments?|order\s+management(?:\s+system)?|fastapi\s+backend|rest\s+api\s+endpoints?|backend\s+service\s+with\s+database)\b/i;
-
-    return dynamicBackendRegex.test(fullText) ? "react-fastapi-postgresql" : "html-css-js";
-  }, [prompt, genre, categoryId, displayCategories]);
-  const stack = autoDetectedStack;
+  const stack = plan?.stack || "html-css-js";
   const stackLabel = STACK_LABELS[stack] || STACK_LABELS["html-css-js"];
 
   const pipelineAgents = useMemo(() => {
@@ -373,7 +310,7 @@ export default function StudioPage() {
         category: selectedCategory?.name || "Website",
         genre: genre.trim() || selectedCategory?.name || "Website",
         page_structure: effectivePageStructure,
-        stack: stack || "html-css-js",
+        stack: "auto",
       }, token);
       const structuredPlan = {
         ...result.plan,
@@ -960,12 +897,12 @@ export default function StudioPage() {
               <div className="studio-side-card">
                 <h3>What Studio will build</h3>
                 <dl className="studio-facts">
-                  <div><dt>Stack</dt><dd>{stackLabel}</dd></div>
+                  <div><dt>Stack</dt><dd>Decided after planning</dd></div>
                   <div><dt>Structure</dt><dd>{effectivePageStructure === "single_page" ? "Single page" : "Multiple pages"}</dd></div>
                   <div><dt>Category</dt><dd>{selectedCategory?.name || "Not chosen yet"}</dd></div>
                   <div><dt>Site type</dt><dd>{genre || "Not set"}</dd></div>
                 </dl>
-                <p className="studio-hint">The stack is chosen automatically from your brief. Mention a framework (React, Vue, Angular) or SaaS, Tech, E-Commerce, or payments for full-stack.</p>
+                <p className="studio-hint">After planning your pages and features, Studio checks whether Full-Stack (React · Python · PostgreSQL) is needed or Static (HTML · CSS · JS) is best.</p>
               </div>
             </aside>
           </motion.form>

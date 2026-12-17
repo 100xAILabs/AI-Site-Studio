@@ -30,7 +30,7 @@ const SCRAMBLE_BAND = 3;
 
 const HERO_HEADING_WORDS = ["Design,", "customize,", "and", "launch", "intelligent", "websites", "fast"];
 const HERO_SUBTEXT_WORDS =
-  "Discover production Next.js, React, Vue, and HTML templates, personalize brand copy with Site Studio Smart Fill, and deploy live in seconds.".split(" ");
+  "Discover production HTML, CSS, JavaScript, React, Python, and PostgreSQL templates, personalize brand copy with Site Studio Smart Fill, and deploy live in seconds.".split(" ");
 
 const LOADER_IMAGES = {
   1: {
@@ -64,11 +64,12 @@ const HERO_GROUPS = [
 ];
 
 const MARQUEE_STACK = [
-  "Next.js",
-  "React 19",
-  "Vue & Nuxt",
-  "Svelte",
-  "Tailwind CSS",
+  "HTML",
+  "CSS",
+  "JavaScript",
+  "React",
+  "Python",
+  "PostgreSQL",
   "Site Studio Smart Fill",
   "Auto-Heal Monitor",
   "Stripe & Razorpay",
@@ -109,7 +110,7 @@ const BENEFITS = [
   {
     icon: `${CDN}6ab117412642dca0c8e3bfb4_icon-benefit-savings.svg`,
     title: "Zero Vendor Lock-In",
-    desc: "Inspect full source code in live sandbox preview and export clean Next.js, React, Vue, Svelte, or HTML anytime.",
+    desc: "Inspect full source code in live sandbox preview and export clean HTML, CSS, JavaScript, React, Python, and PostgreSQL anytime.",
   },
   {
     icon: `${CDN}6ab117513b5120eb57a7ded0_icon-benefit-growth.svg`,
@@ -129,7 +130,7 @@ const WORK_STEPS = [
     desktopLabel: "[step 1]",
     mobileLabel: "[1]",
     title: "Pick a verified template",
-    desc: "Search the Site Studio marketplace by goal or stack across Next.js, React, Vue, Svelte, and HTML5.",
+    desc: "Search the Site Studio marketplace by goal or stack across HTML, CSS, JavaScript, React, Python, and PostgreSQL.",
   },
   {
     num: 2,
@@ -245,7 +246,7 @@ const BLOG_POSTS = [
     to: "/marketplace?category=saas-technology",
     img: `${BLOG_CDN}6acf7b3664cb9495b82a1981_b3.avif`,
     chip: "Marketplace",
-    date: "Next.js & React 19",
+    date: "React, HTML, Python & PostgreSQL",
     title: "Browse Smart & SaaS Templates Ready to Customize",
   },
   {
@@ -286,7 +287,7 @@ const FAQ_ITEMS = [
   },
   {
     q: "Can I inspect and export the complete source code?",
-    a: "Yes. Every plan lets you inspect full multi-page Next.js, React, Vue, Svelte, or HTML code in live preview and download clean production code with zero vendor lock-in.",
+    a: "Yes. Every plan lets you inspect full multi-page HTML, CSS, JavaScript, React, Python, and PostgreSQL code in live preview and download clean production code with zero vendor lock-in.",
   },
   {
     q: "Can I resell the websites I generate or customize?",
@@ -1255,7 +1256,7 @@ export default function WildXeon() {
                   <div className="text-label">[2]</div>
                   <AnimatedHeading as="h3" className="heading-style-h4 is-feature" text="Multi-Stack Code Export" />
                   <p className="text-style-muted is-feature">
-                    Inspect and download clean Next.js, React, Vue, Svelte, or HTML code ready for export or hosting.
+                    Inspect and download clean HTML, CSS, JavaScript, React, Python, and PostgreSQL code ready for export or hosting.
                   </p>
                 </div>
                 <div className="feature_card-visual">
@@ -1944,17 +1945,17 @@ export default function WildXeon() {
                         <rect width="7" height="7" x="3" y="14" rx="1" />
                       </svg>
                     </Link>
-                      <Link aria-label="Live Studio" to="/studio" className="footer_social-link w-inline-block">
-                        <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                          <path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z" />
-                        </svg>
-                      </Link>
-                      <a aria-label="Email Support" href="mailto:navin@fynbosys.com" className="footer_social-link w-inline-block">
-                        <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                          <rect width="20" height="16" x="2" y="4" rx="2" />
-                          <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
-                        </svg>
-                      </a>
+                    <Link aria-label="Live Studio" to="/studio" className="footer_social-link w-inline-block">
+                      <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z" />
+                      </svg>
+                    </Link>
+                    <a aria-label="Email Support" href="mailto:navin@fynbosys.com" className="footer_social-link w-inline-block">
+                      <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <rect width="20" height="16" x="2" y="4" rx="2" />
+                        <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
+                      </svg>
+                    </a>
                   </div>
                 </div>
               </div>

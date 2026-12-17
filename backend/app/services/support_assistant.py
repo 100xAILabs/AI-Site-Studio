@@ -126,92 +126,95 @@ async def collect_support_context(
         "suggested_templates": [],
     }
 
-    if _should_search_templates(message):
-        keywords = _extract_keywords(message)
-        base_filter = (
-            Template.status.in_([TemplateStatus.PUBLISHED, TemplateStatus.APPROVED]),
-            Template.is_deleted.is_(False),
-            Template.is_marketplace.is_(True),
-        )
-        matched: List[Template] = []
-        if keywords:
-            kw_clauses = []
-            for kw in keywords[:4]:
-                like = f"%{kw}%"
-                kw_clauses.append(
-                    or_(
-                        Template.title.ilike(like),
-                        Template.short_description.ilike(like),
-                        Template.industry.ilike(like),
+    try:
+        if _should_search_templates(message):
+            keywords = _extract_keywords(message)
+            base_filter = (
+                Template.status.in_([TemplateStatus.PUBLISHED, TemplateStatus.APPROVED]),
+                Template.is_deleted.is_(False),
+                Template.is_marketplace.is_(True),
+            )
+            matched: List[Template] = []
+            if keywords:
+                kw_clauses = []
+                for kw in keywords[:4]:
+                    like = f"%{kw}%"
+                    kw_clauses.append(
+                        or_(
+                            Template.title.ilike(like),
+                            Template.short_description.ilike(like),
+                            Template.industry.ilike(like),
+                        )
                     )
+                stmt = (
+                    select(Template)
+                    .where(*base_filter, or_(*kw_clauses))
+                    .order_by(Template.is_featured.desc(), Template.downloads_count.desc())
+                    .limit(3)
                 )
-            stmt = (
-                select(Template)
-                .where(*base_filter, or_(*kw_clauses))
-                .order_by(Template.is_featured.desc(), Template.downloads_count.desc())
-                .limit(3)
-            )
-            matched = list((await db.execute(stmt)).scalars().all())
+                matched = list((await db.execute(stmt)).scalars().all())
 
-        if not matched:
-            stmt = (
-                select(Template)
-                .where(*base_filter)
-                .order_by(Template.is_featured.desc(), Template.downloads_count.desc())
-                .limit(3)
-            )
-            matched = list((await db.execute(stmt)).scalars().all())
+            if not matched:
+                stmt = (
+                    select(Template)
+                    .where(*base_filter)
+                    .order_by(Template.is_featured.desc(), Template.downloads_count.desc())
+                    .limit(3)
+                )
+                matched = list((await db.execute(stmt)).scalars().all())
 
-        ctx["suggested_templates"] = [
-            {
-                "title": t.title,
-                "slug": t.slug,
-                "price": float(t.price or 0),
-                "framework": t.framework.value if hasattr(t.framework, "value") else (t.framework or "Web"),
-                "thumbnail_url": t.thumbnail_url,
-                "url": f"/marketplace/{t.slug}",
-            }
-            for t in matched
-        ]
-
-    if current_user:
-        orders_count = await db.scalar(
-            select(func.count()).select_from(Order).where(Order.user_id == current_user.id)
-        ) or 0
-        latest_order = await db.scalar(
-            select(Order).where(Order.user_id == current_user.id).order_by(desc(Order.created_at)).limit(1)
-        )
-        deployments_count = await db.scalar(
-            select(func.count()).select_from(Deployment).where(Deployment.user_id == current_user.id)
-        ) or 0
-        domains_res = await db.execute(
-            select(Domain.domain, Domain.verification_status)
-            .where(Domain.user_id == current_user.id)
-            .order_by(desc(Domain.created_at))
-            .limit(3)
-        )
-        domains = [{"domain": d, "status": s} for d, s in domains_res.all()]
-
-        ctx["user_summary"] = {
-            "name": current_user.full_name or current_user.username or "Member",
-            "tier": str(current_user.subscription_tier or "free"),
-            "ai_credits": int(getattr(current_user, "ai_credits", 0) or 0),
-            "can_sell_templates": bool(current_user.can_retail_templates),
-            "creator_store_slug": current_user.creator_store_slug,
-            "is_payout_ready": bool(current_user.is_payout_setup_completed),
-            "orders_count": int(orders_count),
-            "latest_order": (
+            ctx["suggested_templates"] = [
                 {
-                    "order_number": latest_order.order_number,
-                    "status": latest_order.status.value if hasattr(latest_order.status, "value") else str(latest_order.status),
-                    "total": float(latest_order.total or 0),
+                    "title": t.title,
+                    "slug": t.slug,
+                    "price": float(t.price or 0),
+                    "framework": t.framework.value if hasattr(t.framework, "value") else (t.framework or "Web"),
+                    "thumbnail_url": t.thumbnail_url,
+                    "url": f"/marketplace/{t.slug}",
                 }
-                if latest_order
-                else None
-            ),
-            "deployments_count": int(deployments_count),
-            "domains": domains,
-        }
+                for t in matched
+            ]
+
+        if current_user:
+            orders_count = await db.scalar(
+                select(func.count()).select_from(Order).where(Order.user_id == current_user.id)
+            ) or 0
+            latest_order = await db.scalar(
+                select(Order).where(Order.user_id == current_user.id).order_by(desc(Order.created_at)).limit(1)
+            )
+            deployments_count = await db.scalar(
+                select(func.count()).select_from(Deployment).where(Deployment.user_id == current_user.id)
+            ) or 0
+            domains_res = await db.execute(
+                select(Domain.domain, Domain.verification_status)
+                .where(Domain.user_id == current_user.id)
+                .order_by(desc(Domain.created_at))
+                .limit(3)
+            )
+            domains = [{"domain": d, "status": s} for d, s in domains_res.all()]
+
+            ctx["user_summary"] = {
+                "name": current_user.full_name or current_user.username or "Member",
+                "tier": str(current_user.subscription_tier or "free"),
+                "ai_credits": int(getattr(current_user, "ai_credits", 0) or 0),
+                "can_sell_templates": bool(current_user.can_retail_templates),
+                "creator_store_slug": current_user.creator_store_slug,
+                "is_payout_ready": bool(current_user.is_payout_setup_completed),
+                "orders_count": int(orders_count),
+                "latest_order": (
+                    {
+                        "order_number": latest_order.order_number,
+                        "status": latest_order.status.value if hasattr(latest_order.status, "value") else str(latest_order.status),
+                        "total": float(latest_order.total or 0),
+                    }
+                    if latest_order
+                    else None
+                ),
+                "deployments_count": int(deployments_count),
+                "domains": domains,
+            }
+    except Exception as ctx_exc:
+        logger.warning("Support assistant context collection fallback triggered: %s", ctx_exc)
 
     return ctx
 
@@ -400,8 +403,12 @@ Return ONLY valid JSON matching:
             prompt,
             response_mime_type="application/json",
             feature_name="ai_chat_assistant",
+            request_timeout_seconds=18.0,
+            max_local_model_attempts=1,
         )
         candidate = robust_json_loads(raw_text)
+        if isinstance(candidate, list) and candidate and isinstance(candidate[0], dict):
+            candidate = candidate[0]
         if isinstance(candidate, dict) and str(candidate.get("reply") or "").strip():
             parsed = candidate
     except Exception as exc:
@@ -411,11 +418,20 @@ Return ONLY valid JSON matching:
         parsed = _build_deterministic_reply(message, context, current_path)
 
     reply_text = str(parsed.get("reply") or "").strip()
+    if not reply_text:
+        parsed = _build_deterministic_reply(message, context, current_path)
+        reply_text = str(parsed.get("reply") or "").strip()
+
     spoken_text = str(parsed.get("spoken_summary") or reply_text).strip()
+    raw_follow_ups = parsed.get("follow_ups")
+    if isinstance(raw_follow_ups, str):
+        raw_follow_ups = [raw_follow_ups]
+    elif not isinstance(raw_follow_ups, list):
+        raw_follow_ups = []
     follow_ups = [
         str(q).strip()[:48]
-        for q in (parsed.get("follow_ups") or [])
-        if str(q).strip()
+        for q in raw_follow_ups
+        if q is not None and str(q).strip()
     ][:3]
 
     return {

@@ -17,10 +17,10 @@ import "./AiArchitecture3D.css";
 
 /* ── Content (unchanged from v1) ─────────────────────────────── */
 const TEMPLATE_TILES = [
-  { id: "search", label: "Smart Search", sub: "Semantic Match", pos: "tl", icon: Search },
-  { id: "nextjs", label: "Next.js & React", sub: "SSR & SPA Kits", pos: "tr", icon: Layers },
-  { id: "vue", label: "Vue & Svelte", sub: "Multi-Page", pos: "bl", icon: Palette },
-  { id: "html5", label: "HTML5 Verified", sub: "Clean Code", pos: "br", icon: Code2 },
+  { id: "html-css", label: "HTML & CSS", sub: "Clean Markup", pos: "tl", icon: Code2 },
+  { id: "js-react", label: "JS & React", sub: "Interactive UI", pos: "tr", icon: Layers },
+  { id: "python", label: "Python", sub: "Backend Logic", pos: "bl", icon: Palette },
+  { id: "postgresql", label: "PostgreSQL", sub: "Database Ready", pos: "br", icon: Search },
 ];
 
 const SMART_FILL_TILES = [

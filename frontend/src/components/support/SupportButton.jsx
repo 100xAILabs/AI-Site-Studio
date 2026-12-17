@@ -423,7 +423,7 @@ export default function SupportButton() {
         current_path: location.pathname,
         page_title: typeof document !== "undefined" ? document.title : "AI Site Studio",
         include_audio: wantsAudio,
-      });
+      }, null, { timeoutMs: 60000 });
 
       const botMsg = {
         from: "bot",

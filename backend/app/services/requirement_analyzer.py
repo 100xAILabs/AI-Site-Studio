@@ -160,6 +160,165 @@ class RequirementAnalyzer:
             scrubbed = re.sub(pattern, " ", scrubbed, flags=re.IGNORECASE)
         return scrubbed
 
+    def analyze_post_plan(
+        self,
+        prompt: str,
+        category: str = "",
+        genre: str = "",
+        plan: dict[str, Any] | None = None,
+        requested_stack: str = "auto",
+        page_structure: str = "multi_page",
+    ) -> ProjectSpecification:
+        """
+        Determines the best architecture (Full-Stack vs Static) AFTER the Planning Agent
+        has produced the sitemap, page purposes, sections, and summary.
+
+        Rule:
+        - If the planned application needs a backend database, auth, CRUD, payments,
+          or dynamic multi-user workflows -> Full-Stack (`react-fastapi-postgresql`).
+        - Otherwise -> Static (`html-css-js`).
+        """
+        plan = plan or {}
+        req = (requested_stack or "auto").strip().lower()
+        if req == "html-css-js":
+            return self._build_static_spec(
+                prompt, category, genre,
+                reasoning="Static HTML, CSS, and JavaScript selected for fast, zero-backend delivery.",
+                features=["Static Showcase", "Zero Runtime Dependencies"],
+            )
+        if req in {"react-fastapi-postgresql", "vue-fastapi-postgresql", "angular-fastapi-postgresql"}:
+            fw = req.split("-")[0]
+            return self._build_fullstack_spec(
+                prompt, category, genre,
+                frontend_fw=fw,
+                reasoning=f"Full-stack architecture ({fw.title()} + Python FastAPI + PostgreSQL) selected.",
+                features=["Full-Stack Architecture", "Python FastAPI REST API", "PostgreSQL Relational Storage"],
+            )
+
+        prompt_lower = (prompt or "").strip().lower()
+        cat_lower = (category or "").strip().lower()
+        genre_lower = (genre or "").strip().lower()
+        scrubbed_prompt = self.scrub_author_skills(prompt_lower)
+
+        # Build scrubbed context from the generated plan (pages, sections, purposes, summary)
+        pages = plan.get("pages") if isinstance(plan.get("pages"), list) else []
+        page_fragments: list[str] = []
+        page_filenames: set[str] = set()
+        for page in pages:
+            if not isinstance(page, dict):
+                continue
+            fname = str(page.get("filename") or "").strip().lower()
+            if fname:
+                page_filenames.add(fname)
+            page_fragments.extend([
+                str(page.get("name") or ""),
+                fname,
+                str(page.get("purpose") or ""),
+                str(page.get("primary_action") or ""),
+                " ".join(str(s) for s in (page.get("sections") or [])),
+            ])
+        plan_text_raw = " ".join([
+            str(plan.get("title") or ""),
+            str(plan.get("summary") or ""),
+            *page_fragments,
+        ]).lower()
+        scrubbed_plan = self.scrub_author_skills(plan_text_raw)
+        combined_scrubbed = f"{scrubbed_prompt} {scrubbed_plan} {genre_lower} {cat_lower}"
+
+        # 1. Explicit full-stack framework directive in prompt (React / Vue / Angular)
+        for pattern in EXPLICIT_FRAMEWORK_PATTERNS:
+            match = re.search(pattern, f"{prompt_lower} {genre_lower}", re.IGNORECASE)
+            if match:
+                fw = match.group("framework").lower().replace(".js", "")
+                return self._build_fullstack_spec(
+                    prompt, category, genre,
+                    frontend_fw=fw,
+                    reasoning=f"Explicit framework requested ({fw.title()}). Full-stack React/Python/PostgreSQL stack selected.",
+                    features=[f"{fw.title()} Frontend", "Python FastAPI REST API", "PostgreSQL Database"],
+                )
+
+        # 2. ATS / Recruitment tracking check
+        if any(bool(re.search(pat, combined_scrubbed)) for pat in ATS_TRIGGERS):
+            return self._build_ats_spec(prompt, category, genre)
+
+        # 3. E-Commerce checkout / cart / order management check
+        ecommerce_plan_files = {"cart.html", "checkout.html", "orders.html", "order-status.html"}
+        is_ecommerce = bool(
+            (page_filenames & ecommerce_plan_files)
+            or re.search(
+                r"\b(?:e[\s\-]*commerce|ecommerce|online\s+(?:store|shop|marketplace)|shopping\s+cart|order\s+management\s+system|product\s+inventory\s+tracking|stripe\s+checkout)\b",
+                combined_scrubbed,
+            )
+        )
+        is_portfolio_hint = (
+            cat_lower in HTML_STATIC_CATEGORIES
+            or any(term in cat_lower for term in ("portfolio", "resume", "cv", "personal", "photograph", "showcase"))
+            or any(term in genre_lower for term in PORTFOLIO_TERMS)
+        )
+        if is_ecommerce and not is_portfolio_hint:
+            return self._build_ecommerce_spec(prompt, category, genre)
+
+        # 4. Planned Full-Stack pages or backend/database/auth requirements
+        fullstack_page_files = {
+            "login.html", "signin.html", "signup.html", "register.html",
+            "dashboard.html", "admin.html", "manage.html", "candidates.html",
+            "pipeline.html", "portal.html", "billing.html", "account.html",
+        }
+        has_fullstack_pages = bool(page_filenames & fullstack_page_files)
+        has_backend_triggers = any(
+            bool(re.search(pat, combined_scrubbed))
+            for pat in FULLSTACK_BACKEND_TRIGGERS
+        )
+        is_portfolio_presentation = (
+            is_portfolio_hint
+            or bool(re.search(
+                r"\b(?:portfolio|resume|résumé|cv|curriculum\s+vitae|personal\s+(?:site|website)|developer\s+portfolio|designer\s+portfolio|freelancer\s+portfolio|photographer\s+portfolio|artist\s+portfolio|my\s+projects?\s+showcase)\b",
+                prompt_lower,
+            ))
+        )
+
+        if is_portfolio_presentation and not has_backend_triggers and not has_fullstack_pages:
+            return self._build_static_spec(
+                prompt, category, genre,
+                reasoning="Portfolio/showcase plan has no database, login, or backend state requirements — Static HTML, CSS & JavaScript is fastest and best.",
+                features=["HTML5 + CSS3 + JavaScript", "Fast Static Delivery", "Zero Backend Overhead"],
+            )
+
+        is_saas_or_tech = bool(
+            re.search(r"\b(?:saas|software\s+as\s+a\s+service|tech(?:nology)?)\b", f"{cat_lower} {genre_lower}")
+            or re.search(
+                r"\b(?:saas|software\s+as\s+a\s+service|tech\s+(?:platform|startup|product|app|portal|dashboard)|subscription\s+(?:platform|billing|pricing))\b",
+                combined_scrubbed,
+            )
+        )
+
+        planner_needs_fullstack = plan.get("needs_fullstack") is True
+        planner_reason = str(plan.get("framework_reasoning") or "").strip()
+
+        if has_fullstack_pages or has_backend_triggers or (is_saas_or_tech and not is_portfolio_presentation) or (planner_needs_fullstack and not is_portfolio_presentation):
+            reason = (
+                planner_reason
+                or "Planned pages and features require authentication, database persistence, or server-side APIs — Full-Stack (React + Python FastAPI + PostgreSQL) is recommended."
+            )
+            return self._build_fullstack_spec(
+                prompt, category, genre,
+                frontend_fw="react",
+                reasoning=reason,
+                features=["React Interactive UI", "Python FastAPI REST API", "PostgreSQL Database", "JWT Auth & CRUD"],
+            )
+
+        # 5. Default to Static when Full-Stack is not needed
+        static_reason = (
+            planner_reason
+            if (plan.get("needs_fullstack") is False and planner_reason)
+            else "Planned pages are content and showcase focused without database or auth requirements — Static (HTML + CSS + JavaScript) is best."
+        )
+        return self._build_static_spec(
+            prompt, category, genre,
+            reasoning=static_reason,
+            features=["HTML5 + CSS3 + JavaScript", "Instant Static Preview", "Zero Server Maintenance"],
+        )
+
     def analyze_requirements(
         self,
         prompt: str,
