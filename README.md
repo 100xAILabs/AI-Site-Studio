@@ -95,8 +95,22 @@ python -m app.bootstrap_database
 python scripts/seed.py
 
 # Start API
-uvicorn app.main:app --reload --port 8000
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
+
+On Windows, `./run-local.ps1` starts the backend using its virtual environment
+and refuses to start a second server on the same port. Automatic reload is
+deliberately disabled: a source edit during generation or saving terminates
+the active worker. Restart the API after backend code changes. Application
+diagnostics persist under `backend/.cache/logs/api-<pid>.log`.
+
+Check `/healthz` for API responsiveness and `/health` for database and Redis
+connectivity. Generated framework websites are checked separately: dependencies
+are installed in Docker with install scripts disabled, then `npm run build`
+runs without network access. Backend syntax checks and an isolated runtime
+health probe also run. Validation warnings mean source was preserved, not that
+the website is ready to deploy. Saving editor content does not itself certify
+the frontend build or backend runtime.
 
 ### 4. Frontend
 

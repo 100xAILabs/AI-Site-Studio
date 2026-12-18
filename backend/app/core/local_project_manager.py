@@ -339,6 +339,74 @@ class LocalProjectManager:
 
         return project_dir
 
+    def undo_last_revision(
+        self,
+        template_id: UUID | str,
+        slug: str = "",
+    ) -> dict[str, Any]:
+        """
+        Step back to the previous revision by rebuilding 'latest/' from 'before_edit/'
+        plus remaining revisions after removing the most recent revision entry.
+        """
+        project_dir = self._resolve_project_dir(slug or str(template_id))
+        if (not project_dir.exists() or not (project_dir / "latest").is_dir()) and slug and str(template_id) != slug:
+            alt_dir = self._resolve_project_dir(str(template_id))
+            if alt_dir.exists() and (alt_dir / "latest").is_dir():
+                project_dir = alt_dir
+
+        if not project_dir.exists() or not _is_within(self.base_dir, project_dir):
+            return {"status": "noop", "restored_revision": 0, "remaining_revisions": 0}
+
+        latest_dir = project_dir / "latest"
+        before_dir = project_dir / "before_edit"
+        meta_file = project_dir / "metadata.json"
+        if not before_dir.is_dir():
+            return {"status": "noop", "restored_revision": 0, "remaining_revisions": 0}
+
+        meta: dict[str, Any] = {}
+        if meta_file.exists():
+            try:
+                meta = json.loads(meta_file.read_text(encoding="utf-8-sig"))
+            except Exception:
+                meta = {}
+
+        rev_list = list(meta.get("revisions") or [])
+        saved_revs = [r for r in rev_list if isinstance(r, dict) and r.get("folder")]
+        if not saved_revs:
+            # No named revision folder left; still allow stepping back any unsaved/auto-saved edits in latest/ if before_edit differs
+            return {"status": "noop", "restored_revision": 0, "remaining_revisions": 0}
+
+        popped = saved_revs.pop()
+        popped_folder = popped.get("folder")
+        if popped_folder:
+            popped_dir = project_dir / "revisions" / str(popped_folder)
+            if popped_dir.exists() and _is_within(project_dir, popped_dir):
+                shutil.rmtree(popped_dir, ignore_errors=True)
+
+        # Rebuild latest/ cleanly from before_edit/ + remaining revisions in order
+        if latest_dir.exists():
+            shutil.rmtree(latest_dir, ignore_errors=True)
+        copytree_without_symlinks(before_dir, latest_dir, dirs_exist_ok=True, ignore=shutil.ignore_patterns("node_modules", ".git"))
+
+        for r_item in saved_revs:
+            r_folder = project_dir / "revisions" / str(r_item.get("folder") or "")
+            if r_folder.is_dir() and _is_within(project_dir, r_folder):
+                copytree_without_symlinks(r_folder, latest_dir, dirs_exist_ok=True, ignore=shutil.ignore_patterns("node_modules", ".git"))
+
+        # Update metadata.json with new revision list and number
+        new_rev_num = int(saved_revs[-1].get("revision", len(saved_revs))) if saved_revs else 0
+        meta["current_revision"] = new_rev_num
+        meta["updated_at"] = datetime.now(timezone.utc).isoformat()
+        meta["revisions"] = [r for r in rev_list if r is not popped]
+        meta_file.write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
+
+        return {
+            "status": "success",
+            "latest_dir": str(latest_dir),
+            "restored_revision": new_rev_num,
+            "remaining_revisions": len(saved_revs),
+        }
+
     def clone_project(
         self,
         source_identifier: UUID | str,

@@ -608,7 +608,7 @@ Production-grade email dispatch (Resend, Brevo, SMTP) with:
 - Anti-spam honeypot and velocity protection
 - Sliding-window in-memory rate limiting
 - Dual notification: Admin inquiry alert + Customer confirmation auto-reply
-- Persistent local lead logging fallback so inquiries are never dropped
+- Database-backed inquiries and unique newsletter subscriptions
 """
 import os
 import time
@@ -620,7 +620,13 @@ from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from typing import Optional, Dict, List, Any
 import httpx
-from fastapi import APIRouter, HTTPException, Request, status
+from fastapi import APIRouter, HTTPException, Request, status, Depends
+from html import escape
+from sqlalchemy import Integer, String, Text, DateTime, func, select
+from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.exc import IntegrityError
+from app.database import Base, get_db
 from pydantic import BaseModel, EmailStr, Field
 
 logger = logging.getLogger("contact")
@@ -722,6 +728,21 @@ async def _dispatch_email(to_email: str, subject: str, html_body: str) -> str:
     logger.info(f"📧 [EMAIL STORED] Subject: '{subject}' -> {to_email}")
     raise HTTPException(status_code=503, detail="Email delivery is not configured or the provider is unavailable.")
 
+class WebsiteInquiry(Base):
+    __tablename__ = "website_inquiries"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(120))
+    email: Mapped[str] = mapped_column(String(320))
+    message: Mapped[str] = mapped_column(Text)
+    details: Mapped[str] = mapped_column(Text)
+    created_at = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+class WebsiteSubscriber(Base):
+    __tablename__ = "website_subscribers"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    email: Mapped[str] = mapped_column(String(320), unique=True)
+    created_at = mapped_column(DateTime(timezone=True), server_default=func.now())
+
 class ContactPayload(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
     email: EmailStr
@@ -737,9 +758,10 @@ class NewsletterPayload(BaseModel):
     email: EmailStr
     website: Optional[str] = None
 
+@router.post("/leads")
 @router.post("/contact")
-async def submit_contact(payload: ContactPayload, request: Request):
-    client_ip = request.headers.get("x-forwarded-for", "").split(",")[0].strip() or (request.client.host if request.client else "127.0.0.1")
+async def submit_contact(payload: ContactPayload, request: Request, db: AsyncSession = Depends(get_db)):
+    client_ip = request.client.host if request.client else "unknown"
 
     # 1. Anti-Spam Honeypot & Velocity Check
     if payload.website and payload.website.strip():
@@ -753,6 +775,13 @@ async def submit_contact(payload: ContactPayload, request: Request):
     if not _check_rate_limit(client_ip):
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Too many inquiries. Please wait a minute.")
 
+    # A successful response means the inquiry is durably stored, regardless of email availability.
+    import json
+    db.add(WebsiteInquiry(name=payload.name, email=str(payload.email), message=payload.message,
+                          details=json.dumps({"phone": payload.phone, "subject": payload.subject, "metadata": payload.metadata})))
+    await db.commit()
+    payload = payload.model_copy(update={key: escape(str(getattr(payload, key) or "")) for key in ("name", "phone", "subject", "message")})
+
     # 3. Destination Email (uses specific recipient if provided by website/form, else NOTIFICATION_EMAIL)
     admin_recipient = os.getenv("NOTIFICATION_EMAIL", "")
     site_title = os.getenv("SITE_NAME", "Website")
@@ -760,7 +789,7 @@ async def submit_contact(payload: ContactPayload, request: Request):
     phone_html = f"<p><strong>Phone / Callback:</strong> <a href='tel:{payload.phone}' style='color: #38bdf8;'>{payload.phone}</a></p>" if payload.phone else ""
     meta_html = ""
     if payload.metadata:
-        meta_html = "<div style='margin: 14px 0; background: #0f172a; padding: 14px; border-radius: 6px; border: 1px solid #334155;'><p style='font-size: 11px; font-weight: bold; color: #38bdf8; text-transform: uppercase;'>Enquiry Specifications:</p>" + "".join(f"<p style='margin: 4px 0; font-size: 13px;'><strong>{k.replace('_', ' ').title()}:</strong> {v}</p>" for k, v in payload.metadata.items()) + "</div>"
+        meta_html = "<div style='margin: 14px 0; background: #0f172a; padding: 14px; border-radius: 6px; border: 1px solid #334155;'><p style='font-size: 11px; font-weight: bold; color: #38bdf8; text-transform: uppercase;'>Enquiry Specifications:</p>" + "".join(f"<p style='margin: 4px 0; font-size: 13px;'><strong>{escape(str(k).replace('_', ' ').title())}:</strong> {escape(str(v))}</p>" for k, v in payload.metadata.items()) + "</div>"
 
     admin_html = f\"\"\"<div style="font-family: sans-serif; background: #0f172a; color: #f8fafc; padding: 24px; border-radius: 8px;">
         <h2 style="color: #38bdf8;">New Website Inquiry — {site_title}</h2>
@@ -772,7 +801,12 @@ async def submit_contact(payload: ContactPayload, request: Request):
             {payload.message}
         </div>
     </div>\"\"\"
-    provider_used = await _dispatch_email(admin_recipient, f"[{site_title}] {payload.subject}", admin_html)
+    provider_used = "not_sent"
+    try:
+        if admin_recipient:
+            provider_used = await _dispatch_email(admin_recipient, f"[{site_title}] {payload.subject}", admin_html)
+    except HTTPException:
+        logger.warning("Inquiry saved; notification delivery unavailable.")
 
     # Customer Auto-Reply Confirmation
     customer_html = f\"\"\"<div style="font-family: sans-serif; background: #0f172a; color: #f8fafc; padding: 24px; border-radius: 8px;">
@@ -780,31 +814,50 @@ async def submit_contact(payload: ContactPayload, request: Request):
         <p>Hello <strong>{payload.name}</strong>,</p>
         <p>Thank you for reaching out to <strong>{site_title}</strong> regarding <em>\"{payload.subject}\"</em>. Our team has received your message and will follow up via email or phone shortly.</p>
     </div>\"\"\"
-    await _dispatch_email(payload.email, f"We received your message — {site_title}", customer_html)
+    try:
+        await _dispatch_email(payload.email, f"We received your message — {site_title}", customer_html)
+    except HTTPException:
+        logger.warning("Inquiry saved; confirmation email unavailable.")
 
     return {
         "status": "success",
-        "message": "Thank you! Your message has been sent successfully. A confirmation has been emailed to you.",
+        "message": "Thank you! Your inquiry has been saved for our team.",
         "provider": provider_used,
         "recipient": admin_recipient,
         "received": {"name": payload.name, "email": payload.email, "phone": payload.phone}
     }
 
 @router.post("/newsletter")
-async def subscribe_newsletter(payload: NewsletterPayload, request: Request):
-    client_ip = request.headers.get("x-forwarded-for", "").split(",")[0].strip() or (request.client.host if request.client else "127.0.0.1")
+async def subscribe_newsletter(payload: NewsletterPayload, request: Request, db: AsyncSession = Depends(get_db)):
+    client_ip = request.client.host if request.client else "unknown"
 
     if payload.website and payload.website.strip():
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Spam bot detected.")
     if not _check_rate_limit(f"nl:{client_ip}"):
         raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Too many attempts. Please wait a moment.")
 
+    email = str(payload.email).strip().lower()
+    existing = await db.scalar(select(WebsiteSubscriber.id).where(WebsiteSubscriber.email == email))
+    if existing:
+        return {"status": "success", "message": "Your subscription request is saved."}
+    db.add(WebsiteSubscriber(email=email))
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        if not await db.scalar(select(WebsiteSubscriber.id).where(WebsiteSubscriber.email == email)):
+            raise
+        return {"status": "success", "message": "Your subscription request is saved."}
+
     site_title = os.getenv("SITE_NAME", "Website")
     welcome_html = f\"\"\"<div style="font-family: sans-serif; background: #0f172a; color: #f8fafc; padding: 24px; border-radius: 8px;">
         <h2 style="color: #38bdf8;">Welcome to our Newsletter!</h2>
         <p>Thank you for subscribing to updates from {site_title}.</p>
     </div>\"\"\"
-    await _dispatch_email(payload.email, f"Welcome to {site_title} Newsletter", welcome_html)
+    try:
+        await _dispatch_email(payload.email, f"Welcome to {site_title} Newsletter", welcome_html)
+    except HTTPException:
+        logger.warning("Subscription saved; welcome email unavailable.")
 
     return {
         "status": "success",
@@ -3001,12 +3054,12 @@ app_data.db
                 ]
             )
         for ev in vars_list:
-            if not any(ev in line for line in root_lines):
+            if ev not in {line.split("=", 1)[0].strip() for line in root_lines if "=" in line and not line.lstrip().startswith("#")}:
                 root_lines.append(f"{ev}=")
 
         return {
             ".env.example": "\n".join(root_lines) + "\n",
-            "backend/.env.example": "\n".join(root_lines[:12]) + "\n",
+            "backend/.env.example": "\n".join(root_lines) + "\n",
             "frontend/.env.example": "VITE_API_URL=http://localhost:8000\n",
         }
 

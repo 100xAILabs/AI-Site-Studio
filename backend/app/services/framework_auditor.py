@@ -364,6 +364,9 @@ async def health_check():
                 if code != orig:
                     healed[fpath] = code
 
+        from app.services.generated_api_contract import reconcile_model_imports
+        healed, import_fixes, _ = reconcile_model_imports(healed)
+        findings.extend(import_fixes)
         return healed, findings
 
     # -------------------------------------------------------------------------
@@ -663,17 +666,24 @@ async def health_check():
         max_attempts: int = 2,
         framework: str = "react",
         allow_repair: bool = True,
+        asset_files: Optional[Dict[str, bytes]] = None,
     ) -> Tuple[bool, str, Dict[str, str]]:
         """
-        Staging frontend in temp directory and running `npm run build` or `vite build`.
-        If build fails, invokes AIDebuggerService to autonomously repair failing files.
+        Staging frontend in temp directory and running `npm run build` (plus TypeScript checks when TS is present).
+        Never reports a fake pass: validates build commands, falls back to real local `npm` only in non-production
+        when Docker is unavailable, and invokes AIDebuggerService when `allow_repair=True`.
         """
+        import json
+        import re
+        import subprocess
+        import types
+
         temp_dir = tempfile.mkdtemp(prefix="studio_frontend_build_")
         current_files = dict(react_files)
-        
+
         try:
             # Stage frontend files into temp_dir
-            for rel_path, content in current_files.items():
+            for rel_path, content in {**current_files, **(asset_files or {})}.items():
                 clean_rel = rel_path.replace("\\", "/").lstrip("/")
                 if clean_rel.startswith("frontend/"):
                     clean_rel = clean_rel[len("frontend/"):]
@@ -682,37 +692,152 @@ async def health_check():
                 if not target.is_relative_to(target_root):
                     return False, "Generated frontend contains an unsafe file path.", current_files
                 target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(content, encoding="utf-8")
+                if isinstance(content, bytes):
+                    target.write_bytes(content)
+                else:
+                    target.write_text(content, encoding="utf-8")
 
-            # Check if package.json exists
+            # Check if package.json exists and validate its build command honestly
             pkg_json = Path(temp_dir) / "package.json"
             if not pkg_json.exists():
                 return False, "Project does not contain a frontend 'package.json' entry point.", current_files
 
-            # Auto-heal pre-build (add missing build scripts, config base: './')
-            try:
-                from app.services.deployment_readiness_auditor import deployment_readiness_auditor
-                if allow_repair:
+            # Auto-heal pre-build ONLY when repair is explicitly permitted
+            if allow_repair:
+                try:
+                    from app.services.deployment_readiness_auditor import deployment_readiness_auditor
                     deployment_readiness_auditor.heal_pre_build(temp_dir)
-                    for path in current_files:
+                    for path in list(current_files):
                         relative = path.replace("\\", "/").removeprefix("frontend/")
-                        current_files[path] = (Path(temp_dir) / relative).read_text(encoding="utf-8")
-            except Exception as e_pre_heal:
-                logger.warning(f"Frontend pre-heal warning: {e_pre_heal}")
+                        staged_p = Path(temp_dir) / relative
+                        if staged_p.exists():
+                            current_files[path] = staged_p.read_text(encoding="utf-8")
+                except Exception as e_pre_heal:
+                    logger.warning(f"Frontend pre-heal warning: {e_pre_heal}")
 
-            logger.info("📦 [Framework Auditor] Checking frontend in the isolated Studio runtime...")
-            from app.services.studio_runtime import studio_runtime
-            build_result = await asyncio.to_thread(
-                studio_runtime.run_project_build_sync,
-                temp_dir,
-                script_name="build",
-                timeout_seconds=int(getattr(settings, "STUDIO_BUILD_TIMEOUT_SECONDS", 240)),
+            try:
+                pkg_obj = json.loads(pkg_json.read_text(encoding="utf-8"))
+            except Exception as exc_pkg:
+                return False, f"Frontend package.json contains invalid JSON: {exc_pkg}", current_files
+
+            scripts = pkg_obj.get("scripts") if isinstance(pkg_obj.get("scripts"), dict) else {}
+            deps_all = {
+                **(pkg_obj.get("dependencies") if isinstance(pkg_obj.get("dependencies"), dict) else {}),
+                **(pkg_obj.get("devDependencies") if isinstance(pkg_obj.get("devDependencies"), dict) else {}),
+            }
+            build_cmd_str = str(scripts.get("build") or "").strip()
+
+            is_placeholder_cmd = bool(
+                not build_cmd_str
+                or re.fullmatch(r"(?:echo\b.*|true|:|exit\s+0)", build_cmd_str, re.IGNORECASE)
             )
-            if build_result.exit_code == 0:
-                logger.info("🎉 [Framework Auditor] Frontend `npm run build` PASSED on first attempt!")
-                return True, "Frontend `npm run build` verified successfully.", current_files
+            if is_placeholder_cmd:
+                if not allow_repair:
+                    return False, f"Frontend package.json has missing or placeholder 'build' script: {build_cmd_str!r}.", current_files
+                if "next" in deps_all:
+                    build_cmd_str = "next build"
+                elif (Path(temp_dir) / "tsconfig.json").exists() and "typescript" in deps_all and "vite" in deps_all:
+                    build_cmd_str = "vue-tsc --noEmit && vite build" if framework == "vue" else "tsc --noEmit && vite build"
+                elif "vite" in deps_all:
+                    build_cmd_str = "vite build"
+                else:
+                    build_cmd_str = "vite build"
+                pkg_obj.setdefault("scripts", {})["build"] = build_cmd_str
+                updated_pkg_txt = json.dumps(pkg_obj, indent=2) + "\n"
+                pkg_json.write_text(updated_pkg_txt, encoding="utf-8")
+                pkg_key = next((k for k in current_files if k.replace("\\", "/").endswith("package.json")), "frontend/package.json")
+                current_files[pkg_key] = updated_pkg_txt
 
-            error_log = build_result.logs or "Isolated build failed without diagnostic output."
+            # Validate any chained `npm run <sub_script>` calls exist inside package.json scripts
+            for sub_script in re.findall(r"\bnpm\s+run\s+([A-Za-z0-9:_-]+)", build_cmd_str):
+                if sub_script not in scripts:
+                    return False, f"Frontend build command references missing npm script '{sub_script}' in package.json.", current_files
+
+            # Ensure TypeScript typechecking runs if project has .ts/.tsx files and uses plain `vite build`
+            has_ts_sources = any(p.endswith((".ts", ".tsx")) for p in current_files)
+            if (
+                allow_repair
+                and has_ts_sources
+                and (Path(temp_dir) / "tsconfig.json").exists()
+                and "typescript" in deps_all
+                and "vite" in deps_all
+                and re.fullmatch(r"(?:npx\s+)?vite\s+build(?:\s+.*)?", build_cmd_str)
+                and "tsc" not in build_cmd_str
+            ):
+                checker = "vue-tsc --noEmit" if framework == "vue" else "tsc --noEmit"
+                build_cmd_str = f"{checker} && {build_cmd_str}"
+                pkg_obj.setdefault("scripts", {})["build"] = build_cmd_str
+                updated_pkg_txt = json.dumps(pkg_obj, indent=2) + "\n"
+                pkg_json.write_text(updated_pkg_txt, encoding="utf-8")
+                pkg_key = next((k for k in current_files if k.replace("\\", "/").endswith("package.json")), "frontend/package.json")
+                current_files[pkg_key] = updated_pkg_txt
+
+            logger.info("📦 [Framework Auditor] Running frontend build check (%s)...", build_cmd_str)
+            import app.services.studio_runtime as _sr_mod
+            studio_runtime = _sr_mod.studio_runtime
+            runtime_err_cls = getattr(_sr_mod, "StudioRuntimeError", RuntimeError)
+            timeout_secs = int(getattr(settings, "STUDIO_BUILD_TIMEOUT_SECONDS", 240))
+
+            used_local_npm = False
+            try:
+                build_result = await asyncio.to_thread(
+                    studio_runtime.run_project_build_sync,
+                    temp_dir,
+                    script_name="build",
+                    timeout_seconds=timeout_secs,
+                )
+            except Exception as exc_rt:
+                if not isinstance(exc_rt, runtime_err_cls) and type(exc_rt).__name__ != "StudioRuntimeError":
+                    raise
+                env_mode = str(getattr(settings, "ENVIRONMENT", "development") or "development").lower()
+                if env_mode == "production":
+                    return False, f"Isolated Docker build runtime is unavailable in production: {exc_rt}", current_files
+                npm_bin = shutil.which("npm")
+                if not npm_bin:
+                    return False, f"Docker runtime unavailable ({exc_rt}) and local npm binary is not installed.", current_files
+
+                used_local_npm = True
+
+                def _run_local_npm_build():
+                    env_map = {**os.environ, "NODE_ENV": "development", "CI": "1"}
+                    inst = subprocess.run(
+                        [npm_bin, "install", "--include=dev", "--ignore-scripts", "--prefer-offline", "--no-audit", "--no-fund", "--progress=false"],
+                        cwd=temp_dir,
+                        env=env_map,
+                        capture_output=True,
+                        text=True,
+                        timeout=timeout_secs,
+                    )
+                    if inst.returncode != 0:
+                        return types.SimpleNamespace(
+                            exit_code=inst.returncode,
+                            logs=((inst.stdout or "") + "\n" + (inst.stderr or "")).strip(),
+                        )
+                    bld = subprocess.run(
+                        [npm_bin, "run", "build"],
+                        cwd=temp_dir,
+                        env=env_map,
+                        capture_output=True,
+                        text=True,
+                        timeout=timeout_secs,
+                    )
+                    logs_all = "\n".join(p for p in (inst.stdout, inst.stderr, bld.stdout, bld.stderr) if p and p.strip())
+                    return types.SimpleNamespace(exit_code=bld.returncode, logs=logs_all)
+
+                build_result = await asyncio.to_thread(_run_local_npm_build)
+
+            build_logs_str = str(getattr(build_result, "logs", "") or "")
+            if build_result.exit_code == 0 and 'Missing script: "build"' in build_logs_str:
+                return False, "npm reported Missing script: 'build' despite exit code 0.", current_files
+
+            if build_result.exit_code == 0:
+                if used_local_npm and "vite" in build_cmd_str.lower() and not (Path(temp_dir) / "dist" / "index.html").exists():
+                    return False, "Local Vite build exited 0 without producing dist/index.html.", current_files
+                mode_label = "local Node runtime" if used_local_npm else "isolated Studio Docker runtime"
+                logger.info("🎉 [Framework Auditor] Frontend `npm run build` PASSED via %s!", mode_label)
+                return True, f"Frontend `npm run build` ({build_cmd_str}) verified via {mode_label}.", current_files
+
+            error_log = build_logs_str or "Isolated build failed without diagnostic output."
             agent_memory.record_validation(error_log, "frontend_build")
             if not allow_repair:
                 return False, error_log, current_files
@@ -761,6 +886,7 @@ async def health_check():
         prompt: str,
         architecture: Dict[str, Any],
         status_callback: Optional[Callable[[str], Any]] = None,
+        asset_files: Optional[Dict[str, bytes]] = None,
     ) -> Tuple[Dict[str, str], Dict[str, str], Dict[str, Any]]:
         """
         Complete Framework Testing & Audit pipeline.
@@ -817,7 +943,7 @@ async def health_check():
             audit_report["frontend_healed_fixes"] = fe_fixes
 
             # Run build verification
-            success, build_log, react_files = await self.verify_frontend_build(react_files, max_attempts=2, framework=frontend_framework)
+            success, build_log, react_files = await self.verify_frontend_build(react_files, max_attempts=2, framework=frontend_framework, asset_files=asset_files)
             audit_report["build_verified"] = success
             audit_report["build_log"] = build_log[:1000]
 
@@ -827,7 +953,7 @@ async def health_check():
             if not success and "command timed out" in build_log.lower():
                 audit_report["build_timed_out"] = True
                 audit_report["runtime_findings"] = self.audit_fullstack_runtime_and_assets(
-                    backend_files, react_files, stack_key
+                    backend_files, react_files, stack_key, asset_paths=set(asset_files or {})
                 )
                 audit_report["passed"] = False
                 audit_report["summary"] = (
@@ -847,7 +973,7 @@ async def health_check():
                     await status_callback("Frontend build verification flagged issues; running deep runtime & asset audit.")
 
         # Step 3: Deep Runtime, Image, Route, and API Contract Audit + Auto-Repair
-        runtime_findings = self.audit_fullstack_runtime_and_assets(backend_files, react_files, stack_key)
+        runtime_findings = self.audit_fullstack_runtime_and_assets(backend_files, react_files, stack_key, asset_paths=set(asset_files or {}))
         fe_issue_files = {
             f["file"] for f in runtime_findings
             if f.get("category") in ("jsx_syntax", "preview_compat", "missing_asset", "dead_route", "missing_animations", "missing_motion_accessibility", "component_prop_contract")
@@ -898,12 +1024,12 @@ async def health_check():
 
         if fe_modified and react_files:
             fe_fw = "vue" if stack_key.startswith("vue-") else "angular" if stack_key.startswith("angular-") else "react"
-            success, build_log, react_files = await self.verify_frontend_build(react_files, max_attempts=2, framework=fe_fw)
+            success, build_log, react_files = await self.verify_frontend_build(react_files, max_attempts=2, framework=fe_fw, asset_files=asset_files)
             audit_report["build_verified"] = success
             audit_report["build_log"] = build_log[:1000]
 
         if fe_issue_files or api_mismatches:
-            runtime_findings = self.audit_fullstack_runtime_and_assets(backend_files, react_files, stack_key)
+            runtime_findings = self.audit_fullstack_runtime_and_assets(backend_files, react_files, stack_key, asset_paths=set(asset_files or {}))
 
         audit_report["runtime_findings"] = runtime_findings
         for finding in runtime_findings:
@@ -922,6 +1048,7 @@ async def health_check():
         backend_files: Dict[str, str],
         react_files: Dict[str, str],
         stack_key: str = "react-fastapi",
+        asset_paths: Optional[set[str]] = None,
     ) -> List[Dict[str, str]]:
         """
         Deterministic multi-angle audit across frontend + backend:
@@ -931,6 +1058,15 @@ async def health_check():
         4. Live-preview compatibility (unbalanced braces/parens, missing App default export)
         """
         findings: List[Dict[str, str]] = []
+        from app.services.generated_api_contract import (
+            backend_dependency_issues, backend_security_issues, reconcile_model_imports,
+        )
+        _, import_fixes, import_issues = reconcile_model_imports(backend_files)
+        findings.extend({"severity": "critical", "category": "backend_import", "file": f["file"],
+                         "message": f.get("message") or f["fix"]} for f in [*import_fixes, *import_issues])
+        findings.extend({"severity": "critical", "category": "backend_contract", **f}
+                        for f in [*backend_dependency_issues(backend_files), *backend_security_issues(backend_files)]
+                        if backend_files)
         if not react_files:
             return findings
 
@@ -939,6 +1075,7 @@ async def health_check():
             agent_memory.record_validation(finding["message"], "frontend_contract_audit")
 
         norm_fe_paths = {p.replace("\\", "/").lstrip("./").lstrip("/"): p for p in react_files}
+        norm_fe_paths.update({p: p for p in (asset_paths or set())})
         norm_fe_basenames = {os.path.basename(p).lower() for p in norm_fe_paths}
 
         declared_routes: set[str] = {"/"}
@@ -1025,12 +1162,12 @@ async def health_check():
 
         # Check frontend /api/... calls against backend routes
         if backend_files and called_api_paths:
-            backend_blob = "\n".join(backend_files.values())
+            from app.services.generated_api_contract import fastapi_routes
+            contract_paths = {path for method, path in fastapi_routes(backend_files)}
             for fpath, api_path in called_api_paths:
-                tail = api_path.rstrip("/").split("/")[-1]
-                if api_path not in backend_blob and f"/{tail}" not in backend_blob:
+                if api_path.rstrip("/") not in contract_paths:
                     findings.append({
-                        "severity": "warning",
+                        "severity": "critical",
                         "category": "api_mismatch",
                         "file": fpath,
                         "message": f"Frontend calls '{api_path}' which was not found in generated backend routes.",

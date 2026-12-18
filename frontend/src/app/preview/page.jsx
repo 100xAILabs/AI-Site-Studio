@@ -21,7 +21,7 @@ import {
   Shield, AlertCircle, Edit3, Trash2, Eraser, Plus, Check,
   Copy, RotateCcw, ArrowLeft, Sliders, Globe, Bot, Send,
   CheckCircle2, Play, Code, Search, X, Wand2, ArrowUpRight,
-  ChevronRight, ChevronLeft, MoreVertical, Menu, Eye, Phone, MapPin, Clock, ShoppingBag, ShoppingCart, Share2, Upload,
+  ChevronRight, ChevronLeft, ChevronDown, MoreVertical, Menu, Eye, Phone, MapPin, Clock, ShoppingBag, ShoppingCart, Share2, Upload,
   Link2, ExternalLink, Lock, Coins
 } from "lucide-react";
 import { cn, formatPrice } from "@/lib/utils";
@@ -671,12 +671,16 @@ export default function PreviewPage() {
   const [previewAccessUrl, setPreviewAccessUrl] = useState("");
   const [previewAccessError, setPreviewAccessError] = useState("");
   const [previewAccessRetry, setPreviewAccessRetry] = useState(0);
+  const previewAccessTemplateRef = useRef(null);
   const [userTokens, setUserTokens] = useState(user?.ai_credits ?? 0);
   const [showTokensDepletedModal, setShowTokensDepletedModal] = useState(false);
 
   useEffect(() => {
     let active = true;
-    setPreviewAccessUrl("");
+    if (previewAccessTemplateRef.current !== effectiveTemplateId || !authToken) {
+      setPreviewAccessUrl("");
+    }
+    previewAccessTemplateRef.current = effectiveTemplateId;
     setPreviewAccessError("");
     if (!effectiveTemplateId || effectiveTemplateId === "default" || !isLoaded) {
       return () => { active = false; };
@@ -693,13 +697,28 @@ export default function PreviewPage() {
           setPreviewAccessError("The preview service did not return a preview address.");
           return;
         }
-        setPreviewAccessUrl(url);
+        setPreviewAccessUrl((previous) => {
+          // Keep a valid capability URL so token refresh does not reload the iframe.
+          const expiry = Number(previous.match(/~(\d+)\./)?.[1] || 0);
+          return expiry > Date.now() / 1000 + 60 ? previous : url;
+        });
       })
       .catch((error) => {
-        if (active) setPreviewAccessError(error?.message || "Could not authorize the live preview. Please retry.");
+        if (active) {
+          setPreviewAccessUrl("");
+          setPreviewAccessError(error?.message || "Could not authorize the live preview. Please retry.");
+        }
       });
     return () => { active = false; };
   }, [effectiveTemplateId, authToken, isLoaded, previewAccessRetry]);
+
+  useEffect(() => {
+    const expiry = Number(previewAccessUrl.match(/~(\d+)\./)?.[1] || 0);
+    if (!expiry) return undefined;
+    const timer = setTimeout(() => setPreviewAccessRetry((n) => n + 1),
+      Math.max(1000, expiry * 1000 - Date.now() - 60000));
+    return () => clearTimeout(timer);
+  }, [previewAccessUrl]);
 
   useEffect(() => {
     if (typeof user?.ai_credits === "number") {
@@ -1005,6 +1024,16 @@ export default function PreviewPage() {
     { id: "index.html", title: "Home", icon: "🏠", sectionKey: "hero", path: "index.html" },
   ]);
   const [activePage, setActivePage] = useState(() => searchParams.get("page") || "index.html");
+  const pageSelectionRef = useRef(0);
+  const savedDraftIdRef = useRef(null);
+  useEffect(() => {
+    if (savedDraftIdRef.current !== activeTemplateId) {
+      editHistoryRef.current = [];
+      setUndoStepCount(0);
+    }
+    savedDraftIdRef.current = null;
+    pageSelectionRef.current += 1;
+  }, [activeTemplateId]);
   const [showAddPageModal, setShowAddPageModal] = useState(false);
   const [newPageName, setNewPageName] = useState("");
   const [newPagePreset, setNewPagePreset] = useState("content");
@@ -1028,6 +1057,23 @@ export default function PreviewPage() {
   }, [creatingPage]);
 
   const handleSelectPage = async (page) => {
+    if (page.id === activePage) return;
+    const selection = ++pageSelectionRef.current;
+    // Save the current page before its section data is replaced by another page.
+    if (dirtySectionsRef.current.size || saveInFlightRef.current) {
+      if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+      const started = Date.now();
+      while (saveInFlightRef.current && Date.now() - started < 30000) {
+        await new Promise((resolve) => setTimeout(resolve, 60));
+      }
+      if (saveInFlightRef.current) {
+        setNotice("A save is still running. Please try switching pages again.");
+        return;
+      }
+      if (dirtySectionsRef.current.size && !(await latestSaveRef.current?.(false, true))) return;
+      if (dirtySectionsRef.current.size) return;
+    }
+    if (selection !== pageSelectionRef.current) return;
     const isFile = page.id && !page.id.startsWith("#");
     setActivePage(page.id);
     setEditorMode("manual");
@@ -1036,10 +1082,11 @@ export default function PreviewPage() {
       setIframeKey((k) => k + 1);
       // Fetch dynamic extracted sections and component fields for this specific active page
       try {
-        const targetId = effectiveTemplateId || templateId || initialTemplateId;
+        const targetId = savedDraftIdRef.current || effectiveTemplateId || templateId || initialTemplateId;
         if (targetId && targetId !== "default") {
           const effectiveToken = authToken || useAuthStore.getState()?.token;
           const extRes = await api.get(`/preview/live/${targetId}/extracted-data?page=${encodeURIComponent(page.id)}`, effectiveToken);
+          if (selection !== pageSelectionRef.current) return;
           if (extRes && extRes.status === "success" && extRes.sections) {
             setSectionProps((prev) => ({
               ...prev,
@@ -1274,6 +1321,7 @@ export default function PreviewPage() {
   const [showAddMenu, setShowAddMenu] = useState(false);
 
   // Fetch Template Details on mount and lively detect template sections
+  const autoForkedRootRef = useRef("");
   useEffect(() => {
     let cancelled = false;
     if (activeTemplateId && activeTemplateId !== "default") {
@@ -1284,12 +1332,16 @@ export default function PreviewPage() {
 
       // Fetch template details AND real extracted template sections in parallel
       const effectiveToken = authToken || useAuthStore.getState()?.token;
+      const initialPageParam = new URLSearchParams(location.search).get("page") || "";
+      const extractedUrl = initialPageParam
+        ? `/preview/live/${activeTemplateId}/extracted-data?page=${encodeURIComponent(initialPageParam)}`
+        : `/preview/live/${activeTemplateId}/extracted-data`;
       Promise.all([
         api.get(`/templates/${activeTemplateId}`, effectiveToken).catch((err) => {
           console.warn("Could not load template detail:", err);
           return getFallbackTemplate(activeTemplateId) || null;
         }),
-        api.get(`/preview/live/${activeTemplateId}/extracted-data`, effectiveToken).catch((err) => {
+        api.get(extractedUrl, effectiveToken).catch((err) => {
           console.warn("Could not load extracted data:", err);
           return null;
         })
@@ -1297,7 +1349,10 @@ export default function PreviewPage() {
         // If extracted-data endpoint didn't succeed, extract directly in frontend via live preview HTML!
         if (!extracted || extracted.status !== "success") {
           try {
-            const rawRes = await fetch(`${API_BASE}/preview/live/${activeTemplateId}`);
+            const rawUrl = initialPageParam
+              ? `${API_BASE}/preview/live/${activeTemplateId}/${initialPageParam.replace(/^\/+/, "")}`
+              : `${API_BASE}/preview/live/${activeTemplateId}`;
+            const rawRes = await fetch(rawUrl);
             if (rawRes.ok) {
               const liveHtml = await rawRes.text();
               if (typeof liveHtml === "string" && liveHtml.length > 50) {
@@ -1324,22 +1379,33 @@ export default function PreviewPage() {
         if (data) {
           setTemplateData(data);
 
-          // If the template is already an owned custom draft, bind directly to it; otherwise fork an isolated copy
-          if (data.status === "draft" && data.template_origin !== "studio" && data.seller_id === user?.id) {
+          // If the template is already an owned custom draft, bind directly to it;
+          // otherwise immediately copy it into a new isolated template and switch the editor URL to it.
+          const isOwnedEditableDraft =
+            data.status === "draft" &&
+            data.template_origin !== "studio" &&
+            user?.id &&
+            data.seller_id === user.id;
+          if (isOwnedEditableDraft) {
             setCustomDraftId(data.id);
-          } else if (isSignedIn && !customDraftId) {
-            // Check if user already owns a private draft clone for this purchased template
-            api.post(`/preview/live/${activeTemplateId}/fork-draft`, {}, effectiveToken).then((fRes) => {
+          } else if (isSignedIn && (!customDraftId || customDraftId === activeTemplateId) && autoForkedRootRef.current !== activeTemplateId) {
+            autoForkedRootRef.current = activeTemplateId;
+            api.post(`/preview/live/${activeTemplateId}/fork-draft?fresh=1`, {}, effectiveToken).then((fRes) => {
               const dId = fRes?.draft_id || fRes?.data?.draft_id;
               if (dId && !cancelled) {
                 setCustomDraftId(dId);
-                try {
-                  const u = new URL(window.location.href);
-                  u.searchParams.set("template", dId);
-                  window.history.replaceState(null, "", u.pathname + u.search);
-                } catch (_) {}
+                savedDraftIdRef.current = dId;
+                const qParams = new URLSearchParams(location.search);
+                const qPage = qParams.get("page") || "";
+                const qMode = qParams.get("mode") || "live";
+                const pageQ = qPage ? `&page=${encodeURIComponent(qPage)}` : "";
+                navigate(`/preview?template=${dId}&mode=${encodeURIComponent(qMode)}${pageQ}`, { replace: true });
               }
-            }).catch(() => {});
+            }).catch(() => {
+              if (autoForkedRootRef.current === activeTemplateId) {
+                autoForkedRootRef.current = "";
+              }
+            });
           }
 
           const fwStr = (data.framework || "").toLowerCase();
@@ -1576,8 +1642,52 @@ export default function PreviewPage() {
   // Field Edit Handler: Natural Backspace & Typing (In-place live canvas DOM update)
   // ─────────────────────────────────────────────────────────────────────────
   const autoSaveTimerRef = useRef(null);
+  const dirtySectionsRef = useRef(new Map());
+  const dirtyFieldsRef = useRef(new Map());
+  const latestSaveRef = useRef(null);
+  const editHistoryRef = useRef([]);
+  const [undoStepCount, setUndoStepCount] = useState(0);
+  const lastHistoryGroupRef = useRef({ sectionId: "", key: "", page: "", ts: 0 });
+
+  const pushEditHistory = (sectionId, key = "") => {
+    if (!sectionId) return;
+    const now = Date.now();
+    const prev = lastHistoryGroupRef.current;
+    const isPairedField = (now - prev.ts) < 60 && prev.sectionId === sectionId;
+    const isSameTypingBurst =
+      key &&
+      !key.toLowerCase().includes("color") &&
+      key !== "cards" &&
+      key !== "tagElements" &&
+      prev.sectionId === sectionId &&
+      prev.page === activePage &&
+      prev.key === key &&
+      (now - prev.ts) < 800;
+
+    lastHistoryGroupRef.current = { sectionId, key, page: activePage, ts: now };
+    if (isPairedField || isSameTypingBurst) return;
+
+    const currentSnapshot = sectionProps[sectionId];
+    if (!currentSnapshot) return;
+    const secName = sections.find((s) => s.id === sectionId)?.name || sectionId;
+    editHistoryRef.current = [
+      ...editHistoryRef.current.slice(-49),
+      {
+        sectionId,
+        sectionName: secName,
+        page: activePage,
+        prevProps: JSON.parse(JSON.stringify(currentSnapshot)),
+      },
+    ];
+    setUndoStepCount(editHistoryRef.current.length);
+  };
 
   const handleFieldChange = (key, value) => {
+    pushEditHistory(currentSection?.id, key);
+    dirtySectionsRef.current.set(currentSection.id, (dirtySectionsRef.current.get(currentSection.id) || 0) + 1);
+    const fields = dirtyFieldsRef.current.get(currentSection.id) || new Set();
+    fields.add(key);
+    dirtyFieldsRef.current.set(currentSection.id, fields);
     const prevVal = sectionProps[currentSection?.id]?.[key];
     setHasUnfinalizedChanges(true);
     setLastEditedFieldKey(key);
@@ -1608,8 +1718,8 @@ export default function PreviewPage() {
       clearTimeout(autoSaveTimerRef.current);
     }
     autoSaveTimerRef.current = setTimeout(() => {
-      handleSaveManual(false, true);
-    }, 1500);
+      latestSaveRef.current?.(false, true);
+    }, 3000);
   };
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -1640,6 +1750,7 @@ export default function PreviewPage() {
 
   const handleEraseSectionContent = (secId, e) => {
     if (e) e.stopPropagation();
+    pushEditHistory(secId, "__erase__");
     setHasUnfinalizedChanges(true);
     setSectionProps((prev) => {
       const current = prev[secId] || {};
@@ -1689,6 +1800,7 @@ export default function PreviewPage() {
     setHasUnfinalizedChanges(true);
     const presetData = preset.data[currentSection.id];
     if (presetData) {
+      pushEditHistory(currentSection.id, "__preset__");
       setSectionProps((prev) => ({
         ...prev,
         [currentSection.id]: {
@@ -1701,28 +1813,109 @@ export default function PreviewPage() {
     }
   };
 
-  const handleResetSection = () => {
+  const handleResetSection = async () => {
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+
+    // 1. Step back to the most recent in-session edit if history exists
+    if (editHistoryRef.current.length > 0) {
+      const nextStack = [...editHistoryRef.current];
+      const lastEntry = nextStack.pop();
+      editHistoryRef.current = nextStack;
+      setUndoStepCount(nextStack.length);
+
+      const { sectionId, sectionName, prevProps } = lastEntry;
+      const restoredProps = JSON.parse(JSON.stringify(prevProps || {}));
+      if (sectionId !== currentSection?.id) {
+        setSelectedSectionId(sectionId);
+      }
+      setSectionProps((prev) => ({ ...prev, [sectionId]: restoredProps }));
+      dirtySectionsRef.current.set(sectionId, (dirtySectionsRef.current.get(sectionId) || 0) + 1);
+      const restoredFields = dirtyFieldsRef.current.get(sectionId) || new Set();
+      Object.keys(restoredProps).forEach((rk) => restoredFields.add(rk));
+      dirtyFieldsRef.current.set(sectionId, restoredFields);
+
+      // Sync reverted content & colors live to iframe DOM
+      Object.entries(restoredProps).forEach(([k, v]) => {
+        if (k === "tagElements" && Array.isArray(v)) {
+          v.forEach((te) => {
+            if (te?.selector) {
+              dispatchLiveContentUpdate(sectionId, "tagElementColor", { selector: te.selector, color: te.color || "" });
+              dispatchLiveContentUpdate(sectionId, "tagElementBgColor", { selector: te.selector, color: te.bgColor || "" });
+            }
+          });
+        } else {
+          dispatchLiveContentUpdate(sectionId, k, v);
+        }
+      });
+      if (restoredProps.themeColor) {
+        dispatchLiveIframeColor(restoredProps.themeColor);
+      }
+
+      const targetId = savedDraftIdRef.current || customDraftId || activeTemplateId;
+      if (targetId && targetId !== "default") {
+        try {
+          await latestSaveRef.current?.(false, true);
+        } catch (_) {}
+      }
+      setIframeKey((prev) => prev + 1);
+      setNotice(`↩ Back to previous edit for "${sectionName}" (${nextStack.length} step${nextStack.length === 1 ? "" : "s"} left).`);
+      setTimeout(() => setNotice(""), 3500);
+      return;
+    }
+
+    // 2. No in-session undo left: step back one saved revision on the backend (if available)
+    const targetId = savedDraftIdRef.current || customDraftId || effectiveTemplateId;
+    if (targetId && targetId !== "default" && isSignedIn) {
+      try {
+        const effectiveToken = authToken || useAuthStore.getState()?.token;
+        const undoRes = await api.post(`/preview/live/${targetId}/undo-revision`, {}, effectiveToken);
+        if (undoRes?.status === "success") {
+          const pageQuery = activePage ? `?page=${encodeURIComponent(activePage)}` : "";
+          const extRes = await api.get(`/preview/live/${targetId}/extracted-data${pageQuery}`, effectiveToken).catch(() => null);
+          if (extRes?.status === "success" && extRes.sections) {
+            setSectionProps((prev) => ({ ...prev, ...extRes.sections }));
+            initialSectionPropsRef.current = { ...initialSectionPropsRef.current, ...extRes.sections };
+            if (Array.isArray(extRes.sections_list) && extRes.sections_list.length > 0) {
+              const realDetected = extRes.sections_list.map((s) => ({
+                ...s,
+                icon: ICON_MAP[s.icon] || SECTION_ICONS[s.id] || Globe
+              }));
+              setSections(realDetected);
+            }
+          }
+          dirtySectionsRef.current.clear();
+          dirtyFieldsRef.current.clear();
+          setHasUnfinalizedChanges(false);
+          setIframeKey((prev) => prev + 1);
+          setNotice(`↩ Back to previous saved edit (revision #${undoRes.restored_revision ?? 0}).`);
+          setTimeout(() => setNotice(""), 3500);
+          return;
+        }
+      } catch (err) {
+        console.warn("Undo revision fallback notice:", err);
+      }
+    }
+
+    // 3. Fallback: reset current section to initial loaded values
     const resetValue = initialSectionPropsRef.current?.[currentSection?.id]
       || defaultSectionPropsRef.current?.[currentSection?.id];
     if (!resetValue) {
-      setNotice(`No saved starting values are available for ${currentSection?.name || "this section"}.`);
+      setNotice(`No earlier edit is available for ${currentSection?.name || "this section"}.`);
+      setTimeout(() => setNotice(""), 3000);
       return;
     }
     setSectionProps((prev) => ({ ...prev, [currentSection.id]: { ...resetValue } }));
-
-    // Instantly sync the reset values back to the live iframe DOM
     Object.entries(resetValue).forEach(([k, v]) => {
       dispatchLiveContentUpdate(currentSection.id, k, v);
     });
-
     if (resetValue.themeColor) {
       dispatchLiveIframeColor(resetValue.themeColor);
     }
-
-    // Refresh iframe to guarantee DOM clean state
     setIframeKey((prev) => prev + 1);
-
-    setNotice(`✓ Reset "${currentSection?.name || "Section"}" to original values.`);
+    setNotice(`Already at initial "${currentSection?.name || "Section"}" values.`);
     setTimeout(() => setNotice(""), 3000);
   };
 
@@ -1811,8 +2004,12 @@ export default function PreviewPage() {
       }
       // Wait briefly for an in-flight background auto-save to finish before sending explicit save
       const waitStart = Date.now();
-      while (saveInFlightRef.current && Date.now() - waitStart < 5000) {
+      while (saveInFlightRef.current && Date.now() - waitStart < 30000) {
         await new Promise((resolve) => setTimeout(resolve, 60));
+      }
+      if (saveInFlightRef.current) {
+        setNotice("A save is still running. Please try again shortly.");
+        return false;
       }
     }
 
@@ -1830,13 +2027,17 @@ export default function PreviewPage() {
     }
     try {
       if (activeTemplateId !== "default") {
-        const targetId = customDraftId || activeTemplateId;
+        const targetId = savedDraftIdRef.current || customDraftId || activeTemplateId;
         const page_edits = {};
+        const dirtySnapshot = new Map(dirtySectionsRef.current);
         sections.forEach((sec) => {
+          if (isAutoSave && !dirtySnapshot.has(sec.id)) return;
           const props = sectionProps[sec.id];
           if (!props) return;
+          const baselineProps = initialSectionPropsRef.current?.[sec.id];
           page_edits[sec.id] = {
             ...props,
+            ...(baselineProps ? { _baseline: baselineProps } : {}),
             title: props.headline || props.title || props.sectionTitle || props.brandName || "",
             subtitle: props.subtitle || props.subheadline || props.sectionSubtitle || "",
             description: props.story || props.description || "",
@@ -1850,13 +2051,14 @@ export default function PreviewPage() {
             cards: props.cards || [],
             socialLinks: props.socialLinks || [],
             textItems: props.textItems || [],
+            tagElements: props.tagElements || [],
             brandName: props.brandName || "",
             logoText: props.logoText || "",
             navLinks: props.navLinks || []
           };
         });
 
-        if (sectionProps.navbar) {
+        if (sectionProps.navbar && (!isAutoSave || dirtySnapshot.has("navbar"))) {
           page_edits["navbar"] = {
             ...sectionProps.navbar,
             ...(page_edits["navbar"] || {}),
@@ -1869,13 +2071,15 @@ export default function PreviewPage() {
         }
 
         const effectiveToken = authToken || useAuthStore.getState()?.token;
+        const changedFields = new Set([...dirtySnapshot.keys()].flatMap((id) => [...(dirtyFieldsRef.current.get(id) || [])]));
+        const themeSection = [...dirtySnapshot.keys()].reverse().find((id) => dirtyFieldsRef.current.get(id)?.has("themeColor"));
         const res = await api.post(`/preview/live/${targetId}/edit-manual`, {
-          business_name: sectionProps.navbar?.brandName || brand.business_name,
-          about: sectionProps.about?.story || sectionProps.about?.description || sectionProps.hero?.subheadline || brand.tagline,
-          primary_color: sectionProps[currentSection?.id]?.themeColor || sectionProps.navbar?.themeColor || sectionProps.hero?.themeColor || brand.primary_color,
-          secondary_color: brand.secondary_color,
-          contact_email: sectionProps.contact?.email || brand.contact_email,
-          contact_phone: sectionProps.contact?.phone || brand.contact_phone,
+          business_name: !isAutoSave || changedFields.has("brandName") ? sectionProps.navbar?.brandName || brand.business_name : undefined,
+          about: !isAutoSave ? sectionProps.about?.story || sectionProps.about?.description || sectionProps.hero?.subheadline || brand.tagline : undefined,
+          primary_color: !isAutoSave || themeSection ? sectionProps[themeSection || currentSection?.id]?.themeColor || sectionProps.navbar?.themeColor || sectionProps.hero?.themeColor || brand.primary_color : undefined,
+          secondary_color: !isAutoSave ? brand.secondary_color : undefined,
+          contact_email: !isAutoSave || changedFields.has("email") ? sectionProps.contact?.email || brand.contact_email : undefined,
+          contact_phone: !isAutoSave || changedFields.has("phone") ? sectionProps.contact?.phone || brand.contact_phone : undefined,
           page: activePage,
           page_edits,
           use_ai: !!useAi,
@@ -1883,6 +2087,13 @@ export default function PreviewPage() {
         }, effectiveToken, { timeoutMs: useAi ? 240000 : 30000 });
         const newDraftId = res?.template_id || res?.data?.template_id;
         if (!newDraftId) throw new Error("The save endpoint did not return a draft ID.");
+        savedDraftIdRef.current = newDraftId;
+        for (const [id, version] of dirtySnapshot) {
+          if (dirtySectionsRef.current.get(id) === version) {
+            dirtySectionsRef.current.delete(id);
+            dirtyFieldsRef.current.delete(id);
+          }
+        }
         if (typeof res?.ai_credits === "number") {
           setUserTokens(res.ai_credits);
         }
@@ -1892,7 +2103,7 @@ export default function PreviewPage() {
         if (initialSectionPropsRef) {
           initialSectionPropsRef.current = JSON.parse(JSON.stringify(sectionProps));
         }
-        setHasUnfinalizedChanges(false);
+        if (dirtySectionsRef.current.size === 0) setHasUnfinalizedChanges(false);
 
         // Instantly invalidate seller and customized template query caches so dashboard updates immediately
         try {
@@ -1927,6 +2138,9 @@ export default function PreviewPage() {
         setNotice("Preview changes are local to this session. Select a template to save a draft.");
       }
     } catch (e) {
+      if (isAutoSave) {
+        setNotice("Autosave failed. Your edits are still in the editor. Use Save to retry.");
+      }
       if (!isAutoSave) {
         console.warn(e);
         if (e?.status === 402 || e?.message?.includes("token") || e?.message?.includes("credit")) {
@@ -1941,14 +2155,16 @@ export default function PreviewPage() {
         setSavingWithAi(false);
       }
       setTimeout(() => setNotice(""), 3500);
-      if (isAutoSave && pendingAutoSaveRef.current) {
+      if (pendingAutoSaveRef.current) {
         pendingAutoSaveRef.current = false;
         autoSaveTimerRef.current = setTimeout(() => {
-          handleSaveManual(false, true);
+          latestSaveRef.current?.(false, true);
         }, 400);
       }
     }
   };
+  latestSaveRef.current = handleSaveManual;
+  useEffect(() => () => clearTimeout(autoSaveTimerRef.current), []);
   const handleFinalizeChanges = async (useAi = false) => {
     const res = await handleSaveManual(useAi);
     if (res !== false) {
@@ -2098,13 +2314,15 @@ export default function PreviewPage() {
   // ─────────────────────────────────────────────────────────────────────────
   const [aiInput, setAiInput] = useState("");
   const [selectedAiModel, setSelectedAiModel] = useState("studio-fast");
+  const [aiScope, setAiScope] = useState("all_pages");
+  const [aiPhase, setAiPhase] = useState("idle");
   const [isAiProcessing, setIsAiProcessing] = useState(false);
   const [aiLogs, setAiLogs] = useState([]);
   const [aiHistory, setAiHistory] = useState([
     {
       id: "init",
       role: "assistant",
-      text: "Hello! Describe any change in plain text (e.g. 'Change colors to dark blue', 'Change headline to Jordan Cole', 'Make background dark red', 'Add 3 feature cards') and I will refactor your template code in real time.",
+      text: "Hello! Describe any change in plain text (e.g. 'Change colors to dark blue', 'Change headline to Jordan Cole', 'Make background dark red', 'Add 3 feature cards'). I will first create a multi-page editing plan across all pages, then apply it once you approve.",
       timestamp: "Just now"
     }
   ]);
@@ -2144,6 +2362,135 @@ export default function PreviewPage() {
     }
   };
 
+  const executeApprovedPlan = async (planItemId, planRecord) => {
+    if (!planRecord || isAiProcessing) return;
+    let targetId = customDraftId || activeTemplateId;
+    if (!targetId || targetId === "default") return;
+
+    setAiHistory((prev) =>
+      prev.map((m) => (m.id === planItemId ? { ...m, planStatus: "executing" } : m))
+    );
+    setIsAiProcessing(true);
+    setAiPhase("editing");
+    const targetCount = planRecord.plan?.target_pages?.length || pages?.length || 1;
+    setAiLogs([
+      planRecord.scope === "current_page"
+        ? `Phase 2: Editing ${activePage || "current page"}...`
+        : `Phase 2: Editing across ${targetCount} page(s)...`
+    ]);
+
+    try {
+      if (!customDraftId && isSignedIn) {
+        const ensuredDraftId = await ensureUserDraftCopy().catch(() => null);
+        if (ensuredDraftId) {
+          targetId = ensuredDraftId;
+          setCustomDraftId(ensuredDraftId);
+        }
+      }
+      const res = await api.post(`/preview/live/${targetId}/edit-ai`, {
+        prompt: planRecord.prompt,
+        model: selectedAiModel,
+        active_page: activePage || undefined,
+        scope: planRecord.scope || aiScope,
+        plan: planRecord.plan || undefined,
+      }, undefined, { timeoutMs: 240000 });
+
+      if (typeof res?.ai_credits === "number") {
+        setUserTokens(res.ai_credits);
+      }
+      if (res?.status === "warning") {
+        const warnMsg = res?.message || "Could not match target code for that plan. Try naming the exact section or text.";
+        setAiHistory((prev) => [
+          ...prev.map((m) => (m.id === planItemId ? { ...m, planStatus: "pending" } : m)),
+          {
+            id: (Date.now() + 1).toString(),
+            role: "assistant",
+            text: warnMsg,
+            timestamp: "Just now",
+          },
+        ]);
+        setNotice(warnMsg);
+        await persistBuildMessage("assistant", warnMsg, "clarification");
+        return;
+      }
+
+      const newDraftId = res?.template_id || res?.data?.template_id;
+      if (!newDraftId) throw new Error("The editor did not return a saved draft.");
+      setCustomDraftId(newDraftId);
+      if (Array.isArray(res?.pages) && res.pages.length > 0) {
+        setPages(res.pages);
+        if (Array.isArray(res?.created_files) && res.created_files.length > 0) {
+          const createdBase = res.created_files.map((f) => f.split("/").pop()?.toLowerCase());
+          const matchedNewPage = res.pages.find((p) => createdBase.includes(String(p.id || "").toLowerCase()));
+          if (matchedNewPage) {
+            setActivePage(matchedNewPage.id);
+          }
+        }
+      }
+      const buildQuery = studioBuildId ? `&build=${encodeURIComponent(studioBuildId)}` : "";
+      queryClient.invalidateQueries({ queryKey: ["seller-templates"] });
+      queryClient.invalidateQueries({ queryKey: ["my-templates"] });
+      queryClient.invalidateQueries({ queryKey: ["creator-templates"] });
+      const pageQuery = activePage ? `&page=${encodeURIComponent(activePage)}` : "";
+      navigate(`/preview?template=${newDraftId}&mode=live${buildQuery}${pageQuery}`, { replace: true });
+      setViewMode("live");
+      setIframeKey((k) => k + 1);
+      try {
+        const effToken = authToken || useAuthStore.getState()?.token;
+        const pageParam = activePage && !String(activePage).startsWith("#") ? `?page=${encodeURIComponent(activePage)}` : "";
+        const extRes = await api.get(`/preview/live/${newDraftId}/extracted-data${pageParam}`, effToken);
+        if (extRes && extRes.status === "success" && extRes.sections) {
+          setSectionProps((prev) => ({ ...prev, ...extRes.sections }));
+          initialSectionPropsRef.current = { ...initialSectionPropsRef.current, ...extRes.sections };
+        }
+      } catch (_) {}
+
+      const editedList = Array.isArray(res?.updated_files)
+        ? res.updated_files
+        : Array.isArray(res?.changed_files)
+          ? res.changed_files
+          : [];
+      const assistantText = res?.message || `✓ Applied changes across ${editedList.length || 1} file(s). Live preview updated!`;
+      setAiHistory((prev) => [
+        ...prev.map((m) => (m.id === planItemId ? { ...m, planStatus: "executed" } : m)),
+        {
+          id: (Date.now() + 1).toString(),
+          role: "assistant",
+          text: editedList.length > 0 ? `${assistantText}\nFiles: ${editedList.join(", ")}` : assistantText,
+          timestamp: "Just now",
+        },
+      ]);
+      await persistBuildMessage("assistant", assistantText);
+    } catch (err) {
+      console.warn("AI editor execution failed:", err);
+      if (err?.status === 402 || err?.message?.includes("token") || err?.message?.includes("credit")) {
+        setShowTokensDepletedModal(true);
+      }
+      setNotice(`AI edit failed: ${err?.message || "Please try again."}`);
+      await persistBuildMessage("assistant", `The edit was not completed: ${err?.message || "Please try again."}`, "error");
+      setAiHistory((prev) => [
+        ...prev.map((m) => (m.id === planItemId ? { ...m, planStatus: "pending" } : m)),
+        {
+          id: (Date.now() + 1).toString(),
+          role: "assistant",
+          text: `The edit was not completed: ${err?.message || "Please try again."}`,
+          timestamp: "Just now",
+        },
+      ]);
+    } finally {
+      setIsAiProcessing(false);
+      setAiPhase("idle");
+      setAiLogs([]);
+    }
+  };
+
+  const discardPlan = (planItemId) => {
+    setAiHistory((prev) =>
+      prev.map((m) => (m.id === planItemId ? { ...m, planStatus: "discarded" } : m))
+    );
+    setAiPhase("idle");
+  };
+
   const executeAiPrompt = async (customPrompt) => {
     const promptToRun = customPrompt || aiInput;
     if (!promptToRun.trim() || isAiProcessing) return;
@@ -2154,79 +2501,48 @@ export default function PreviewPage() {
     ]);
     setAiInput("");
     setIsAiProcessing(true);
-    setAiLogs(["Sending your request to the editor..."]);
+    setAiPhase("planning");
+    setAiLogs([
+      aiScope === "current_page"
+        ? `Phase 1: Planning edits for ${activePage || "current page"}...`
+        : `Phase 1: Planning edits across all ${pages?.length || 1} page(s)...`
+    ]);
     await persistBuildMessage("user", promptToRun);
 
     let targetId = customDraftId || activeTemplateId;
     try {
       if (targetId !== "default") {
-        if (!customDraftId && isSignedIn) {
-          const ensuredDraftId = await ensureUserDraftCopy().catch(() => null);
-          if (ensuredDraftId) {
-            targetId = ensuredDraftId;
-            setCustomDraftId(ensuredDraftId);
-          }
-        }
-        const res = await api.post(`/preview/live/${targetId}/edit-ai`, {
+        const planRes = await api.post(`/preview/live/${targetId}/plan-ai`, {
           prompt: promptToRun,
           model: selectedAiModel,
           active_page: activePage || undefined,
-        }, undefined, { timeoutMs: 240000 });
-        if (typeof res?.ai_credits === "number") {
-          setUserTokens(res.ai_credits);
+          scope: aiScope,
+        }, undefined, { timeoutMs: 90000 });
+
+        if (typeof planRes?.ai_credits === "number") {
+          setUserTokens(planRes.ai_credits);
         }
-        if (res?.status === "warning") {
-          const warnMsg = res?.message || "Could not match target code for that prompt. Try naming the exact section or text.";
-          setNotice(warnMsg);
-          setAiHistory((prev) => [...prev, {
-            id: (Date.now() + 1).toString(),
-            role: "assistant",
-            text: warnMsg,
-            timestamp: "Just now",
-          }]);
-          await persistBuildMessage("assistant", warnMsg, "clarification");
-          return;
-        }
-        const newDraftId = res?.template_id || res?.data?.template_id;
-        if (!newDraftId) throw new Error("The editor did not return a saved draft.");
-        setCustomDraftId(newDraftId);
-        if (Array.isArray(res?.pages) && res.pages.length > 0) {
-          setPages(res.pages);
-          if (Array.isArray(res?.created_files) && res.created_files.length > 0) {
-            const createdBase = res.created_files.map((f) => f.split("/").pop()?.toLowerCase());
-            const matchedNewPage = res.pages.find((p) => createdBase.includes(String(p.id || "").toLowerCase()));
-            if (matchedNewPage) {
-              setActivePage(matchedNewPage.id);
-            }
-          }
-        }
-        const buildQuery = studioBuildId ? `&build=${encodeURIComponent(studioBuildId)}` : "";
-        // The editor already persisted this change. Do not resubmit stale manual fields.
-        queryClient.invalidateQueries({ queryKey: ["seller-templates"] });
-        queryClient.invalidateQueries({ queryKey: ["my-templates"] });
-        queryClient.invalidateQueries({ queryKey: ["creator-templates"] });
-        const pageQuery = activePage ? `&page=${encodeURIComponent(activePage)}` : "";
-        navigate(`/preview?template=${newDraftId}&mode=live${buildQuery}${pageQuery}`, { replace: true });
-        setViewMode("live");
-        setIframeKey((k) => k + 1);
-        // Refresh sidebar extracted sections so edited copy/titles stay in sync with the live iframe
-        try {
-          const effToken = authToken || useAuthStore.getState()?.token;
-          const pageParam = activePage && !String(activePage).startsWith("#") ? `?page=${encodeURIComponent(activePage)}` : "";
-          const extRes = await api.get(`/preview/live/${newDraftId}/extracted-data${pageParam}`, effToken);
-          if (extRes && extRes.status === "success" && extRes.sections) {
-            setSectionProps((prev) => ({ ...prev, ...extRes.sections }));
-            initialSectionPropsRef.current = { ...initialSectionPropsRef.current, ...extRes.sections };
-          }
-        } catch (_) {}
-        const assistantText = res?.message || `✓ Applied your request: "${promptToRun}". Live preview in the center is updated!`;
+        const planData = planRes?.plan || {
+          summary: `Apply requested changes across ${aiScope === "current_page" ? (activePage || "current page") : "all pages"}.`,
+          scope: aiScope,
+          target_pages: pages?.map((p) => p.file || p.id) || [],
+          steps: [],
+        };
+        const planId = `plan-${Date.now()}`;
         setAiHistory((prev) => [...prev, {
-          id: (Date.now() + 1).toString(),
+          id: planId,
           role: "assistant",
-          text: assistantText,
-          timestamp: "Just now"
+          type: "plan",
+          prompt: promptToRun,
+          scope: planData.scope || aiScope,
+          estimatedCost: planRes?.estimated_token_cost,
+          plan: planData,
+          planStatus: "pending",
+          text: planData.summary,
+          timestamp: "Just now",
         }]);
-        await persistBuildMessage("assistant", assistantText);
+        setAiPhase("planned");
+        await persistBuildMessage("assistant", `Plan ready: ${planData.summary}`);
         return;
       }
 
@@ -2270,6 +2586,7 @@ export default function PreviewPage() {
       }]);
     } finally {
       setIsAiProcessing(false);
+      setAiPhase((prev) => (prev === "planned" ? "planned" : "idle"));
       setAiLogs([]);
     }
   };
@@ -3217,10 +3534,10 @@ export default function PreviewPage() {
                 type="button"
                 onClick={handleResetSection}
                 className="sb-ghost-btn text-xs py-1"
-                title="Reset to default"
+                title="Go back to previous edit (Undo)"
               >
                 <RotateCcw className="w-3 h-3" />
-                <span>Reset</span>
+                <span>Reset{undoStepCount > 0 ? ` (${undoStepCount})` : ""}</span>
               </button>
 
               {/* Desktop Right Sidebar Collapse Button */}
@@ -3513,6 +3830,17 @@ export default function PreviewPage() {
               {/* Editable Component Fields with Template-Accurate Names */}
               <div className="sb-right-content-body space-y-4 flex-1 overflow-y-auto p-4 pb-28">
                 {renderFriendlyFields(currentSection.id, currentProps, handleFieldChange, effectiveTemplateId, handleApplyThemeColorToProject)}
+
+                <SectionTagClassInspector
+                  sectionId={currentSection.id}
+                  tagElements={currentProps.tagElements}
+                  onUpdateTagElements={(updated, liveEvent) => {
+                    handleFieldChange("tagElements", updated);
+                    if (liveEvent) {
+                      dispatchLiveContentUpdate(currentSection.id, liveEvent.key, liveEvent.value);
+                    }
+                  }}
+                />
 
                 {/* Row Actions */}
                 <div className="pt-4 border-t border-border/50 space-y-2">
@@ -3823,20 +4151,62 @@ export default function PreviewPage() {
                   {aiHistory.length > 1 && (
                     <button
                       type="button"
-                      onClick={() => setAiHistory([
-                        {
-                          id: "init",
-                          role: "assistant",
-                          text: "Hello! Tell me any changes you'd like to make, and I will refactor your template code and update the live demo in real time.",
-                          timestamp: "Just now"
-                        }
-                      ])}
+                      onClick={() => {
+                        setAiHistory([
+                          {
+                            id: "init",
+                            role: "assistant",
+                            text: "Hello! Tell me any changes you'd like to make, and I will plan across your pages first before editing your template code.",
+                            timestamp: "Just now"
+                          }
+                        ]);
+                        setAiPhase("idle");
+                      }}
                       className="text-[10px] text-muted-foreground hover:text-foreground font-semibold px-2 py-0.5 rounded hover:bg-muted/50 transition-colors cursor-pointer"
                       title="Clear chat history"
                     >
                       Clear Chat
                     </button>
                   )}
+                </div>
+                <div className="flex items-center justify-between gap-2 mt-2 pt-2 border-t border-border/50">
+                  <div className="flex items-center gap-1 bg-muted/40 p-0.5 rounded-lg border border-border/60">
+                    <button
+                      type="button"
+                      onClick={() => setAiScope("all_pages")}
+                      className={cn(
+                        "px-2 py-0.5 rounded-md text-[10px] font-bold transition-all cursor-pointer",
+                        aiScope === "all_pages"
+                          ? "bg-[#f94406] text-white shadow-sm"
+                          : "text-muted-foreground hover:text-foreground"
+                      )}
+                      title="Plan and apply AI edits across all pages in this template"
+                    >
+                      All Pages{pages?.length > 1 ? ` (${pages.length})` : ""}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAiScope("current_page")}
+                      className={cn(
+                        "px-2 py-0.5 rounded-md text-[10px] font-bold transition-all cursor-pointer",
+                        aiScope === "current_page"
+                          ? "bg-[#f94406] text-white shadow-sm"
+                          : "text-muted-foreground hover:text-foreground"
+                      )}
+                      title="Limit AI edits to the active page and shared CSS"
+                    >
+                      Current Page
+                    </button>
+                  </div>
+                  <span className="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-muted/60 text-muted-foreground">
+                    {aiPhase === "planning"
+                      ? "1. Planning..."
+                      : aiPhase === "planned"
+                        ? "Plan Ready"
+                        : aiPhase === "editing"
+                          ? "2. Editing..."
+                          : "Plan → Edit"}
+                  </span>
                 </div>
               </div>
 
@@ -3953,7 +4323,94 @@ export default function PreviewPage() {
                             : "bg-gradient-to-r from-[#f94406] to-[#ff6b2b] text-white border border-[#f94406]/40 rounded-tr-xs shadow-black/40"
                         )}
                       >
-                        {item.text}
+                        {item.type === "plan" ? (
+                          <div className="space-y-2.5">
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <span className="text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full bg-[#f94406]/15 text-[#f94406] border border-[#f94406]/30">
+                                Phase 1 • {item.scope === "current_page" ? "Current Page Plan" : "All-Pages Plan"}
+                              </span>
+                              {typeof item.estimatedCost === "number" && (
+                                <span className="text-[10px] font-mono text-muted-foreground">
+                                  ~{item.estimatedCost} cr on apply
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-xs font-medium text-foreground leading-relaxed">
+                              {item.plan?.summary || item.text}
+                            </p>
+                            {Array.isArray(item.plan?.target_pages) && item.plan.target_pages.length > 0 && (
+                              <div className="flex flex-wrap gap-1">
+                                {item.plan.target_pages.map((p, idx) => (
+                                  <span
+                                    key={idx}
+                                    className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-background/80 border border-border text-muted-foreground"
+                                  >
+                                    {p}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                            {Array.isArray(item.plan?.steps) && item.plan.steps.length > 0 && (
+                              <div className="space-y-1.5 pt-1 border-t border-border/50 max-h-48 overflow-y-auto pr-1">
+                                {item.plan.steps.map((step, sIdx) => (
+                                  <div key={sIdx} className="text-[11px] bg-background/60 border border-border/60 rounded-lg p-2 space-y-0.5">
+                                    <div className="flex items-center justify-between gap-1.5">
+                                      <span className="font-mono font-bold text-foreground truncate">{step.file}</span>
+                                      <span className="text-[9px] uppercase font-bold px-1.5 py-0.5 rounded bg-muted text-muted-foreground shrink-0">
+                                        {step.action || "edit"}
+                                      </span>
+                                    </div>
+                                    <div className="text-muted-foreground text-[10px] leading-snug">{step.description}</div>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                            <div className="flex items-center gap-2 pt-1">
+                              {item.planStatus === "pending" && (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={isAiProcessing}
+                                    onClick={() => executeApprovedPlan(item.id, item)}
+                                    className="flex-1 py-1.5 px-2.5 rounded-xl bg-gradient-to-r from-[#f94406] to-[#ff6b2b] hover:opacity-95 text-white font-bold text-[11px] flex items-center justify-center gap-1.5 shadow cursor-pointer transition-all disabled:opacity-50"
+                                  >
+                                    <Check className="w-3.5 h-3.5" />
+                                    <span>
+                                      {item.scope === "current_page" ? "Approve & Edit Page" : "Approve & Edit All Pages"}
+                                    </span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isAiProcessing}
+                                    onClick={() => discardPlan(item.id)}
+                                    className="py-1.5 px-2.5 rounded-xl bg-background/80 hover:bg-muted text-muted-foreground border border-border text-[11px] font-semibold cursor-pointer transition-all disabled:opacity-50"
+                                  >
+                                    Discard
+                                  </button>
+                                </>
+                              )}
+                              {item.planStatus === "executing" && (
+                                <span className="text-[11px] font-bold text-[#f94406] flex items-center gap-1.5">
+                                  <RefreshCw className="w-3 h-3 animate-spin" />
+                                  Phase 2: Applying multi-page edits...
+                                </span>
+                              )}
+                              {item.planStatus === "executed" && (
+                                <span className="text-[11px] font-bold text-emerald-500 flex items-center gap-1">
+                                  <Check className="w-3.5 h-3.5" />
+                                  Plan executed & synced to live preview
+                                </span>
+                              )}
+                              {item.planStatus === "discarded" && (
+                                <span className="text-[11px] font-semibold text-muted-foreground">
+                                  Plan discarded (0 credits used)
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        ) : (
+                          item.text
+                        )}
                       </div>
                     </div>
                   )
@@ -3964,13 +4421,19 @@ export default function PreviewPage() {
                   <div className="mr-auto items-start max-w-[90%] space-y-1">
                     <div className="flex items-center gap-1.5 text-[10px] font-bold text-[#f94406] px-1">
                       <Sparkles className="w-3 h-3 animate-spin" />
-                      <span>Automation Code Engine</span>
+                      <span>{aiPhase === "planning" ? "Phase 1 • Multi-Page Planner" : "Phase 2 • Automation Code Engine"}</span>
                     </div>
                     <div className="p-3 rounded-2xl rounded-tl-xs bg-[#f94406]/10 border border-[#f94406]/30 text-[#f4ecdf] text-xs flex items-center gap-2.5 shadow-sm animate-pulse">
                       <RefreshCw className="w-3.5 h-3.5 animate-spin text-[#f94406] flex-shrink-0" />
                       <div>
-                        <div className="font-semibold">Refactoring template code...</div>
-                        <div className="text-[10px] text-[#f94406]/80">Updating live preview in center canvas</div>
+                        <div className="font-semibold">
+                          {aiPhase === "planning"
+                            ? "Analyzing all template pages & drafting plan..."
+                            : "Refactoring template code across pages..."}
+                        </div>
+                        <div className="text-[10px] text-[#f94406]/80">
+                          {aiLogs[0] || (aiPhase === "planning" ? "0 credits deducted during planning" : "Updating live preview in center canvas")}
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -5258,7 +5721,7 @@ function InlineColorPicker({
             backgroundImage: !activeColor ? "repeating-conic-gradient(#808080 0% 25%, transparent 0% 50%) 50% / 6px 6px" : undefined
           }}
         />
-        <span className="text-[10px] uppercase font-bold">{value ? value.substring(0, 7) : "Color"}</span>
+        <span className="text-[10px] uppercase font-bold">{value ? value.substring(0, 7) : (placeholder && placeholder !== "#HEX" ? placeholder : "Color")}</span>
       </button>
 
       {isOpen && (
@@ -5346,6 +5809,179 @@ function FieldLabelWithColor({ label, color, onColorChange, colorLabel, icon: Ic
           label={colorLabel || `${label} Color`}
         />
       </div>
+    </div>
+  );
+}
+
+function SectionTagClassInspector({ sectionId, tagElements, onUpdateTagElements }) {
+  const [isOpen, setIsOpen] = useState(false);
+  const [filterText, setFilterText] = useState("");
+  const [showAll, setShowAll] = useState(false);
+
+  const items = Array.isArray(tagElements) ? tagElements : [];
+  if (items.length === 0) return null;
+
+  const q = filterText.trim().toLowerCase();
+  const filtered = q
+    ? items.filter((item) =>
+        (item.tag || "").toLowerCase().includes(q) ||
+        (item.className || "").toLowerCase().includes(q) ||
+        (item.elId || "").toLowerCase().includes(q) ||
+        (item.text || "").toLowerCase().includes(q)
+      )
+    : items;
+
+  const visibleItems = showAll ? filtered : filtered.slice(0, 15);
+  const updateAtIndex = (targetItem, patch, liveEvent) => {
+    const idx = items.findIndex((it) => it.id === targetItem.id && it.selector === targetItem.selector);
+    if (idx === -1) return;
+    const updated = [...items];
+    updated[idx] = { ...updated[idx], ...patch };
+    onUpdateTagElements(updated, liveEvent);
+  };
+
+  return (
+    <div className="rounded-xl border border-border/80 bg-card/60 overflow-hidden mt-3">
+      <button
+        type="button"
+        onClick={() => setIsOpen((v) => !v)}
+        className="w-full px-3.5 py-2.5 flex items-center justify-between text-left hover:bg-muted/40 transition-colors cursor-pointer"
+      >
+        <div className="flex items-center gap-2">
+          <Code className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+          <span className="text-[11px] font-bold tracking-wide uppercase text-foreground">
+            Tags &amp; Classes ({items.length})
+          </span>
+        </div>
+        <ChevronDown className={cn("w-3.5 h-3.5 text-muted-foreground transition-transform", isOpen && "rotate-180")} />
+      </button>
+
+      {isOpen && (
+        <div className="px-3 pb-3 pt-1 space-y-2.5 border-t border-border/50">
+          <input
+            type="text"
+            value={filterText}
+            onChange={(e) => {
+              setFilterText(e.target.value);
+              setShowAll(false);
+            }}
+            placeholder="Filter tag (h2, p) or .className..."
+            className="sb-control-input text-[11px] py-1 px-2.5"
+          />
+
+          <div className="space-y-2 max-h-[360px] overflow-y-auto pr-0.5">
+            {visibleItems.map((elItem, idx) => (
+              <div
+                key={`${sectionId}-${elItem.id || idx}`}
+                className="p-2.5 rounded-lg border border-border/60 bg-background/60 space-y-1.5"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1 min-w-0">
+                    {Array.isArray(elItem.classes) && elItem.classes.map((clsName, cIdx) => (
+                      <button
+                        key={`${clsName}-${cIdx}`}
+                        type="button"
+                        onClick={() => setFilterText(clsName)}
+                        className="px-1.5 py-0.5 rounded bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 font-mono text-[10px] font-semibold break-all cursor-pointer"
+                        title={`Filter by .${clsName}`}
+                      >
+                        .{clsName}
+                      </button>
+                    ))}
+                    {elItem.elId && (
+                      <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-400 font-mono text-[10px] break-all">
+                        #{elItem.elId}
+                      </span>
+                    )}
+                    <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400 font-mono text-[10px] shrink-0">
+                      &lt;{elItem.tag}&gt;
+                    </span>
+                  </div>
+
+                  {(elItem.hasColor || elItem.color || elItem.hasBgColor || elItem.bgColor) && (
+                    <div className="flex items-center gap-1 shrink-0">
+                      {(elItem.hasColor || elItem.color) && (
+                        <InlineColorPicker
+                          value={elItem.color}
+                          defaultColor={elItem.origColor || ""}
+                          onChange={(c) => {
+                            const nextCol = c || elItem.origColor || "";
+                            const changed = Boolean(c && c.toLowerCase() !== (elItem.origColor || "").toLowerCase());
+                            updateAtIndex(
+                              elItem,
+                              { color: nextCol, colorDirty: true, colorSaved: changed },
+                              { key: "tagElementColor", value: { selector: elItem.selector, color: c || elItem.origColor || "" } }
+                            );
+                          }}
+                          label={`${elItem.classes?.[0] ? `.${elItem.classes[0]}` : `<${elItem.tag}>`} Text Color`}
+                          placeholder="Text"
+                        />
+                      )}
+                      {(elItem.hasBgColor || elItem.bgColor) && (
+                        <InlineColorPicker
+                          value={elItem.bgColor}
+                          defaultColor={elItem.origBgColor || ""}
+                          onChange={(c) => {
+                            const nextBg = c || elItem.origBgColor || "";
+                            const changed = Boolean(c && c.toLowerCase() !== (elItem.origBgColor || "").toLowerCase());
+                            updateAtIndex(
+                              elItem,
+                              { bgColor: nextBg, bgDirty: true, bgSaved: changed },
+                              { key: "tagElementBgColor", value: { selector: elItem.selector, color: c || elItem.origBgColor || "" } }
+                            );
+                          }}
+                          label={`${elItem.classes?.[0] ? `.${elItem.classes[0]}` : `<${elItem.tag}>`} Background Color`}
+                          placeholder="BG"
+                        />
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {elItem.originalText ? (
+                  <input
+                    type="text"
+                    value={elItem.text ?? ""}
+                    onChange={(e) => {
+                      const nextTxt = e.target.value;
+                      updateAtIndex(
+                        elItem,
+                        { text: nextTxt },
+                        {
+                          key: "tagElementText",
+                          value: {
+                            selector: elItem.selector,
+                            prevText: elItem.text || elItem.originalText,
+                            text: nextTxt
+                          }
+                        }
+                      );
+                    }}
+                    placeholder={`Edit <${elItem.tag}> content...`}
+                    className="sb-control-input text-[11px] py-1 px-2"
+                  />
+                ) : null}
+              </div>
+            ))}
+
+            {filtered.length === 0 && (
+              <p className="text-[11px] text-muted-foreground text-center py-2">
+                No tags or classes match &ldquo;{filterText}&rdquo;.
+              </p>
+            )}
+          </div>
+
+          {filtered.length > 15 && !showAll && (
+            <button
+              type="button"
+              onClick={() => setShowAll(true)}
+              className="w-full py-1.5 rounded-lg bg-muted/50 hover:bg-muted text-[11px] font-semibold text-foreground cursor-pointer transition-colors"
+            >
+              Show all {filtered.length} tags &amp; classes
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }

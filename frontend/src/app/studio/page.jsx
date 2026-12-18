@@ -50,8 +50,9 @@ const AGENTS = [
 const STACK_LABELS = {
   "react-fastapi-postgresql": "React · Python (FastAPI) · PostgreSQL",
   "html-css-js": "HTML · CSS · JavaScript",
-  "vue-fastapi-postgresql": "React · Python (FastAPI) · PostgreSQL",
-  "angular-fastapi-postgresql": "React · Python (FastAPI) · PostgreSQL",
+  "hybrid-serverless-api": "HTML · CSS · JavaScript + API",
+  "vue-fastapi-postgresql": "Vue · Python (FastAPI) · PostgreSQL",
+  "angular-fastapi-postgresql": "Angular · Python (FastAPI) · PostgreSQL",
 };
 
 /* Image-upload suggestions per kind of site. First match wins (same order as before). */
@@ -1003,6 +1004,18 @@ export default function StudioPage() {
                   </div>
 
                   <div className="studio-subhead">
+                    <h3>Website framework</h3>
+                    <p>Review the suggested framework or choose a different one before continuing.</p>
+                    <select aria-label="Website framework" className="studio-framework-select" value={stack} onChange={(event) => {
+                      const updated = { ...plan, stack: event.target.value };
+                      setPlan(updated);
+                      buildStore.setPlan(updated);
+                      setBuildPrompt("");
+                    }}>
+                      {Object.entries(STACK_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                    </select>
+                  </div>
+                  <div className="studio-subhead">
                     <h3>Pages and sections</h3>
                     <p>Home is required. Switch pages on or off, or choose which sections each page includes.</p>
                   </div>
@@ -1340,7 +1353,17 @@ export default function StudioPage() {
                       </div>
                       <span className="studio-pill is-ready"><CheckCircle2 size={13} /> Ready to build</span>
                     </div>
-                    <p className="studio-hint">Click below to prepare your build specification and launch the AI agents immediately.</p>
+                    <label className="studio-hint" htmlFor="studio-framework">Website framework</label>
+                    <select id="studio-framework" className="studio-framework-select" value={stack} onChange={(event) => {
+                      const next = event.target.value;
+                      const updated = { ...plan, stack: next };
+                      setPlan(updated);
+                      buildStore.setPlan(updated);
+                      setBuildPrompt("");
+                    }}>
+                      {Object.entries(STACK_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                    </select>
+                    <p className="studio-hint">{stack === "html-css-js" ? "Static HTML, CSS and JavaScript. Server features require an external service." : "Full-stack frontend with FastAPI and PostgreSQL."}</p>
 
                     <div className="studio-brief-empty">
                       <Sparkles size={26} />

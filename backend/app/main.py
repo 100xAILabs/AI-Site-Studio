@@ -31,6 +31,7 @@ import logging
 import asyncio
 import uuid
 import re
+import time
 
 logger = logging.getLogger("app.main")
 
@@ -82,12 +83,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Application lifespan: startup → yield → shutdown."""
 
     # Startup
+    from app.core.persistent_logging import configure_persistent_logging
+    configure_persistent_logging()
 
-    await init_db()
-
-    from app.core.commerce_database import commerce_engine, init_commerce_db
-
-    await init_commerce_db()
+    try:
+        await init_db()
+        from app.core.commerce_database import commerce_engine, init_commerce_db
+        await init_commerce_db()
+    except Exception:
+        logger.exception("Database initialization failed during startup")
+        raise
 
     try:
 
@@ -485,8 +490,14 @@ def create_application() -> FastAPI:
             valid_id = str(uuid.uuid4())
         
         request.state.request_id = valid_id
+        started = time.monotonic()
         response = await call_next(request)
         response.headers["X-Request-ID"] = valid_id
+        elapsed = time.monotonic() - started
+        if elapsed >= 2 or response.status_code >= 500:
+            route = getattr(request.scope.get("route"), "path", "unmatched")
+            logger.warning("HTTP %s %s status=%s duration_ms=%.0f request_id=%s",
+                           request.method, route, response.status_code, elapsed * 1000, valid_id)
         return response
 
     @app.middleware("http")
@@ -661,9 +672,8 @@ def create_application() -> FastAPI:
 
     ) -> JSONResponse:
 
-        import traceback
-
-        print(f"[SERVER EXCEPTION] {traceback.format_exc()}", flush=True)
+        logger.error("Unhandled request exception request_id=%s", getattr(request.state, "request_id", "unknown"),
+                     exc_info=(type(exc), exc, exc.__traceback__))
 
         return JSONResponse(
 

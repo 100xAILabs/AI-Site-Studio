@@ -42,7 +42,7 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 6000) {
 
 export async function refreshSessionToken({ timeoutMs = 6000 } = {}) {
   if (!inFlightRefresh) {
-    inFlightRefresh = (async () => {
+    const refresh = async () => {
       try {
         const res = await fetchWithTimeout(
           `${API_BASE}/auth/refresh`,
@@ -60,10 +60,14 @@ export async function refreshSessionToken({ timeoutMs = 6000 } = {}) {
         return { ok: Boolean(nextToken), status: res.status, token: nextToken };
       } catch (_) {
         return { ok: false, status: 0, token: null };
-      } finally {
-        inFlightRefresh = null;
       }
-    })();
+    };
+    // Coordinate rotating refresh cookies across tabs where Web Locks is available.
+    const exchange = typeof navigator !== "undefined" && navigator.locks
+      ? navigator.locks.request("studio-session-refresh", refresh)
+      : refresh();
+    inFlightRefresh = exchange.catch(() => ({ ok: false, status: 0, token: null }))
+      .finally(() => { inFlightRefresh = null; });
   }
   return inFlightRefresh;
 }

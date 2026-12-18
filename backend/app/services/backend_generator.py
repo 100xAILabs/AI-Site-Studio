@@ -313,7 +313,7 @@ Stack selected:
   Backend framework : {backend_type}
   Database          : {db_type}
 
-User brief: {prompt[:8000]}
+User brief: {prompt}
 
 Site page plan:
 {json.dumps(plan.get("pages", []), ensure_ascii=False)[:3000]}
@@ -443,7 +443,7 @@ Architecture plan:
 {json.dumps(architecture, ensure_ascii=False, indent=2)[:10000]}
 
 User brief:
-{prompt[:3000]}
+{prompt}
 {resumption_directive}
 OUTPUT INSTRUCTIONS (CRITICAL — follow exactly):
 - Output EVERY required file listed in your instructions above.
@@ -562,7 +562,7 @@ File structure:
 Pages to generate (one src/pages/<Page>.tsx per page):"""
 
         pages_list = "\n".join(
-            f"  - {p.get('name', 'Page')} ({p.get('filename', 'index.html').replace('.html', '')}) — {p.get('purpose', '')[:120]}"
+            f"  - {p.get('name', 'Page')} ({p.get('filename', 'index.html').replace('.html', '')}) — {p.get('purpose', '')}; sections: {json.dumps(p.get('sections', []), ensure_ascii=False)}"
             for p in pages
         )
 
@@ -576,7 +576,7 @@ Pages to generate (one src/pages/<Page>.tsx per page):"""
             stripe_note = """
 STRIPE FRONTEND:
   - Use @stripe/stripe-js and @stripe/react-stripe-js.
-  - On checkout: call POST /api/stripe/create-checkout-session and redirect to returned URL.
+  - On checkout: call POST /api/payment/create-checkout-session and redirect to returned URL.
   - Add a /success and /cancel page for Stripe redirect.
 """
 
@@ -596,7 +596,7 @@ Image assets:
 {image_context[:10000]}
 
 User brief:
-{prompt[:3000]}
+{prompt}
 
 Authoritative identity answer (use name and role exactly as supplied):
 {owner_identity}
@@ -692,6 +692,9 @@ OUTPUT INSTRUCTIONS (CRITICAL — follow exactly):
                 )
                 sanitized = list(combined_fe.items())
 
+        paths = {path.replace("\\", "/") for path, _ in sanitized}
+        if "frontend/package.json" not in paths or not any(path.startswith("frontend/src/") and path.endswith((".tsx", ".jsx", ".ts", ".js", ".vue")) for path in paths):
+            raise RuntimeError(f"{frontend_type.title()} generation did not produce a complete application. Retry generation; a Dockerfile alone is not a website.")
         return sanitized
 
     # ------------------------------------------------------------------ #

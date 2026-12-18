@@ -12,6 +12,7 @@ import tempfile
 import asyncio
 import zipfile
 import logging
+import time
 import weakref
 import hashlib
 import hmac
@@ -171,8 +172,8 @@ class PreviewResponse(BaseModel):
 class ManualEditRequest(BaseModel):
     business_name: Optional[ShortStr] = None
     about: Optional[LongStr] = None
-    primary_color: ShortStr
-    secondary_color: ShortStr
+    primary_color: Optional[ShortStr] = None
+    secondary_color: Optional[ShortStr] = None
     contact_email: Optional[ShortStr] = None
     contact_phone: Optional[ShortStr] = None
     page: Optional[str] = None
@@ -185,6 +186,8 @@ class AIEditRequest(BaseModel):
     prompt: LongStr = Field(min_length=1, max_length=4000)
     model: Optional[ShortStr] = None
     active_page: Optional[ShortStr] = None
+    scope: Optional[ShortStr] = "all_pages"
+    plan: Optional[Dict[str, Any]] = None
 
 
 class SaveFileRequest(BaseModel):
@@ -1966,14 +1969,15 @@ async def get_live_preview_extracted_data(
             elif "purple" in c_lower or "violet" in c_lower: primary_color = "#8b5cf6"
             elif "amber" in c_lower or "orange" in c_lower: primary_color = "#d97706"
 
-    # Also detect real applied color directly from disk (local_project_manager)
-    try:
-        from app.core.local_project_manager import local_project_manager
-        proj_dir = local_project_manager.get_local_project_dir(template_id, version="latest")
-        if not proj_dir and template and template.slug:
-            proj_dir = local_project_manager.get_local_project_dir(template.slug, version="latest")
-        if proj_dir and os.path.isdir(str(proj_dir)):
-            for r, _, fs_list in os.walk(str(proj_dir)):
+    def _read_extracted_disk_sources(
+        proj_dir_str: Optional[str],
+        preview_dir_str: str,
+        target_page_clean_str: str,
+        zip_bytes: Optional[bytes],
+    ) -> tuple[str, str, dict[str, str]]:
+        detected_color = ""
+        if proj_dir_str and os.path.isdir(proj_dir_str):
+            for r, _, fs_list in os.walk(proj_dir_str):
                 for fn in fs_list:
                     if fn.endswith(".css"):
                         try:
@@ -1983,14 +1987,109 @@ async def get_live_preview_extracted_data(
                                 if not _m:
                                     _m = re.search(r'--(?:c-primary|color-primary|primary|theme-color):\s*(#[a-fA-F0-9]{3,8})', _snippet)
                                 if _m:
-                                    primary_color = _m.group(1).strip()
+                                    detected_color = _m.group(1).strip()
                                     break
                         except Exception:
                             pass
-                if primary_color and primary_color != "#4f46e5":
+                if detected_color and detected_color != "#4f46e5":
                     break
+
+        extracted_content = ""
+        if os.path.exists(preview_dir_str):
+            candidates = []
+            for root, dirs, files in os.walk(preview_dir_str):
+                dirs[:] = [d for d in dirs if d not in ["node_modules", ".git", "dist", "build", ".output", "__MACOSX", ".venv", "vendor"]]
+                for f in files:
+                    ext = os.path.splitext(f)[1].lower()
+                    if ext in [".html", ".jsx", ".tsx", ".vue"]:
+                        candidates.append(os.path.join(root, f))
+
+            main_f = None
+            if target_page_clean_str:
+                for c in candidates:
+                    base_c = os.path.basename(c).lower()
+                    if base_c == target_page_clean_str or os.path.splitext(base_c)[0] == os.path.splitext(target_page_clean_str)[0]:
+                        main_f = c
+                        break
+            else:
+                for c in candidates:
+                    if os.path.basename(c).lower() == "index.html":
+                        main_f = c
+                        break
+                if not main_f:
+                    for c in candidates:
+                        if c.endswith(".html"):
+                            main_f = c
+                            break
+                if not main_f and candidates:
+                    main_f = candidates[0]
+
+            if main_f and os.path.exists(main_f):
+                try:
+                    with open(main_f, "r", encoding="utf-8", errors="ignore") as f:
+                        extracted_content = f.read()
+                except Exception as e_rf:
+                    logger.warning(f"Failed to read preview file {main_f}: {e_rf}")
+
+        sources: dict[str, str] = {}
+        if zip_bytes:
+            if zipfile.is_zipfile(io.BytesIO(zip_bytes)):
+                with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as z_in:
+                    for n in z_in.namelist():
+                        is_build = any(d in n.replace("\\", "/").split("/") for d in ["node_modules", "dist", "build", "out", ".output", "__MACOSX"])
+                        is_src = n.endswith((".html", ".jsx", ".tsx", ".vue", ".js", ".ts", ".css"))
+                        if is_src and not is_build:
+                            try:
+                                sources[n] = z_in.read(n).decode("utf-8", errors="ignore")
+                            except Exception:
+                                pass
+                    if not extracted_content:
+                        matched_key = None
+                        if target_page_clean_str:
+                            for k in sources:
+                                base_k = os.path.basename(k).lower()
+                                if base_k == target_page_clean_str or os.path.splitext(base_k)[0] == os.path.splitext(target_page_clean_str)[0]:
+                                    matched_key = k
+                                    break
+                        if matched_key:
+                            extracted_content = sources[matched_key]
+                        else:
+                            html_keys = [n for n in sources if n.endswith("index.html") or (n.endswith(".html") and "__MACOSX" not in n)]
+                            jsx_keys = [n for n in sources if n.endswith(("App.jsx", "App.tsx"))]
+                            if html_keys:
+                                extracted_content = sources[html_keys[0]]
+                            elif jsx_keys:
+                                extracted_content = sources[jsx_keys[0]]
+                            elif sources:
+                                extracted_content = next(iter(sources.values()))
+            else:
+                extracted_content = zip_bytes.decode("utf-8", errors="ignore")
+
+        if not sources and os.path.exists(preview_dir_str):
+            for root, dirs, files in os.walk(preview_dir_str):
+                dirs[:] = [d for d in dirs if d not in ["node_modules", ".git", "dist", "build", ".output", "__MACOSX", ".venv", "vendor"]]
+                for f in files:
+                    ext = os.path.splitext(f)[1].lower()
+                    if ext in [".html", ".jsx", ".tsx", ".vue", ".js", ".ts", ".css"]:
+                        fpath = os.path.join(root, f)
+                        try:
+                            with open(fpath, "r", encoding="utf-8", errors="ignore") as fh:
+                                sources[fpath] = fh.read()
+                        except Exception:
+                            pass
+
+        return detected_color, extracted_content, sources
+
+    proj_dir_str = None
+    try:
+        from app.core.local_project_manager import local_project_manager
+        proj_dir = local_project_manager.get_local_project_dir(template_id, version="latest")
+        if not proj_dir and template and template.slug:
+            proj_dir = local_project_manager.get_local_project_dir(template.slug, version="latest")
+        if proj_dir:
+            proj_dir_str = str(proj_dir)
     except Exception as _ce:
-        logger.debug(f"Could not read local CSS theme color: {_ce}")
+        logger.debug(f"Could not resolve local project dir: {_ce}")
 
     preview_dir = os.path.join(tempfile.gettempdir(), "ai_site_studio", "live_previews", str(template_id))
     if not os.path.isdir(preview_dir) and template:
@@ -2005,47 +2104,8 @@ async def get_live_preview_extracted_data(
     if not template and not os.path.isdir(preview_dir):
         raise HTTPException(status_code=404, detail="Template not found")
 
-    # Read content from preview_dir first (if already extracted/running), else fallback to stored ZIP
-    content = ""
     target_page_clean = os.path.basename(page).lower() if page else ""
-    if os.path.exists(preview_dir):
-        candidates = []
-        for root, dirs, files in os.walk(preview_dir):
-            dirs[:] = [d for d in dirs if d not in ["node_modules", ".git", "dist", "build", ".output", "__MACOSX", ".venv", "vendor"]]
-            for f in files:
-                ext = os.path.splitext(f)[1].lower()
-                if ext in [".html", ".jsx", ".tsx", ".vue"]:
-                    candidates.append(os.path.join(root, f))
-        
-        main_f = None
-        if target_page_clean:
-            for c in candidates:
-                base_c = os.path.basename(c).lower()
-                if base_c == target_page_clean or os.path.splitext(base_c)[0] == os.path.splitext(target_page_clean)[0]:
-                    main_f = c
-                    break
-        else:
-            for c in candidates:
-                if os.path.basename(c).lower() == "index.html":
-                    main_f = c
-                    break
-            if not main_f:
-                for c in candidates:
-                    if c.endswith(".html"):
-                        main_f = c
-                        break
-            if not main_f and candidates:
-                main_f = candidates[0]
-            
-        if main_f and os.path.exists(main_f):
-            try:
-                with open(main_f, "r", encoding="utf-8", errors="ignore") as f:
-                    content = f.read()
-            except Exception as e_rf:
-                logger.warning(f"Failed to read preview file {main_f}: {e_rf}")
-
-    # Collect ALL source files from DB stored file (HTML + JSX/TSX)
-    all_source_files = {}  # filename -> content string
+    raw_zip_bytes = None
     download_assets = (template.download_assets if template else {}) or {}
     zip_url = download_assets.get("zip")
     if zip_url:
@@ -2055,56 +2115,17 @@ async def get_live_preview_extracted_data(
             sf_res = await db.execute(select(StoredFile).where(StoredFile.id == file_id))
             stored_file = sf_res.scalar_one_or_none()
             if stored_file and stored_file.data:
-                if zipfile.is_zipfile(io.BytesIO(stored_file.data)):
-                    with zipfile.ZipFile(io.BytesIO(stored_file.data), "r") as z_in:
-                        namelist = z_in.namelist()
-                        for n in namelist:
-                            is_build = any(d in n.replace("\\", "/").split("/")
-                                           for d in ["node_modules", "dist", "build", "out", ".output", "__MACOSX"])
-                            is_src = (n.endswith(".html") or n.endswith(".jsx") or
-                                      n.endswith(".tsx") or n.endswith(".vue") or
-                                      n.endswith(".js") or n.endswith(".ts"))
-                            if is_src and not is_build:
-                                try:
-                                    all_source_files[n] = z_in.read(n).decode("utf-8", errors="ignore")
-                                except Exception:
-                                    pass
-                        if not content:
-                            matched_key = None
-                            if target_page_clean:
-                                for k in all_source_files:
-                                    base_k = os.path.basename(k).lower()
-                                    if base_k == target_page_clean or os.path.splitext(base_k)[0] == os.path.splitext(target_page_clean)[0]:
-                                        matched_key = k
-                                        break
-                            if matched_key:
-                                content = all_source_files[matched_key]
-                            else:
-                                html_keys = [n for n in all_source_files if n.endswith("index.html") or
-                                             (n.endswith(".html") and "__MACOSX" not in n)]
-                                jsx_keys = [n for n in all_source_files if (n.endswith("App.jsx") or n.endswith("App.tsx"))]
-                                if html_keys:
-                                    content = all_source_files[html_keys[0]]
-                                elif jsx_keys:
-                                    content = all_source_files[jsx_keys[0]]
-                                elif all_source_files:
-                                    content = next(iter(all_source_files.values()))
-                else:
-                    content = stored_file.data.decode("utf-8", errors="ignore")
+                raw_zip_bytes = stored_file.data
 
-    # Also collect files from already-extracted preview_dir (for JSX builds)
-    if not all_source_files and os.path.exists(preview_dir):
-        for root, dirs, files in os.walk(preview_dir):
-            dirs[:] = [d for d in dirs if d not in ["node_modules", ".git", "dist", "build", ".output", "__MACOSX", ".venv", "vendor"]]
-            for f in files:
-                ext = os.path.splitext(f)[1].lower()
-                if ext in [".html", ".jsx", ".tsx", ".vue", ".js", ".ts"]:
-                    fpath = os.path.join(root, f)
-                    try:
-                        with open(fpath, "r", encoding="utf-8", errors="ignore") as fh:
-                            all_source_files[fpath] = fh.read()
-                    except Exception:
-                        pass
+    detected_color, content, all_source_files = await asyncio.to_thread(
+        _read_extracted_disk_sources,
+        proj_dir_str,
+        preview_dir,
+        target_page_clean,
+        raw_zip_bytes,
+    )
+    if detected_color:
+        primary_color = detected_color
 
     from bs4 import BeautifulSoup
 
@@ -2552,6 +2573,297 @@ async def get_live_preview_extracted_data(
     sections_list = []
     seen_ids = set()
 
+    saved_selector_colors: dict[str, dict[str, str]] = {}
+    saved_section_color_meta: dict[str, dict[str, str]] = {}
+    custom_style_el = soup.find("style", id="studio-custom-colors")
+    if custom_style_el and custom_style_el.string:
+        raw_style_txt = custom_style_el.string
+        meta_m = re.search(r"/\*\s*\[studio-color-meta\]\s*(\{[\s\S]*?\})\s*\[/studio-color-meta\]\s*\*/", raw_style_txt)
+        if meta_m:
+            try:
+                parsed_meta = json.loads(meta_m.group(1))
+                if isinstance(parsed_meta, dict):
+                    saved_section_color_meta = parsed_meta
+            except Exception:
+                saved_section_color_meta = {}
+        for rule_line in raw_style_txt.splitlines():
+            rm = re.match(r"^\s*([^{}]+?)\s*\{\s*(color|background-color)\s*:\s*(#[0-9a-fA-F]{3,8})\s*!important;\s*\}", rule_line)
+            if rm:
+                sel_key = rm.group(1).strip()
+                prop_key = "bgColor" if rm.group(2) == "background-color" else "color"
+                saved_selector_colors.setdefault(sel_key, {})[prop_key] = rm.group(3)
+
+    _SKIP_TAG_NAMES = {
+        "svg", "path", "circle", "rect", "polygon", "polyline", "line", "g", "defs",
+        "clippath", "use", "script", "style", "noscript", "meta", "link", "br", "hr",
+        "source", "track", "lineargradient", "stop",
+    }
+    _CONTENT_TAG_NAMES = {
+        "h1", "h2", "h3", "h4", "h5", "h6", "p", "span", "a", "button",
+        "li", "label", "strong", "em", "small", "blockquote", "td", "th",
+    }
+    _BLOCK_CONTAINER_NAMES = {"div", "section", "article", "ul", "ol", "table", "form", "header", "footer", "nav"}
+
+    def _clean_css_tok(tok: str) -> str:
+        return re.sub(r"[^a-zA-Z0-9_-]", "", str(tok or "").strip())
+
+    def _resolve_css_color(raw_val: str, css_vars: dict[str, str]) -> str:
+        val = (raw_val or "").strip()
+        if not val:
+            return ""
+        # Strip !important suffix
+        val = re.sub(r"\s*!important\s*$", "", val, flags=re.I).strip()
+        for _ in range(3):
+            vm = re.search(r"var\(\s*(--[a-zA-Z0-9_-]+)(?:\s*,\s*([^)]+))?\s*\)", val)
+            if not vm:
+                break
+            rep = css_vars.get(vm.group(1).lower()) or (vm.group(2) or "").strip()
+            if not rep:
+                break
+            val = val[:vm.start()] + rep + val[vm.end():]
+        vl = val.lower().strip()
+        if not vl or vl in {"transparent", "inherit", "initial", "unset", "none", "currentcolor"} or "gradient(" in vl:
+            return ""
+        hm = re.search(r"#([0-9a-fA-F]{3,8})\b", val)
+        if hm:
+            hx = hm.group(1)
+            if len(hx) == 3:
+                hx = "".join(c * 2 for c in hx)
+            elif len(hx) == 8 and hx.lower().endswith("00"):
+                return ""
+            return f"#{hx[:6].upper()}"
+        rm = re.search(r"rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*[,/]\s*([0-9.]+%?))?\s*\)", vl)
+        if rm:
+            alpha = rm.group(4)
+            if alpha is not None:
+                a_num = float(alpha.rstrip("%")) / 100.0 if alpha.endswith("%") else float(alpha)
+                if a_num <= 0.01:
+                    return ""
+            r_c, g_c, b_c = min(255, int(rm.group(1))), min(255, int(rm.group(2))), min(255, int(rm.group(3)))
+            return f"#{r_c:02X}{g_c:02X}{b_c:02X}"
+        return ""
+
+    def _build_css_color_lookup() -> dict[str, dict[str, str]]:
+        # Collect CSS chunks in stylesheet link order + inline <style> tags (excluding studio-custom-colors)
+        css_chunks: list[str] = []
+        norm_css_map: dict[str, str] = {}
+        for fn, fc in (all_source_files or {}).items():
+            if fn.lower().endswith(".css"):
+                norm_fn = fn.replace("\\", "/").lstrip("./").lower()
+                norm_css_map[norm_fn] = fc
+        used_css: set[str] = set()
+        for lnk in soup.find_all("link"):
+            rel_vals = [str(r).lower() for r in (lnk.get("rel") or [])]
+            href = (lnk.get("href") or "").split("?")[0].split("#")[0].replace("\\", "/").lstrip("./").lower()
+            if ("stylesheet" in rel_vals or href.endswith(".css")) and href:
+                matched_fn = next(
+                    (k for k in norm_css_map if k == href or k.endswith("/" + href) or os.path.basename(k) == os.path.basename(href)),
+                    None,
+                )
+                if matched_fn and matched_fn not in used_css:
+                    css_chunks.append(norm_css_map[matched_fn])
+                    used_css.add(matched_fn)
+        for k, fc in norm_css_map.items():
+            if k not in used_css:
+                css_chunks.append(fc)
+        for st_el in soup.find_all("style"):
+            if st_el.get("id") == "studio-custom-colors":
+                continue
+            if st_el.string:
+                css_chunks.append(st_el.string)
+
+        combined_css = "\n".join(css_chunks)
+        if not combined_css.strip():
+            return {}
+        # Strip CSS comments safely in O(N)
+        combined_css = re.sub(r"/\*[\s\S]*?\*/", " ", combined_css)
+
+        css_vars: dict[str, str] = {}
+        for vm in re.finditer(r"(--[a-zA-Z0-9_-]+)\s*:\s*([^;}{]+);", combined_css):
+            css_vars[vm.group(1).lower()] = vm.group(2).strip()
+
+        lookup: dict[str, dict[str, str]] = {}
+        # Linear brace walk: fast O(N) rule extraction without backtracking
+        pos = 0
+        n_len = len(combined_css)
+        while pos < n_len:
+            open_idx = combined_css.find("{", pos)
+            if open_idx == -1:
+                break
+            sel_raw = combined_css[pos:open_idx].strip()
+            depth = 1
+            cur = open_idx + 1
+            while cur < n_len and depth > 0:
+                ch = combined_css[cur]
+                if ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                cur += 1
+            pos = cur
+            if not sel_raw or sel_raw.startswith("@"):
+                continue
+            body_raw = combined_css[open_idx + 1:cur - 1]
+            rule_fg = ""
+            rule_bg = ""
+            for decl in body_raw.split(";"):
+                if ":" not in decl:
+                    continue
+                prop, val = decl.split(":", 1)
+                p_low = prop.strip().lower()
+                if p_low == "color":
+                    resolved = _resolve_css_color(val, css_vars)
+                    if resolved:
+                        rule_fg = resolved
+                elif p_low in ("background-color", "background"):
+                    resolved = _resolve_css_color(val, css_vars)
+                    if resolved:
+                        rule_bg = resolved
+            if not rule_fg and not rule_bg:
+                continue
+            for single_sel in sel_raw.split(","):
+                s_clean = single_sel.strip()
+                if not s_clean or ":" in s_clean:
+                    continue
+                # Index the rightmost simple selector token (e.g. ".hero-eyebrow", "h1.hero-title", ".header", "#hero")
+                last_part = re.split(r"[\s>+~]+", s_clean)[-1].strip()
+                if last_part:
+                    rec = lookup.setdefault(last_part, {})
+                    if rule_fg:
+                        rec["color"] = rule_fg
+                    if rule_bg:
+                        rec["bgColor"] = rule_bg
+        return lookup
+
+    css_class_color_lookup = _build_css_color_lookup()
+
+    def _parse_inline_style_colors(style_str: str) -> dict[str, str]:
+        out: dict[str, str] = {}
+        if not style_str:
+            return out
+        for decl in str(style_str).split(";"):
+            if ":" not in decl:
+                continue
+            prop, val = decl.split(":", 1)
+            p_low = prop.strip().lower()
+            if p_low == "color":
+                rc = _resolve_css_color(val, {})
+                if rc:
+                    out["color"] = rc
+            elif p_low in ("background-color", "background"):
+                rc = _resolve_css_color(val, {})
+                if rc:
+                    out["bgColor"] = rc
+        return out
+
+    def _extract_tag_elements(container, sec_id: str, max_items: int = 60) -> list[dict]:
+        if not container:
+            return []
+        if sec_id == "navbar":
+            scope_parts = ["nav", "header"]
+        elif sec_id == "footer":
+            scope_parts = ["footer"]
+        elif container.get("id"):
+            cid_clean = _clean_css_tok(container.get("id"))
+            scope_parts = [f"#{cid_clean}"] if cid_clean else [f"#{sec_id}"]
+        elif container.get("class"):
+            first_c = _clean_css_tok(container.get("class")[0])
+            scope_parts = [f".{first_c}"] if first_c else [f".{sec_id}"]
+        else:
+            scope_parts = [f"#{sec_id}", f".{sec_id}"]
+
+        items: list[dict] = []
+        seen_sig: set[tuple] = set()
+        candidates = [container] + list(container.find_all(True))
+        for el in candidates:
+            if len(items) >= max_items:
+                break
+            t_name = (el.name or "").lower()
+            if not t_name or t_name in _SKIP_TAG_NAMES:
+                continue
+            raw_classes = el.get("class") or []
+            classes = [c for c in (_clean_css_tok(rc) for rc in raw_classes) if c]
+            el_id = _clean_css_tok(el.get("id") or "")
+            if not classes and not el_id and t_name not in _CONTENT_TAG_NAMES:
+                continue
+
+            has_block_children = any((ch.name or "").lower() in _BLOCK_CONTAINER_NAMES for ch in el.find_all(True))
+            has_child_content = t_name in _BLOCK_CONTAINER_NAMES and any(
+                (ch.name or "").lower() in _CONTENT_TAG_NAMES for ch in el.find_all(True)
+            )
+            raw_txt = clean_text(el.get_text())
+            editable_txt = raw_txt if (not has_block_children and not has_child_content and 0 < len(raw_txt) <= 220) else ""
+
+            if el is container:
+                if el_id:
+                    full_selector = f"{t_name}#{el_id}"
+                elif classes:
+                    full_selector = f"{t_name}.{'.'.join(classes[:3])}"
+                else:
+                    full_selector = t_name
+            else:
+                if el_id:
+                    el_sel = f"{t_name}#{el_id}"
+                elif classes:
+                    el_sel = f"{t_name}.{'.'.join(classes[:3])}"
+                else:
+                    el_sel = t_name
+                full_selector = ", ".join(f"{sp} {el_sel}" for sp in scope_parts)
+
+            # Resolve real colors from CSS rules -> inline style -> saved overrides
+            css_cols: dict[str, str] = {}
+            for k_cand in ([f".{c}" for c in classes] + [f"{t_name}.{c}" for c in classes] + ([f"#{el_id}", f"{t_name}#{el_id}"] if el_id else [])):
+                matched_css = css_class_color_lookup.get(k_cand)
+                if matched_css:
+                    css_cols.update(matched_css)
+            inline_cols = _parse_inline_style_colors(el.get("style") or "")
+            css_cols.update(inline_cols)
+            saved_cols = saved_selector_colors.get(full_selector, {})
+
+            orig_fg = css_cols.get("color", "")
+            orig_bg = css_cols.get("bgColor", "")
+            final_fg = saved_cols.get("color") or orig_fg
+            final_bg = saved_cols.get("bgColor") or orig_bg
+            has_fg = bool(final_fg)
+            has_bg = bool(final_bg)
+
+            # Keep elements that define a class/tag color, saved override, or editable leaf text;
+            # skip empty layout/animation wrappers like .container or .fade-in-up with no color and no text.
+            if not has_fg and not has_bg and not editable_txt:
+                continue
+
+            sig = (t_name, tuple(classes), el_id, editable_txt.lower(), full_selector)
+            if sig in seen_sig:
+                continue
+            seen_sig.add(sig)
+
+            entry: dict = {
+                "id": f"tag_{len(items) + 1}",
+                "tag": t_name,
+                "classes": classes,
+                "className": " ".join(classes),
+                "elId": el_id,
+                "selector": full_selector,
+                "text": editable_txt,
+                "originalText": editable_txt,
+                "hasColor": has_fg,
+                "hasBgColor": has_bg,
+            }
+            if orig_fg:
+                entry["origColor"] = orig_fg
+            if orig_bg:
+                entry["origBgColor"] = orig_bg
+            if final_fg:
+                entry["color"] = final_fg
+            if final_bg:
+                entry["bgColor"] = final_bg
+            if saved_cols.get("color"):
+                entry["colorSaved"] = True
+            if saved_cols.get("bgColor"):
+                entry["bgSaved"] = True
+            items.append(entry)
+        return items
+
     # 2. Navigation Header
     nav_el = soup.find("nav") or soup.find("header")
     if nav_el or "<nav" in content.lower() or "logo" in content.lower():
@@ -2568,13 +2880,15 @@ async def get_live_preview_extracted_data(
         if not nav_link_list:
             nav_link_list = ["Home", "About", "Services", "Contact"]
 
+        tag_els_nav = _extract_tag_elements(nav_el, "navbar") if nav_el else []
         sections["navbar"] = {
             "brandName": brand_name,
             "logoText": re.sub(r"[^A-Z0-9]", "", brand_name.upper())[:7] or "BRAND",
             "navLinks": nav_link_list,     # unlimited array, all links from template
             "ctaText": btn_text or "Get Started",
             "stickyGlass": True,
-            "themeColor": primary_color
+            "themeColor": primary_color,
+            "tagElements": tag_els_nav,
         }
         sections_list.append({
             "id": "navbar",
@@ -2597,13 +2911,15 @@ async def get_live_preview_extracted_data(
         h1_val = clean_text(hero_h1.get_text()) if hero_h1 else brand_name
         h2_val = clean_text(hero_h2.get_text()) if hero_h2 else (clean_text(hero_p.get_text()) if hero_p else "")
         cta_val = clean_text(hero_cta.get_text()) if hero_cta else "Explore More"
+        tag_els_hero = _extract_tag_elements(hero_el, "hero") if hero_el else []
         sections["hero"] = {
             "title": h1_val,
             "headline": h1_val,
             "subheadline": h2_val,
             "description": h2_val,
             "primaryCta": cta_val,
-            "themeColor": primary_color
+            "themeColor": primary_color,
+            "tagElements": tag_els_hero,
         }
         sections_list.append({
             "id": "hero",
@@ -3068,6 +3384,10 @@ async def get_live_preview_extracted_data(
         if text_items:
             sec_data["textItems"] = text_items
 
+        tag_elements = _extract_tag_elements(s, s_id)
+        if tag_elements:
+            sec_data["tagElements"] = tag_elements
+
         sections[s_id] = sec_data
         sections_list.append({
             "id": s_id,
@@ -3083,11 +3403,13 @@ async def get_live_preview_extracted_data(
     f_text = clean_text(footer_el.get_text()) if footer_el else ""
     c_match = re.search(r'(?:©|\(c\)|copyright)\s*\d{4}[^.\n]*', f_text, re.I)
     copyright_text = c_match.group(0) if c_match else f"© 2026 {brand_name}. All rights reserved."
+    tag_els_footer = _extract_tag_elements(footer_el, "footer") if footer_el else []
     sections["footer"] = {
         "brandName": brand_name,
         "tagline": "All rights reserved.",
         "copyright": copyright_text,
-        "themeColor": primary_color
+        "themeColor": primary_color,
+        "tagElements": tag_els_footer,
     }
     sections_list.append({
         "id": "footer",
@@ -3097,6 +3419,13 @@ async def get_live_preview_extracted_data(
         "desc": "Site footer with brand signature, legal copyright, and navigation links",
         "targetSection": "footer"
     })
+
+    if saved_section_color_meta:
+        for s_key, s_cols in saved_section_color_meta.items():
+            if s_key in sections and isinstance(s_cols, dict):
+                for ck, cv in s_cols.items():
+                    if isinstance(cv, str) and re.fullmatch(r"#[0-9a-fA-F]{3,8}", cv.strip()):
+                        sections[s_key][ck] = cv.strip()
 
     # Master Brand
     contact_sec = next((s for s in sections.values() if s.get("hasForm")), {})
@@ -3157,17 +3486,23 @@ async def get_live_preview_extracted_data(
 @router.post("/live/{template_id}/fork-draft")
 async def fork_live_preview_draft(
     template_id: str,
+    fresh: bool = Query(default=False),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
     """
     Creates an isolated copy of a marketplace template in the user's private drafts/projects.
     Ensures the original marketplace template remains 100% pristine and untouched.
+    When fresh=True on a non-draft or explicit duplicate, creates a brand-new draft copy.
     """
     template = await TemplateRepository(db).get_by_id_or_slug(template_id)
     if not template or not await _can_customize_template(db, current_user, template):
         raise HTTPException(status_code=404, detail="Template not found")
-    draft = await _editable_draft(db, current_user, template)
+    if fresh:
+        from app.services.template_service import create_or_get_buyer_draft_copy
+        draft = await create_or_get_buyer_draft_copy(db, current_user.id, template, force_new=True)
+    else:
+        draft = await _editable_draft(db, current_user, template)
     await db.commit()
     return {
         "status": "success", "template_id": str(draft.id), "draft_id": str(draft.id),
@@ -3438,39 +3773,44 @@ async def save_preview_file(
     remaining_tokens = await check_and_deduct_tokens(current_user, db, cost=token_cost, operation_name="code_edit")
 
     preview_dir = os.path.join(tempfile.gettempdir(), "ai_site_studio", "live_previews", str(template.id))
-    os.makedirs(preview_dir, exist_ok=True)
     file_disk_path = os.path.join(preview_dir, clean_p)
-    os.makedirs(os.path.dirname(file_disk_path), exist_ok=True)
 
-    # 1. Write updated content to disk in preview_dir
-    with open(file_disk_path, "w", encoding="utf-8") as f:
-        f.write(body.content)
+    download_assets = template.download_assets or {}
+    zip_url = download_assets.get("zip")
+    archive_data = None
+    if zip_url:
+        match = re.search(r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})", str(zip_url))
+        if match:
+            archive_data = await _archive_bytes(db, uuid.UUID(match.group(1)))
 
-    # 2. Persist to local_project_manager
-    try:
-        local_project_manager.save_project_revision(
-            template_id=template.id,
-            files={clean_p: body.content},
-            instruction=f"Direct code editor update: {clean_p}",
-            slug=template.slug
-        )
-    except Exception as e_lp:
-        logger.warning(f"Failed to save revision to local_project_manager: {e_lp}")
+    def _sync_save_file_and_rebuild_zip() -> bytes:
+        os.makedirs(preview_dir, exist_ok=True)
+        os.makedirs(os.path.dirname(file_disk_path), exist_ok=True)
+        with open(file_disk_path, "w", encoding="utf-8") as f:
+            f.write(body.content)
 
-    # 3. Update StoredFile ZIP in DB so it is permanently preserved
-    try:
-        download_assets = template.download_assets or {}
-        zip_url = download_assets.get("zip")
-        archive_data = None
-        if zip_url:
-            match = re.search(r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})", str(zip_url))
-            if match:
-                archive_data = await _archive_bytes(db, uuid.UUID(match.group(1)))
+        try:
+            patched = local_project_manager.patch_project_files(
+                template_id=template.id,
+                changed_files={clean_p: body.content},
+                instruction=f"Direct code editor update: {clean_p}",
+                slug=template.slug or "",
+                create_revision=not body.is_auto_save,
+            )
+            if patched is None:
+                local_project_manager.save_project_revision(
+                    template_id=template.id,
+                    files={clean_p: body.content},
+                    instruction=f"Direct code editor update: {clean_p}",
+                    slug=template.slug or "",
+                )
+        except Exception as e_lp:
+            logger.warning(f"Failed to save revision to local_project_manager: {e_lp}")
 
         in_mem = io.BytesIO()
         if archive_data:
             with zipfile.ZipFile(io.BytesIO(archive_data), "r") as zin:
-                with zipfile.ZipFile(in_mem, "w", zipfile.ZIP_DEFLATED) as zout:
+                with zipfile.ZipFile(in_mem, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as zout:
                     replaced_any = False
                     for item in zin.infolist():
                         norm_item = os.path.normpath(item.filename).replace("\\", "/")
@@ -3478,11 +3818,16 @@ async def save_preview_file(
                             zout.writestr(item, body.content.encode("utf-8"))
                             replaced_any = True
                         else:
-                            zout.writestr(item, zin.read(item.filename))
+                            raw_bytes = zin.read(item.filename)
+                            ext = os.path.splitext(norm_item.lower())[1]
+                            if ext in _COMPRESSED_MEDIA_EXTS:
+                                zout.writestr(item.filename, raw_bytes, compress_type=zipfile.ZIP_STORED)
+                            else:
+                                zout.writestr(item, raw_bytes)
                     if not replaced_any:
                         zout.writestr(clean_p, body.content.encode("utf-8"))
         else:
-            with zipfile.ZipFile(in_mem, "w", zipfile.ZIP_DEFLATED) as zout:
+            with zipfile.ZipFile(in_mem, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as zout:
                 for root, _, files in os.walk(preview_dir):
                     if any(d in root.replace("\\", "/").split("/") for d in ["node_modules", ".git", "dist", "build"]):
                         continue
@@ -3491,18 +3836,19 @@ async def save_preview_file(
                         rel_zip = os.path.relpath(fp, preview_dir).replace("\\", "/")
                         zout.write(fp, rel_zip)
 
-        new_zip_bytes = in_mem.getvalue()
+        for b_dir in ["dist", "build", ".output", "out"]:
+            b_p = os.path.join(preview_dir, b_dir)
+            if os.path.exists(b_p):
+                shutil.rmtree(b_p, ignore_errors=True)
+        return in_mem.getvalue()
+
+    try:
+        new_zip_bytes = await asyncio.to_thread(_sync_save_file_and_rebuild_zip)
         await _save_private_archive(db, template, new_zip_bytes)
         await db.commit()
     except Exception as e_zip:
         await db.rollback()
         raise HTTPException(status_code=500, detail="Could not save the edited source.") from e_zip
-
-    # 4. Clear any stale build / dist caches
-    for b_dir in ["dist", "build", ".output", "out"]:
-        b_p = os.path.join(preview_dir, b_dir)
-        if os.path.exists(b_p):
-            shutil.rmtree(b_p, ignore_errors=True)
 
     return {
         "status": "success",
@@ -3627,7 +3973,17 @@ def _sync_edited_preview_dir_fast(
     for u_name in updated_filenames:
         if u_name not in files_dict:
             continue
-        target_disk_path = _safe_contained_file(root_resolved, u_name.replace("\\", "/").lstrip("/"))
+        norm_rel = u_name.replace("\\", "/").lstrip("/")
+        target_disk_path = _safe_contained_file(root_resolved, norm_rel)
+        # serve_live_preview flattens a single wrapper directory on disk (e.g. site/about.html -> about.html).
+        # If the flattened path already exists on disk while the prefixed folder does not, patch the flattened file.
+        if "/" in norm_rel:
+            stripped_rel = norm_rel.split("/", 1)[1]
+            stripped_path = _safe_contained_file(root_resolved, stripped_rel)
+            if stripped_path is not None and stripped_path.exists() and (
+                target_disk_path is None or not target_disk_path.exists()
+            ):
+                target_disk_path = stripped_path
         if target_disk_path is None:
             continue
         try:
@@ -3689,6 +4045,10 @@ def _sync_edited_local_project_fast(
         _flatten_single_wrapper_dir(str(latest_dir))
 
 
+_manual_save_slots = asyncio.Semaphore(1)
+_save_logger = logging.getLogger("app.editor_save")
+
+
 @router.post("/live/{template_id}/edit-manual")
 async def edit_live_preview_manual(
     template_id: str,
@@ -3696,6 +4056,30 @@ async def edit_live_preview_manual(
     raw_request: Request,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
+):
+    # Bound concurrent archive rebuilds so saves cannot pile up in memory.
+    try:
+        await asyncio.wait_for(_manual_save_slots.acquire(), timeout=2)
+    except asyncio.TimeoutError:
+        raise HTTPException(status_code=503, detail="The editor is busy saving another project. Please retry.",
+                            headers={"Retry-After": "3"})
+    started = time.monotonic()
+    _save_logger.info("Editor save started template=%s autosave=%s", template_id, request.is_auto_save)
+    try:
+        result = await _edit_live_preview_manual(template_id, request, raw_request, current_user, db)
+        _save_logger.info("Editor save completed template=%s duration_ms=%.0f",
+                          template_id, (time.monotonic() - started) * 1000)
+        return result
+    except Exception:
+        _save_logger.warning("Editor save failed template=%s duration_ms=%.0f",
+                             template_id, (time.monotonic() - started) * 1000, exc_info=True)
+        raise
+    finally:
+        _manual_save_slots.release()
+
+
+async def _edit_live_preview_manual(
+    template_id: str, request: ManualEditRequest, raw_request: Request, current_user: User, db: AsyncSession
 ):
     import zipfile
     import io
@@ -3728,7 +4112,12 @@ async def edit_live_preview_manual(
     if not match:
         raise HTTPException(status_code=400, detail="External/Invalid zip storage format")
     file_id = uuid.UUID(match.group(1))
-        
+
+    from sqlalchemy import func
+    from app.services.editor_safety import MAX_ARCHIVE_BYTES, validate_editor_archive
+    archive_size = await db.scalar(select(func.length(StoredFile.data)).where(StoredFile.id == file_id))
+    if archive_size is not None and archive_size > MAX_ARCHIVE_BYTES:
+        raise HTTPException(status_code=413, detail="Project archive exceeds the 64 MB editor limit.")
     result = await db.execute(select(StoredFile).where(StoredFile.id == file_id))
     stored_file = result.scalar_one_or_none()
     if not stored_file:
@@ -3740,6 +4129,13 @@ async def edit_live_preview_manual(
         if not stored_file_data:
             raise HTTPException(status_code=404, detail="Source template archive data not found")
         zip_data = stored_file_data[0]
+
+    try:
+        await asyncio.to_thread(validate_editor_archive, zip_data)
+    except zipfile.BadZipFile as exc:
+        raise HTTPException(status_code=400, detail="Project archive is invalid.") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
     
     # 1. Read all editable files in the ZIP (HTML, JS, JSX, CSS) off the event loop
     files_dict, has_build_dirs = await asyncio.to_thread(_read_editable_files_from_zip, zip_data)
@@ -3749,36 +4145,24 @@ async def edit_live_preview_manual(
 
     updated_filenames = set()
 
-    def smart_replace_in_code(code: str, old_text: str, new_text: str) -> tuple[str, bool]:
-        if not old_text or not new_text or str(old_text).strip() == str(new_text).strip():
-            return code, False
-        ot = str(old_text).strip()
-        nt = str(new_text).strip()
-        # 1. Exact match
-        if ot in code:
-            return code.replace(ot, nt, 1), True
-        # 2. Case variations
-        if ot.upper() in code:
-            return code.replace(ot.upper(), nt.upper(), 1), True
-        if ot.lower() in code:
-            return code.replace(ot.lower(), nt.lower(), 1), True
-        if ot.title() in code:
-            return code.replace(ot.title(), nt.title(), 1), True
-        # 3. Flexible JSX/HTML matching across nested tags and multiline whitespace
-        words = [re.escape(w) for w in re.split(r'\s+', ot) if w]
-        if len(words) >= 2:
-            pattern = r'(?:\s*<[^>]+>\s*|\s+)+'.join(words)
-            m = re.search(pattern, code, re.I)
-            if m:
-                new_code = code[:m.start()] + nt + code[m.end():]
-                return new_code, True
-        return code, False
+    def _word_to_html_pattern(word: str) -> str:
+        # Escape regex metacharacters, then allow common HTML entities for &, quotes, and dashes
+        esc = re.escape(word)
+        esc = esc.replace(r"\&", r"(?:&(?:amp|#0*38|#x0*26);|&)")
+        esc = esc.replace(r"\'", r"(?:&#0*39;|&#x0*27;|&apos;|&rsquo;|['’])")
+        esc = esc.replace(r"’", r"(?:&#0*39;|&#x0*27;|&apos;|&rsquo;|['’])")
+        esc = esc.replace(r'\"', r'(?:&quot;|&#0*34;|&#x0*22;|["“”])')
+        esc = esc.replace(r"\-", r"(?:&ndash;|&mdash;|&#8211;|&#8212;|[-–—])")
+        return esc
+
+    from app.services.editor_safety import replace_editor_text
+    smart_replace_in_code = replace_editor_text
 
     target_page_lower = os.path.basename(request.page).lower() if request.page else ""
 
-    def apply_smart_replace(old_val: str, new_val: str):
+    def apply_smart_replace(old_val: str, new_val: str) -> bool:
         if not old_val or not new_val or str(old_val).strip() == str(new_val).strip():
-            return
+            return False
         ov = str(old_val).strip()
         nv = str(new_val).strip()
         # Sort files so target page is modified first
@@ -3786,11 +4170,14 @@ async def edit_live_preview_manual(
             files_dict.keys(),
             key=lambda fn: 0 if (target_page_lower and (os.path.basename(fn).lower() == target_page_lower or os.path.splitext(os.path.basename(fn))[0].lower() == os.path.splitext(target_page_lower)[0])) else 1
         )
+        any_replaced = False
         for fname in sorted_fnames:
             updated_code, replaced = smart_replace_in_code(files_dict[fname], ov, nv)
             if replaced:
                 files_dict[fname] = updated_code
                 updated_filenames.add(fname)
+                any_replaced = True
+        return any_replaced
 
     # 2. Fast, Guaranteed Direct Deterministic Replacements across all files
     try:
@@ -3803,342 +4190,525 @@ async def edit_live_preview_manual(
     orig_primary_color = extracted.get("brand", {}).get("primary_color")
     orig_sections = extracted.get("sections", {})
 
-    # (a) Business Name Replacement across all case variations
-    if request.business_name:
-        new_bname = request.business_name.strip()
-        names_to_replace = []
-        if orig_brand and orig_brand.strip() and orig_brand.strip() != new_bname:
-            ob = orig_brand.strip()
-            names_to_replace.extend([
-                (ob, new_bname),
-                (ob.upper(), new_bname.upper()),
-                (ob.lower(), new_bname.lower()),
-                (ob.title(), new_bname.title()),
-            ])
-            # Also if original brand was multi-word like "Jerome Pascal", also match "Jerome" or "Pascal" in isolated headers
-            parts = ob.split()
-            if len(parts) > 1:
-                names_to_replace.append((ob.replace(" ", "<br>"), new_bname))
-                names_to_replace.append((ob.upper().replace(" ", "<br>"), new_bname.upper()))
-        if template.title and template.title.strip() != new_bname:
-            tb = template.title.strip()
-            names_to_replace.extend([
-                (tb, new_bname),
-                (tb.upper(), new_bname.upper()),
-                (tb.lower(), new_bname.lower()),
-                (tb.title(), new_bname.title()),
-            ])
+    def _run_deterministic_replacements() -> None:
+        # (a) Business Name Replacement across all case variations
+        if request.business_name:
+            new_bname = request.business_name.strip()
+            names_to_replace = []
+            if orig_brand and orig_brand.strip() and orig_brand.strip() != new_bname:
+                ob = orig_brand.strip()
+                names_to_replace.extend([
+                    (ob, new_bname),
+                    (ob.upper(), new_bname.upper()),
+                    (ob.lower(), new_bname.lower()),
+                    (ob.title(), new_bname.title()),
+                ])
+                # Also if original brand was multi-word like "Jerome Pascal", also match "Jerome" or "Pascal" in isolated headers
+                parts = ob.split()
+                if len(parts) > 1:
+                    names_to_replace.append((ob.replace(" ", "<br>"), new_bname))
+                    names_to_replace.append((ob.upper().replace(" ", "<br>"), new_bname.upper()))
+            if template.title and template.title.strip() != new_bname:
+                tb = template.title.strip()
+                names_to_replace.extend([
+                    (tb, new_bname),
+                    (tb.upper(), new_bname.upper()),
+                    (tb.lower(), new_bname.lower()),
+                    (tb.title(), new_bname.title()),
+                ])
 
-        for old_str, new_str in names_to_replace:
-            if len(old_str) > 1:
-                apply_smart_replace(old_str, new_str)
+            for old_str, new_str in names_to_replace:
+                if len(old_str) > 1:
+                    apply_smart_replace(old_str, new_str)
 
-    # (b) Primary Theme Color Replacement
-    if request.primary_color:
-        new_color = request.primary_color.strip()
-        colors_to_replace = set()
-        if orig_primary_color and orig_primary_color.lower() != new_color.lower():
-            colors_to_replace.add(orig_primary_color)
-            colors_to_replace.add(orig_primary_color.lower())
-            colors_to_replace.add(orig_primary_color.upper())
+        # (b) Primary Theme Color Replacement
+        if request.primary_color:
+            new_color = request.primary_color.strip()
+            colors_to_replace = set()
+            if orig_primary_color and orig_primary_color.lower() != new_color.lower():
+                colors_to_replace.add(orig_primary_color)
+                colors_to_replace.add(orig_primary_color.lower())
+                colors_to_replace.add(orig_primary_color.upper())
 
-        for c_old in colors_to_replace:
-            for fname in files_dict:
-                if fname.endswith(".css") or fname.endswith(".html") or fname.endswith(".jsx") or fname.endswith(".tsx"):
-                    if c_old in files_dict[fname]:
-                        files_dict[fname] = files_dict[fname].replace(c_old, new_color)
-                        updated_filenames.add(fname)
+            for c_old in colors_to_replace:
+                for fname in files_dict:
+                    if fname.endswith(".css") or fname.endswith(".html") or fname.endswith(".jsx") or fname.endswith(".tsx"):
+                        if c_old in files_dict[fname]:
+                            files_dict[fname] = files_dict[fname].replace(c_old, new_color)
+                            updated_filenames.add(fname)
 
-    # (c) Global Contact Email & Phone
-    if request.contact_email:
-        new_email = request.contact_email.strip()
-        for s_data in orig_sections.values():
-            if isinstance(s_data, dict) and s_data.get("email"):
-                old_email = s_data["email"].strip()
-                if old_email and old_email != new_email:
-                    apply_smart_replace(old_email, new_email)
+        # (c) Global Contact Email & Phone
+        if request.contact_email:
+            new_email = request.contact_email.strip()
+            for s_data in orig_sections.values():
+                if isinstance(s_data, dict) and s_data.get("email"):
+                    old_email = s_data["email"].strip()
+                    if old_email and old_email != new_email:
+                        apply_smart_replace(old_email, new_email)
 
-    if request.contact_phone:
-        new_phone = request.contact_phone.strip()
-        for s_data in orig_sections.values():
-            if isinstance(s_data, dict) and s_data.get("phone"):
-                old_phone = s_data["phone"].strip()
-                if old_phone and old_phone != new_phone:
-                    apply_smart_replace(old_phone, new_phone)
+        if request.contact_phone:
+            new_phone = request.contact_phone.strip()
+            for s_data in orig_sections.values():
+                if isinstance(s_data, dict) and s_data.get("phone"):
+                    old_phone = s_data["phone"].strip()
+                    if old_phone and old_phone != new_phone:
+                        apply_smart_replace(old_phone, new_phone)
 
-    # (d) Section-by-Section Edits (Titles, Subtitles, Descriptions, CTAs, Cards, Tabs, Filters, Text Items)
-    if request.page_edits and isinstance(request.page_edits, dict):
-        for p_name, p_data in request.page_edits.items():
-            if not isinstance(p_data, dict):
-                continue
-            orig_s = orig_sections.get(p_name, {})
+        # (d) Section-by-Section Edits (Titles, Subtitles, Descriptions, CTAs, Cards, Tabs, Filters, Text Items)
+        def _replace_with_baseline(new_val: str, *old_candidates: str) -> None:
+            nv = (new_val or "").strip()
+            if not nv:
+                return
+            seen_candidates: set[str] = set()
+            for cand in old_candidates:
+                ov = (cand or "").strip()
+                if not ov or ov == nv or ov in seen_candidates:
+                    continue
+                seen_candidates.add(ov)
+                if apply_smart_replace(ov, nv):
+                    return
 
-            # Logo Monogram / Code
-            new_logo = (p_data.get("logoText") or p_data.get("logo_text") or "").strip()
-            old_logo = (orig_s.get("logoText") or orig_s.get("logo_text") or extracted.get("brand", {}).get("logo_text") or "").strip()
-            if new_logo and old_logo and new_logo != old_logo:
-                apply_smart_replace(old_logo, new_logo)
+        if request.page_edits and isinstance(request.page_edits, dict):
+            for p_name, p_data in request.page_edits.items():
+                if not isinstance(p_data, dict):
+                    continue
+                orig_s = orig_sections.get(p_name, {})
+                base_s = p_data.get("_baseline") if isinstance(p_data.get("_baseline"), dict) else {}
 
-            # Title / Headline
-            new_title = (p_data.get("title") or p_data.get("headline") or p_data.get("brandName") or "").strip()
-            old_title = (orig_s.get("title") or orig_s.get("headline") or orig_s.get("brandName") or "").strip()
-            if new_title and old_title and new_title != old_title:
-                apply_smart_replace(old_title, new_title)
+                # Logo Monogram / Code
+                new_logo = (p_data.get("logoText") or p_data.get("logo_text") or "").strip()
+                _replace_with_baseline(
+                    new_logo,
+                    orig_s.get("logoText") or orig_s.get("logo_text") or extracted.get("brand", {}).get("logo_text") or "",
+                    base_s.get("logoText") or base_s.get("logo_text") or "",
+                )
 
-            # Badge Text
-            new_badge = (p_data.get("badgeText") or p_data.get("badge") or "").strip()
-            old_badge = (orig_s.get("badgeText") or orig_s.get("badge") or "").strip()
-            if new_badge and old_badge and new_badge != old_badge:
-                apply_smart_replace(old_badge, new_badge)
+                # Title / Headline
+                new_title = (p_data.get("title") or p_data.get("headline") or p_data.get("sectionTitle") or p_data.get("brandName") or "").strip()
+                _replace_with_baseline(
+                    new_title,
+                    orig_s.get("title") or orig_s.get("headline") or orig_s.get("brandName") or "",
+                    base_s.get("title") or base_s.get("headline") or base_s.get("sectionTitle") or base_s.get("brandName") or "",
+                )
 
-            # Subtitle / Subheadline
-            new_sub = (p_data.get("subtitle") or p_data.get("subheadline") or "").strip()
-            old_sub = (orig_s.get("subtitle") or orig_s.get("subheadline") or "").strip()
-            if new_sub and old_sub and new_sub != old_sub:
-                apply_smart_replace(old_sub, new_sub)
+                # Badge Text
+                new_badge = (p_data.get("badgeText") or p_data.get("badge") or "").strip()
+                _replace_with_baseline(
+                    new_badge,
+                    orig_s.get("badgeText") or orig_s.get("badge") or "",
+                    base_s.get("badgeText") or base_s.get("badge") or "",
+                )
 
-            # Description / Story
-            new_desc = (p_data.get("description") or p_data.get("story") or "").strip()
-            old_desc = (orig_s.get("description") or orig_s.get("story") or "").strip()
-            if new_desc and old_desc and new_desc != old_desc:
-                apply_smart_replace(old_desc, new_desc)
+                # Subtitle / Subheadline
+                new_sub = (p_data.get("subtitle") or p_data.get("subheadline") or p_data.get("sectionSubtitle") or "").strip()
+                _replace_with_baseline(
+                    new_sub,
+                    orig_s.get("subtitle") or orig_s.get("subheadline") or "",
+                    base_s.get("subtitle") or base_s.get("subheadline") or base_s.get("sectionSubtitle") or "",
+                )
 
-            # CTA Text / Primary CTA / Button Text
-            new_cta = (p_data.get("cta_text") or p_data.get("primaryCta") or p_data.get("buttonText") or "").strip()
-            old_cta = (orig_s.get("primaryCta") or orig_s.get("buttonText") or orig_s.get("ctaText") or "").strip()
-            if new_cta and old_cta and new_cta != old_cta:
-                apply_smart_replace(old_cta, new_cta)
+                # Description / Story
+                new_desc = (p_data.get("description") or p_data.get("story") or "").strip()
+                _replace_with_baseline(
+                    new_desc,
+                    orig_s.get("description") or orig_s.get("story") or "",
+                    base_s.get("description") or base_s.get("story") or "",
+                )
 
-            # CTA Links
-            new_cta_link = (p_data.get("ctaLink") or p_data.get("primaryCtaLink") or "").strip()
-            old_cta_link = (orig_s.get("ctaLink") or orig_s.get("primaryCtaLink") or "").strip()
-            if new_cta_link and old_cta_link and new_cta_link != old_cta_link:
-                apply_smart_replace(old_cta_link, new_cta_link)
+                # CTA Text / Primary CTA / Button Text
+                new_cta = (p_data.get("cta_text") or p_data.get("primaryCta") or p_data.get("buttonText") or "").strip()
+                _replace_with_baseline(
+                    new_cta,
+                    orig_s.get("primaryCta") or orig_s.get("buttonText") or orig_s.get("ctaText") or "",
+                    base_s.get("cta_text") or base_s.get("primaryCta") or base_s.get("buttonText") or base_s.get("ctaText") or "",
+                )
 
-            # Secondary CTA
-            new_sec_cta = (p_data.get("secondaryCta") or "").strip()
-            old_sec_cta = (orig_s.get("secondaryCta") or "").strip()
-            if new_sec_cta and old_sec_cta and new_sec_cta != old_sec_cta:
-                apply_smart_replace(old_sec_cta, new_sec_cta)
+                # CTA Links
+                new_cta_link = (p_data.get("ctaLink") or p_data.get("primaryCtaLink") or "").strip()
+                _replace_with_baseline(
+                    new_cta_link,
+                    orig_s.get("ctaLink") or orig_s.get("primaryCtaLink") or "",
+                    base_s.get("ctaLink") or base_s.get("primaryCtaLink") or "",
+                )
 
-            new_sec_cta_link = (p_data.get("secondaryCtaLink") or "").strip()
-            old_sec_cta_link = (orig_s.get("secondaryCtaLink") or "").strip()
-            if new_sec_cta_link and old_sec_cta_link and new_sec_cta_link != old_sec_cta_link:
-                apply_smart_replace(old_sec_cta_link, new_sec_cta_link)
+                # Secondary CTA
+                new_sec_cta = (p_data.get("secondaryCta") or "").strip()
+                _replace_with_baseline(
+                    new_sec_cta,
+                    orig_s.get("secondaryCta") or "",
+                    base_s.get("secondaryCta") or "",
+                )
 
-            # Nav Links
-            new_nav_links = p_data.get("navLinks") or p_data.get("nav_links") or []
-            old_nav_links = orig_s.get("navLinks") or orig_s.get("nav_links") or []
-            if isinstance(new_nav_links, list) and isinstance(old_nav_links, list):
-                for o_lnk, n_lnk in zip(old_nav_links, new_nav_links):
-                    apply_smart_replace(o_lnk, n_lnk)
+                new_sec_cta_link = (p_data.get("secondaryCtaLink") or "").strip()
+                _replace_with_baseline(
+                    new_sec_cta_link,
+                    orig_s.get("secondaryCtaLink") or "",
+                    base_s.get("secondaryCtaLink") or "",
+                )
 
-            # Tabs
-            new_tabs = p_data.get("tabs", [])
-            old_tabs = orig_s.get("tabs", [])
-            if isinstance(new_tabs, list) and isinstance(old_tabs, list):
-                for o_tab, n_tab in zip(old_tabs, new_tabs):
-                    apply_smart_replace(o_tab, n_tab)
+                # Nav Links
+                new_nav_links = p_data.get("navLinks") or p_data.get("nav_links") or []
+                old_nav_links = orig_s.get("navLinks") or orig_s.get("nav_links") or base_s.get("navLinks") or base_s.get("nav_links") or []
+                base_nav_links = base_s.get("navLinks") or base_s.get("nav_links") or []
+                if isinstance(new_nav_links, list) and isinstance(old_nav_links, list):
+                    for idx_lnk, n_lnk in enumerate(new_nav_links):
+                        o_lnk = old_nav_links[idx_lnk] if idx_lnk < len(old_nav_links) else None
+                        b_lnk = base_nav_links[idx_lnk] if isinstance(base_nav_links, list) and idx_lnk < len(base_nav_links) else None
+                        _replace_with_baseline(n_lnk, o_lnk, b_lnk)
 
-            # Category Filters
-            new_filters = p_data.get("filters", [])
-            old_filters = orig_s.get("filters", [])
-            if isinstance(new_filters, list) and isinstance(old_filters, list):
-                for o_f, n_f in zip(old_filters, new_filters):
-                    apply_smart_replace(o_f, n_f)
+                # Tabs
+                new_tabs = p_data.get("tabs", [])
+                old_tabs = orig_s.get("tabs", []) or base_s.get("tabs", [])
+                base_tabs = base_s.get("tabs", [])
+                if isinstance(new_tabs, list) and isinstance(old_tabs, list):
+                    for idx_tab, n_tab in enumerate(new_tabs):
+                        o_tab = old_tabs[idx_tab] if idx_tab < len(old_tabs) else None
+                        b_tab = base_tabs[idx_tab] if isinstance(base_tabs, list) and idx_tab < len(base_tabs) else None
+                        _replace_with_baseline(n_tab, o_tab, b_tab)
 
-            # Cards
-            new_cards = p_data.get("cards", [])
-            old_cards = orig_s.get("cards", [])
-            if isinstance(new_cards, list) and isinstance(old_cards, list):
-                for o_card, n_card in zip(old_cards, new_cards):
-                    if isinstance(o_card, dict) and isinstance(n_card, dict):
-                        apply_smart_replace(o_card.get("title"), n_card.get("title"))
-                        apply_smart_replace(o_card.get("desc"), n_card.get("desc"))
-                        apply_smart_replace(o_card.get("tag"), n_card.get("tag"))
-                        apply_smart_replace(o_card.get("stack"), n_card.get("stack"))
-                        apply_smart_replace(o_card.get("link"), n_card.get("link"))
-                        apply_smart_replace(o_card.get("href"), n_card.get("href"))
-                        apply_smart_replace(o_card.get("url"), n_card.get("url"))
+                # Category Filters
+                new_filters = p_data.get("filters", [])
+                old_filters = orig_s.get("filters", []) or base_s.get("filters", [])
+                base_filters = base_s.get("filters", [])
+                if isinstance(new_filters, list) and isinstance(old_filters, list):
+                    for idx_f, n_f in enumerate(new_filters):
+                        o_f = old_filters[idx_f] if idx_f < len(old_filters) else None
+                        b_f = base_filters[idx_f] if isinstance(base_filters, list) and idx_f < len(base_filters) else None
+                        _replace_with_baseline(n_f, o_f, b_f)
 
-                # Extra cards added by user beyond original count: replicate markup of the reference card
-                if len(new_cards) > len(old_cards) and len(old_cards) > 0:
-                    last_ref = old_cards[-1]
-                    ref_title = (last_ref.get("title") or "").strip()
-                    ref_desc = (last_ref.get("desc") or "").strip()
+                # Cards
+                new_cards = p_data.get("cards", [])
+                old_cards = orig_s.get("cards", []) or base_s.get("cards", [])
+                base_cards = base_s.get("cards", [])
+                if isinstance(new_cards, list) and isinstance(old_cards, list):
+                    for idx_c, n_card in enumerate(new_cards):
+                        o_card = old_cards[idx_c] if idx_c < len(old_cards) else None
+                        b_card = base_cards[idx_c] if isinstance(base_cards, list) and idx_c < len(base_cards) else {}
+                        if isinstance(o_card, dict) and isinstance(n_card, dict):
+                            b_dict = b_card if isinstance(b_card, dict) else {}
+                            for c_field in ("title", "desc", "tag", "stack", "link", "href", "url"):
+                                _replace_with_baseline(n_card.get(c_field), o_card.get(c_field), b_dict.get(c_field))
 
-                    for extra_card in new_cards[len(old_cards):]:
-                        if not isinstance(extra_card, dict):
-                            continue
-                        e_title = (extra_card.get("title") or "").strip()
-                        e_desc = (extra_card.get("desc") or "").strip()
-                        e_tag = (extra_card.get("tag") or "").strip()
-                        e_link = (extra_card.get("link") or extra_card.get("href") or "").strip()
-                        if not e_title and not e_desc and not e_link:
-                            continue
+                    # Extra cards added by user beyond original count: replicate markup of the reference card
+                    if len(new_cards) > len(old_cards) and len(old_cards) > 0:
+                        last_ref = old_cards[-1]
+                        ref_title = (last_ref.get("title") or "").strip()
+                        ref_desc = (last_ref.get("desc") or "").strip()
 
-                        for fname, code in list(files_dict.items()):
-                            anchor = ref_title if (ref_title and ref_title in code) else (ref_desc if (ref_desc and ref_desc in code) else None)
-                            if not anchor:
+                        for extra_card in new_cards[len(old_cards):]:
+                            if not isinstance(extra_card, dict):
+                                continue
+                            e_title = (extra_card.get("title") or "").strip()
+                            e_desc = (extra_card.get("desc") or "").strip()
+                            e_tag = (extra_card.get("tag") or "").strip()
+                            e_link = (extra_card.get("link") or extra_card.get("href") or "").strip()
+                            if not e_title and not e_desc and not e_link:
                                 continue
 
-                            idx_anchor = code.find(anchor)
-                            tag_start = code.rfind("<div", 0, idx_anchor)
-                            if tag_start == -1:
-                                tag_start = code.rfind("<li", 0, idx_anchor)
-                            if tag_start == -1:
-                                tag_start = code.rfind("<article", 0, idx_anchor)
-                            if tag_start == -1:
-                                tag_start = code.rfind("<a", 0, idx_anchor)
+                            for fname, code in list(files_dict.items()):
+                                anchor = ref_title if (ref_title and ref_title in code) else (ref_desc if (ref_desc and ref_desc in code) else None)
+                                if not anchor:
+                                    continue
 
-                            if tag_start != -1:
-                                tag_sub = code[tag_start:tag_start+10].lower()
-                                close_tag = "</div>"
-                                if tag_sub.startswith("<li"):
-                                    close_tag = "</li>"
-                                elif tag_sub.startswith("<article"):
-                                    close_tag = "</article>"
-                                elif tag_sub.startswith("<a"):
-                                    close_tag = "</a>"
+                                idx_anchor = code.find(anchor)
+                                tag_start = code.rfind("<div", 0, idx_anchor)
+                                if tag_start == -1:
+                                    tag_start = code.rfind("<li", 0, idx_anchor)
+                                if tag_start == -1:
+                                    tag_start = code.rfind("<article", 0, idx_anchor)
+                                if tag_start == -1:
+                                    tag_start = code.rfind("<a", 0, idx_anchor)
 
-                                tag_end = code.find(close_tag, idx_anchor)
-                                if tag_end != -1:
-                                    tag_end += len(close_tag)
-                                    block = code[tag_start:tag_end]
-                                    new_block = block
-                                    if ref_title and e_title:
-                                        new_block = new_block.replace(ref_title, e_title, 1)
-                                    if ref_desc and e_desc:
-                                        new_block = new_block.replace(ref_desc, e_desc, 1)
-                                    if last_ref.get("tag") and e_tag:
-                                        new_block = new_block.replace(last_ref.get("tag"), e_tag, 1)
-                                    old_l = (last_ref.get("link") or last_ref.get("href") or "").strip()
-                                    if old_l and e_link and old_l in new_block:
-                                        new_block = new_block.replace(old_l, e_link, 1)
-                                    elif e_link and 'href="' in new_block:
-                                        new_block = re.sub(r'href=["\'][^"\']*["\']', f'href="{e_link}"', new_block, count=1)
+                                if tag_start != -1:
+                                    tag_sub = code[tag_start:tag_start+10].lower()
+                                    close_tag = "</div>"
+                                    if tag_sub.startswith("<li"):
+                                        close_tag = "</li>"
+                                    elif tag_sub.startswith("<article"):
+                                        close_tag = "</article>"
+                                    elif tag_sub.startswith("<a"):
+                                        close_tag = "</a>"
 
-                                    updated_code = code[:tag_end] + "\n\n" + new_block + code[tag_end:]
-                                    files_dict[fname] = updated_code
-                                    updated_filenames.add(fname)
-                                    ref_title = e_title
-                                    ref_desc = e_desc
-                                    break
+                                    tag_end = code.find(close_tag, idx_anchor)
+                                    if tag_end != -1:
+                                        tag_end += len(close_tag)
+                                        block = code[tag_start:tag_end]
+                                        new_block = block
+                                        if ref_title and e_title:
+                                            new_block = new_block.replace(ref_title, e_title, 1)
+                                        if ref_desc and e_desc:
+                                            new_block = new_block.replace(ref_desc, e_desc, 1)
+                                        if last_ref.get("tag") and e_tag:
+                                            new_block = new_block.replace(last_ref.get("tag"), e_tag, 1)
+                                        old_l = (last_ref.get("link") or last_ref.get("href") or "").strip()
+                                        if old_l and e_link and old_l in new_block:
+                                            new_block = new_block.replace(old_l, e_link, 1)
+                                        elif e_link and 'href="' in new_block:
+                                            new_block = re.sub(r'href=["\'][^"\']*["\']', f'href="{e_link}"', new_block, count=1)
 
-            # Text Items
-            for ti in p_data.get("textItems", []):
-                apply_smart_replace(ti.get("originalText"), ti.get("text"))
+                                        updated_code = code[:tag_end] + "\n\n" + new_block + code[tag_end:]
+                                        files_dict[fname] = updated_code
+                                        updated_filenames.add(fname)
+                                        ref_title = e_title
+                                        ref_desc = e_desc
+                                        break
 
-            # Direct top-level fields (e.g. card1_link, card1_title, ctaLink, primaryCtaLink)
-            for k, val in p_data.items():
-                if isinstance(val, str) and val.strip():
-                    orig_val = orig_s.get(k)
-                    if orig_val and isinstance(orig_val, str) and orig_val.strip() and orig_val != val:
-                        apply_smart_replace(orig_val.strip(), val.strip())
+                # Text Items
+                for ti in p_data.get("textItems", []):
+                    apply_smart_replace(ti.get("originalText"), ti.get("text"))
 
-        # (e) Persist Custom Element Colors into HTML/CSS files
-        color_rules = []
-        for p_name, p_data in request.page_edits.items():
-            if not isinstance(p_data, dict):
-                continue
+                # Tag & Class Elements text updates
+                for te in p_data.get("tagElements", []):
+                    if isinstance(te, dict):
+                        _replace_with_baseline(te.get("text"), te.get("originalText"))
 
-            sec_sel = f"#{p_name}, .{p_name}, [data-section='{p_name}']"
+                # Direct top-level fields (e.g. card1_link, card1_title, ctaLink, primaryCtaLink)
+                for k, val in p_data.items():
+                    if isinstance(val, str) and val.strip():
+                        orig_val = orig_s.get(k)
+                        if orig_val and isinstance(orig_val, str) and orig_val.strip() and orig_val != val:
+                            apply_smart_replace(orig_val.strip(), val.strip())
 
-            # Headline / Section Title color
-            h_col = p_data.get("headlineColor") or p_data.get("titleColor")
-            if h_col and isinstance(h_col, str) and h_col.strip():
-                c = h_col.strip()
-                color_rules.append(f"{sec_sel} h1, {sec_sel} h2, {sec_sel} .title, {sec_sel} .hero-title, {sec_sel} .section-title {{ color: {c} !important; }}")
+            # (e) Persist Custom Element Colors into HTML/CSS files (preserving untouched sections on partial auto-save)
+            def _is_safe_color(val: Any) -> str:
+                s = str(val or "").strip()
+                return s if re.fullmatch(r"#[0-9a-fA-F]{3,8}", s) else ""
 
-            # Subtitle / Story / Bio / Description color
-            sub_col = p_data.get("subtitleColor") or p_data.get("subheadlineColor") or p_data.get("storyColor") or p_data.get("descriptionColor")
-            if sub_col and isinstance(sub_col, str) and sub_col.strip():
-                c = sub_col.strip()
-                color_rules.append(f"{sec_sel} p, {sec_sel} .hero-sub, {sec_sel} .subtitle, {sec_sel} .story-content, {sec_sel} .lead {{ color: {c} !important; }}")
+            def _is_safe_selector(sel: Any) -> str:
+                s = str(sel or "").strip()
+                if not s or "{" in s or "}" in s or "<" in s or ">" in s and " > " not in s or "/*" in s:
+                    return ""
+                return s if re.fullmatch(r"[a-zA-Z0-9_.\-#\s,:\[\]=*>'\"+()~]{1,220}", s) else ""
 
-            # Badge / Top Pill / Tag color
-            badge_col = p_data.get("badgeColor") or p_data.get("tagColor")
-            if badge_col and isinstance(badge_col, str) and badge_col.strip():
-                c = badge_col.strip()
-                color_rules.append(f"{sec_sel} .badge, {sec_sel} .pill, {sec_sel} .hero-badge, {sec_sel} .status-pill {{ color: {c} !important; border-color: {c}44 !important; }}")
+            def _build_sec_selector(sec_key: str) -> str:
+                lk = sec_key.lower()
+                if lk == "hero":
+                    return ":is(#hero, .hero, section[class*='hero'], header[class*='hero'], [data-section='hero'], main > section:first-of-type)"
+                if lk == "navbar":
+                    return ":is(nav, header, #navbar, .navbar, [data-section='navbar'])"
+                if lk == "footer":
+                    return ":is(footer, #footer, .footer, [data-section='footer'])"
+                return f":is(#{sec_key}, .{sec_key}, section[class*='{sec_key}'], [data-section='{sec_key}'])"
 
-            # Primary CTA / Button color
-            cta_col = p_data.get("ctaColor") or p_data.get("primaryCtaColor") or p_data.get("buttonColor")
-            if cta_col and isinstance(cta_col, str) and cta_col.strip():
-                c = cta_col.strip()
-                color_rules.append(f"{sec_sel} .btn-primary, {sec_sel} .hero-cta, {sec_sel} .cta-button, {sec_sel} .primary-btn {{ color: {c} !important; }}")
+            _SECTION_COLOR_KEYS = (
+                "headlineColor", "titleColor", "sectionTitleColor",
+                "subtitleColor", "subheadlineColor", "sectionSubtitleColor",
+                "storyColor", "descriptionColor",
+                "badgeColor", "tagColor",
+                "ctaColor", "primaryCtaColor", "buttonColor", "secondaryCtaColor",
+                "brandNameColor", "logoTextColor",
+                "taglineColor", "copyrightColor",
+                "phoneColor", "emailColor", "addressColor",
+            )
 
-            # Secondary CTA color
-            sec_cta_col = p_data.get("secondaryCtaColor")
-            if sec_cta_col and isinstance(sec_cta_col, str) and sec_cta_col.strip():
-                c = sec_cta_col.strip()
-                color_rules.append(f"{sec_sel} .btn-secondary, {sec_sel} .btn-outline, {sec_sel} .secondary-cta {{ color: {c} !important; }}")
+            section_color_blocks: dict[str, list[str]] = {}
+            section_color_meta: dict[str, dict[str, str]] = {}
+            touched_color_sections: set[str] = set()
+            for p_name, p_data in request.page_edits.items():
+                if not isinstance(p_data, dict):
+                    continue
+                safe_sec_key = re.sub(r"[^a-zA-Z0-9_-]", "", str(p_name))
+                if not safe_sec_key:
+                    continue
 
-            # Brand Name color
-            b_col = p_data.get("brandNameColor")
-            if b_col and isinstance(b_col, str) and b_col.strip():
-                c = b_col.strip()
-                color_rules.append(f".brand-logo, .brand-name, .logo, .navbar-brand, .logo-text, .footer-logo {{ color: {c} !important; }}")
+                sec_rules: list[str] = []
+                sec_meta: dict[str, str] = {}
+                sec_sel = _build_sec_selector(safe_sec_key)
+                for ck in _SECTION_COLOR_KEYS:
+                    if ck in p_data:
+                        touched_color_sections.add(safe_sec_key)
+                        cv = _is_safe_color(p_data.get(ck))
+                        if cv:
+                            sec_meta[ck] = cv
 
-            # Logo Code / Monogram color
-            l_col = p_data.get("logoTextColor")
-            if l_col and isinstance(l_col, str) and l_col.strip():
-                c = l_col.strip()
-                color_rules.append(f".brand-code, .logo-monogram, .logo-mark {{ color: {c} !important; }}")
+                # Headline / Section Title color
+                c = _is_safe_color(p_data.get("headlineColor") or p_data.get("titleColor") or p_data.get("sectionTitleColor"))
+                if c:
+                    sec_rules.append(
+                        f"{sec_sel} h1, {sec_sel} h2, {sec_sel} .title, {sec_sel} .hero-title, {sec_sel} .section-title, "
+                        f"{sec_sel} h1 span:not(.pulse), {sec_sel} .hero-title span:not(.pulse) {{ color: {c} !important; -webkit-text-fill-color: {c} !important; }}"
+                    )
 
-            # Tagline color
-            tg_col = p_data.get("taglineColor")
-            if tg_col and isinstance(tg_col, str) and tg_col.strip():
-                c = tg_col.strip()
-                color_rules.append(f"footer p, footer .tagline {{ color: {c} !important; }}")
+                # Subtitle / Story / Bio / Description color
+                c = _is_safe_color(p_data.get("subtitleColor") or p_data.get("subheadlineColor") or p_data.get("sectionSubtitleColor") or p_data.get("storyColor") or p_data.get("descriptionColor"))
+                if c:
+                    sec_rules.append(f"{sec_sel} p, {sec_sel} .hero-sub, {sec_sel} .hero-subtitle, {sec_sel} .subtitle, {sec_sel} .story-content, {sec_sel} .story-text p, {sec_sel} .lead {{ color: {c} !important; }}")
 
-            # Copyright color
-            cp_col = p_data.get("copyrightColor")
-            if cp_col and isinstance(cp_col, str) and cp_col.strip():
-                c = cp_col.strip()
-                color_rules.append(f".copyright, footer small, footer p:last-child {{ color: {c} !important; }}")
+                # Badge / Top Pill / Tag color
+                c = _is_safe_color(p_data.get("badgeColor") or p_data.get("tagColor"))
+                if c:
+                    sec_rules.append(f"{sec_sel} .badge, {sec_sel} .pill, {sec_sel} .hero-badge, {sec_sel} .status-pill, {sec_sel} .section-tag {{ color: {c} !important; border-color: {c}44 !important; }}")
 
-            # Contact colors
-            for f_key, sel in [("phoneColor", "a[href^='tel:'], .phone, .contact-phone"), ("emailColor", "a[href^='mailto:'], .email, .contact-email"), ("addressColor", ".address, .contact-address, address")]:
-                f_val = p_data.get(f_key)
-                if f_val and isinstance(f_val, str) and f_val.strip():
-                    color_rules.append(f"{sel} {{ color: {f_val.strip()} !important; }}")
+                # Primary CTA / Button color
+                c = _is_safe_color(p_data.get("ctaColor") or p_data.get("primaryCtaColor") or p_data.get("buttonColor"))
+                if c:
+                    sec_rules.append(f"{sec_sel} .btn-primary, {sec_sel} .hero-cta, {sec_sel} .cta-button, {sec_sel} .primary-btn {{ color: {c} !important; }}")
 
-            # Cards color rules
-            cards = p_data.get("cards", [])
-            if isinstance(cards, list):
-                for c_idx, c_obj in enumerate(cards):
-                    if not isinstance(c_obj, dict):
-                        continue
-                    n = c_idx + 1
-                    card_sel = f"{sec_sel} .card:nth-of-type({n}), {sec_sel} [class*='card']:nth-of-type({n}), {sec_sel} .grid > div:nth-child({n})"
-                    if c_obj.get("titleColor"):
-                        color_rules.append(f"{card_sel} h1, {card_sel} h2, {card_sel} h3, {card_sel} h4, {card_sel} .card-title, {card_sel} strong {{ color: {c_obj['titleColor'].strip()} !important; }}")
-                    if c_obj.get("descColor"):
-                        color_rules.append(f"{card_sel} p, {card_sel} .card-desc, {card_sel} .desc {{ color: {c_obj['descColor'].strip()} !important; }}")
-                    if c_obj.get("tagColor"):
-                        color_rules.append(f"{card_sel} .tag, {card_sel} .badge, {card_sel} .pill {{ color: {c_obj['tagColor'].strip()} !important; }}")
-                    if c_obj.get("stackColor"):
-                        color_rules.append(f"{card_sel} .stack, {card_sel} small {{ color: {c_obj['stackColor'].strip()} !important; }}")
-                    if c_obj.get("boxColor"):
-                        color_rules.append(f"{card_sel} {{ background-color: {c_obj['boxColor'].strip()} !important; border-color: {c_obj['boxColor'].strip()}55 !important; }}")
-                    if c_obj.get("color"):
-                        color_rules.append(f"{card_sel} {{ color: {c_obj['color'].strip()} !important; }}")
+                # Secondary CTA color
+                c = _is_safe_color(p_data.get("secondaryCtaColor"))
+                if c:
+                    sec_rules.append(f"{sec_sel} .btn-secondary, {sec_sel} .btn-outline, {sec_sel} .secondary-cta {{ color: {c} !important; }}")
 
-        if color_rules:
-            custom_css_block = "<style id=\"studio-custom-colors\">\n/* AI Site Studio Custom Text & Element Colors */\n" + "\n".join(color_rules) + "\n</style>"
-            for fname, content in list(files_dict.items()):
-                if fname.endswith(".html"):
-                    if '<style id="studio-custom-colors">' in content:
-                        pattern = r'<style id="studio-custom-colors">.*?</style>'
-                        files_dict[fname] = re.sub(pattern, custom_css_block, content, flags=re.DOTALL)
-                    elif "</head>" in content:
-                        files_dict[fname] = content.replace("</head>", f"  {custom_css_block}\n</head>", 1)
-                    elif "</body>" in content:
-                        files_dict[fname] = content.replace("</body>", f"  {custom_css_block}\n</body>", 1)
-                    else:
-                        files_dict[fname] = content + "\n" + custom_css_block
-                    updated_filenames.add(fname)
+                # Brand Name color
+                c = _is_safe_color(p_data.get("brandNameColor"))
+                if c:
+                    sec_rules.append(f".brand-logo, .brand-name, .logo, .navbar-brand, .logo-text, .footer-logo {{ color: {c} !important; }}")
+
+                # Logo Code / Monogram color
+                c = _is_safe_color(p_data.get("logoTextColor"))
+                if c:
+                    sec_rules.append(f".brand-code, .logo-monogram, .logo-mark {{ color: {c} !important; }}")
+
+                # Tagline color
+                c = _is_safe_color(p_data.get("taglineColor"))
+                if c:
+                    sec_rules.append(f"footer p, footer .tagline {{ color: {c} !important; }}")
+
+                # Copyright color
+                c = _is_safe_color(p_data.get("copyrightColor"))
+                if c:
+                    sec_rules.append(f".copyright, footer small, footer p:last-child {{ color: {c} !important; }}")
+
+                # Contact colors
+                for f_key, sel in [("phoneColor", "a[href^='tel:'], .phone, .contact-phone"), ("emailColor", "a[href^='mailto:'], .email, .contact-email"), ("addressColor", ".address, .contact-address, address")]:
+                    f_val = _is_safe_color(p_data.get(f_key))
+                    if f_val:
+                        sec_rules.append(f"{sel} {{ color: {f_val} !important; }}")
+
+                # Cards color rules
+                cards = p_data.get("cards", [])
+                if isinstance(cards, list):
+                    for c_idx, c_obj in enumerate(cards):
+                        if not isinstance(c_obj, dict):
+                            continue
+                        n = c_idx + 1
+                        card_sel = f"{sec_sel} :is(.card, [class*='card'], .grid > div):nth-of-type({n})"
+                        tc = _is_safe_color(c_obj.get("titleColor"))
+                        if tc:
+                            sec_rules.append(f"{card_sel} h1, {card_sel} h2, {card_sel} h3, {card_sel} h4, {card_sel} .card-title, {card_sel} strong {{ color: {tc} !important; }}")
+                        dc = _is_safe_color(c_obj.get("descColor"))
+                        if dc:
+                            sec_rules.append(f"{card_sel} p, {card_sel} .card-desc, {card_sel} .desc {{ color: {dc} !important; }}")
+                        tgc = _is_safe_color(c_obj.get("tagColor"))
+                        if tgc:
+                            sec_rules.append(f"{card_sel} .tag, {card_sel} .badge, {card_sel} .pill {{ color: {tgc} !important; }}")
+                        stc = _is_safe_color(c_obj.get("stackColor"))
+                        if stc:
+                            sec_rules.append(f"{card_sel} .stack, {card_sel} small {{ color: {stc} !important; }}")
+                        bxc = _is_safe_color(c_obj.get("boxColor"))
+                        if bxc:
+                            sec_rules.append(f"{card_sel} {{ background-color: {bxc} !important; border-color: {bxc}55 !important; }}")
+                        cc = _is_safe_color(c_obj.get("color"))
+                        if cc:
+                            sec_rules.append(f"{card_sel} {{ color: {cc} !important; }}")
+
+                # Per-tag / per-class element color & background rules (only emit if user changed or previously saved!)
+                tag_elements = p_data.get("tagElements", [])
+                if isinstance(tag_elements, list) and tag_elements:
+                    touched_color_sections.add(safe_sec_key)
+                if isinstance(tag_elements, list):
+                    for te in tag_elements:
+                        if not isinstance(te, dict):
+                            continue
+                        t_sel = _is_safe_selector(te.get("selector"))
+                        if not t_sel:
+                            continue
+                        t_col = _is_safe_color(te.get("color"))
+                        orig_col = _is_safe_color(te.get("origColor"))
+                        should_emit_fg = bool(t_col) and (
+                            bool(te.get("colorDirty"))
+                            or bool(te.get("colorSaved"))
+                            or (t_col.lower() != orig_col.lower())
+                        )
+                        if te.get("colorDirty") and not t_col:
+                            touched_color_sections.add(safe_sec_key)
+                        if should_emit_fg:
+                            touched_color_sections.add(safe_sec_key)
+                            sec_rules.append(f"{t_sel} {{ color: {t_col} !important; }}")
+                        t_bg = _is_safe_color(te.get("bgColor"))
+                        orig_bg = _is_safe_color(te.get("origBgColor"))
+                        should_emit_bg = bool(t_bg) and (
+                            bool(te.get("bgDirty"))
+                            or bool(te.get("bgSaved"))
+                            or (t_bg.lower() != orig_bg.lower())
+                        )
+                        if te.get("bgDirty") and not t_bg:
+                            touched_color_sections.add(safe_sec_key)
+                        if should_emit_bg:
+                            touched_color_sections.add(safe_sec_key)
+                            sec_rules.append(f"{t_sel} {{ background-color: {t_bg} !important; }}")
+
+                if sec_rules:
+                    section_color_blocks[safe_sec_key] = sec_rules
+                if sec_meta:
+                    section_color_meta[safe_sec_key] = sec_meta
+
+            if section_color_blocks or touched_color_sections:
+                def _render_merged_style(existing_html: str) -> str:
+                    style_match = re.search(r'<style id="studio-custom-colors">([\s\S]*?)</style>', existing_html)
+                    existing_inner = style_match.group(1) if style_match else ""
+                    # Preserve section-marked blocks from untouched sections
+                    preserved: dict[str, str] = {}
+                    for sm in re.finditer(r'/\* \[sec:([a-zA-Z0-9_-]+)\] \*/([\s\S]*?)/\* \[/sec:\1\] \*/', existing_inner):
+                        preserved[sm.group(1)] = sm.group(2).strip()
+                    preserved_meta: dict[str, dict[str, str]] = {}
+                    mm = re.search(r"/\*\s*\[studio-color-meta\]\s*(\{[\s\S]*?\})\s*\[/studio-color-meta\]\s*\*/", existing_inner)
+                    if mm:
+                        try:
+                            pm = json.loads(mm.group(1))
+                            if isinstance(pm, dict):
+                                preserved_meta = pm
+                        except Exception:
+                            preserved_meta = {}
+                    # Also keep any legacy unmarked lines if no section markers existed yet
+                    if not preserved and existing_inner.strip():
+                        legacy_lines = [
+                            ln for ln in existing_inner.splitlines()
+                            if ln.strip() and not ln.strip().startswith("/* AI Site Studio Custom") and "[studio-color-meta]" not in ln
+                        ]
+                        if legacy_lines:
+                            preserved["_legacy"] = "\n".join(legacy_lines)
+                    for sec_key in touched_color_sections:
+                        if sec_key in section_color_blocks:
+                            preserved[sec_key] = "\n".join(section_color_blocks[sec_key])
+                        else:
+                            preserved.pop(sec_key, None)
+                        if sec_key in section_color_meta:
+                            preserved_meta[sec_key] = section_color_meta[sec_key]
+                        else:
+                            preserved_meta.pop(sec_key, None)
+                    for sec_key, r_list in section_color_blocks.items():
+                        preserved[sec_key] = "\n".join(r_list)
+                    has_any_rules = any(bool(v.strip()) for v in preserved.values())
+                    if not has_any_rules and not preserved_meta:
+                        if style_match:
+                            return (existing_html[:style_match.start()] + existing_html[style_match.end():]).replace("  \n", "\n")
+                        return existing_html
+                    parts = ["/* AI Site Studio Custom Text & Element Colors */"]
+                    for sec_key, body_txt in preserved.items():
+                        if sec_key == "_legacy":
+                            parts.append(body_txt)
+                        elif body_txt:
+                            parts.append(f"/* [sec:{sec_key}] */\n{body_txt}\n/* [/sec:{sec_key}] */")
+                    if preserved_meta:
+                        parts.append(f"/* [studio-color-meta] {json.dumps(preserved_meta, ensure_ascii=False)} [/studio-color-meta] */")
+                    new_block = '<style id="studio-custom-colors">\n' + "\n".join(parts) + "\n</style>"
+                    if style_match:
+                        return existing_html[:style_match.start()] + new_block + existing_html[style_match.end():]
+                    if "</head>" in existing_html:
+                        return existing_html.replace("</head>", f"  {new_block}\n</head>", 1)
+                    if "</body>" in existing_html:
+                        return existing_html.replace("</body>", f"  {new_block}\n</body>", 1)
+                    return existing_html + "\n" + new_block
+
+                for fname, content in list(files_dict.items()):
+                    if fname.endswith(".html"):
+                        updated_html = _render_merged_style(content)
+                        if updated_html != content:
+                            files_dict[fname] = updated_html
+                            updated_filenames.add(fname)
+
+    await asyncio.to_thread(_run_deterministic_replacements)
 
     # 3. AI Code Refactor (Step 2): Only invoked when user chooses "AI Save" (request.use_ai=True)
     if request.use_ai:
@@ -4311,36 +4881,40 @@ Here are the codebase files:
     else:
         logger.info("Manual edit direct save: use_ai=False - applied Step 1 fast direct replacements without invoking AI LLM.")
 
-    # If no files updated by AI or direct text, update business name and primary color directly
-    if not updated_filenames:
-        for name in files_dict:
-            if name.endswith(".html") or name.endswith(".jsx") or name.endswith(".tsx"):
-                files_dict[name] = files_dict[name].replace(template.title or "Port", request.business_name)
-                updated_filenames.add(name)
+    def _finalize_updated_syntax() -> None:
+        # If no files updated by AI or direct text, update business name directly
+        if not updated_filenames and request.business_name:
+            for name in files_dict:
+                if name.endswith(".html") or name.endswith(".jsx") or name.endswith(".tsx"):
+                    files_dict[name] = files_dict[name].replace(template.title or "Port", request.business_name)
+                    updated_filenames.add(name)
 
-    # Pre-run verification on all updated code files to guarantee syntax & bracket integrity
-    for name in list(updated_filenames):
-        if name.endswith((".jsx", ".tsx", ".js", ".ts")):
-            try:
-                from app.services.ai_service import repair_truncated_jsx
-                if name in files_dict and ("<" in files_dict[name] or "React" in files_dict[name]):
-                    files_dict[name] = repair_truncated_jsx(files_dict[name])
-            except Exception:
-                pass
-        elif name.endswith((".html", ".htm")):
-            try:
-                from app.services.ai_service import repair_truncated_html
-                if name in files_dict:
-                    files_dict[name] = repair_truncated_html(files_dict[name])
-            except Exception:
-                pass
+        # Pre-run verification on all updated code files to guarantee syntax & bracket integrity
+        for name in list(updated_filenames):
+            if name.endswith((".jsx", ".tsx", ".js", ".ts")):
+                try:
+                    from app.services.ai_service import repair_truncated_jsx
+                    if name in files_dict and ("<" in files_dict[name] or "React" in files_dict[name]):
+                        files_dict[name] = repair_truncated_jsx(files_dict[name])
+                except Exception:
+                    pass
+            elif name.endswith((".html", ".htm")):
+                try:
+                    from app.services.ai_service import repair_truncated_html
+                    if name in files_dict:
+                        files_dict[name] = repair_truncated_html(files_dict[name])
+                except Exception:
+                    pass
 
-    # Normalize title cleanly before deciding whether anything changed
+    await asyncio.to_thread(_finalize_updated_syntax)
+
+    # Normalize title cleanly before deciding whether anything changed (respect String(255) column limit)
     new_title = template.title
     if request.business_name and request.business_name.strip():
-        new_title = f"{request.business_name.strip()} (Customized)"
+        new_title = f"{request.business_name.strip()[:240]} (Customized)"
     elif not template.title.startswith("Customized ") and "(Customized)" not in template.title:
-        new_title = f"Customized {template.title}"
+        new_title = f"Customized {template.title[:240]}"
+    new_title = new_title[:255]
     title_changed = new_title != template.title
     if title_changed:
         template.title = new_title
@@ -4355,10 +4929,16 @@ Here are the codebase files:
             True,
         )
 
-        # 5. Save the updated ZIP back to the database as an isolated StoredFile
+        # 5. Save the updated ZIP back to the database as an isolated StoredFile (avoid stacking "customized_" > 255 chars)
+        raw_orig_fname = os.path.basename(str(stored_file.original_filename or "template.zip").strip()) or "template.zip"
+        clean_orig_fname = re.sub(r"^(?:customized_)+", "", raw_orig_fname) or "template.zip"
+        safe_orig_fname = f"customized_{clean_orig_fname}"
+        if len(safe_orig_fname) > 255:
+            stem, ext = os.path.splitext(safe_orig_fname)
+            safe_orig_fname = f"{stem[:max(1, 255 - len(ext))]}{ext}"[:255]
         new_stored_file = StoredFile(
             storage_key=f"templates/{template.id}/{uuid.uuid4().hex}/customized.zip",
-            original_filename=f"customized_{stored_file.original_filename or 'template.zip'}",
+            original_filename=safe_orig_fname,
             content_type=stored_file.content_type or "application/zip",
             size=len(new_zip_bytes),
             data=new_zip_bytes,
@@ -4748,61 +5328,71 @@ async def apply_live_preview_theme_color(
             if os.path.isdir(p_dir) and p_dir not in target_dirs:
                 target_dirs.append(p_dir)
 
-    for t_dir in target_dirs:
-        for root, dirs, files in os.walk(t_dir):
-            dirs[:] = [d for d in dirs if d not in ["dist", "build", "node_modules", ".output", ".git", "__MACOSX", ".venv"]]
-            for f_name in files:
-                f_path = os.path.join(root, f_name)
-                rel_path = os.path.relpath(f_path, t_dir).replace("\\", "/")
-                if f_name.endswith(".css"):
-                    try:
-                        with open(f_path, "r", encoding="utf-8", errors="ignore") as _f:
-                            original = _f.read()
-                        updated = update_css_text(original)
-                        if updated != original:
-                            with open(f_path, "w", encoding="utf-8") as _f:
-                                _f.write(updated)
-                            if rel_path not in updated_files:
-                                updated_files.append(rel_path)
-                            files_for_revision[rel_path] = updated
-                    except Exception as err:
-                        logger.warning(f"Failed updating CSS file {rel_path}: {err}")
-                elif f_name.endswith(".html") or f_name.endswith(".htm"):
-                    try:
-                        with open(f_path, "r", encoding="utf-8", errors="ignore") as _f:
-                            original = _f.read()
-                        updated = update_html_text(original)
-                        if updated != original:
-                            with open(f_path, "w", encoding="utf-8") as _f:
-                                _f.write(updated)
-                            if rel_path not in updated_files:
-                                updated_files.append(rel_path)
-                            files_for_revision[rel_path] = updated
-                    except Exception as err:
-                        logger.warning(f"Failed updating HTML file {rel_path}: {err}")
+    def _apply_theme_to_disk_sync() -> None:
+        for t_dir in target_dirs:
+            for root, dirs, files in os.walk(t_dir):
+                dirs[:] = [d for d in dirs if d not in ["dist", "build", "node_modules", ".output", ".git", "__MACOSX", ".venv"]]
+                for f_name in files:
+                    f_path = os.path.join(root, f_name)
+                    rel_path = os.path.relpath(f_path, t_dir).replace("\\", "/")
+                    if f_name.endswith(".css"):
+                        try:
+                            with open(f_path, "r", encoding="utf-8", errors="ignore") as _f:
+                                original = _f.read()
+                            updated = update_css_text(original)
+                            if updated != original:
+                                with open(f_path, "w", encoding="utf-8") as _f:
+                                    _f.write(updated)
+                                if rel_path not in updated_files:
+                                    updated_files.append(rel_path)
+                                files_for_revision[rel_path] = updated
+                        except Exception as err:
+                            logger.warning(f"Failed updating CSS file {rel_path}: {err}")
+                    elif f_name.endswith(".html") or f_name.endswith(".htm"):
+                        try:
+                            with open(f_path, "r", encoding="utf-8", errors="ignore") as _f:
+                                original = _f.read()
+                            updated = update_html_text(original)
+                            if updated != original:
+                                with open(f_path, "w", encoding="utf-8") as _f:
+                                    _f.write(updated)
+                                if rel_path not in updated_files:
+                                    updated_files.append(rel_path)
+                                files_for_revision[rel_path] = updated
+                        except Exception as err:
+                            logger.warning(f"Failed updating HTML file {rel_path}: {err}")
 
-    if files_for_revision and local_dir:
-        try:
-            local_project_manager.save_project_revision(
-                template_id=template_id,
-                files=files_for_revision,
-                instruction=f"Applied theme color {hex_formatted}",
-                slug=(template.slug if template else str(template_id))
-            )
-        except Exception as rev_err:
-            logger.warning(f"Could not save revision: {rev_err}")
+        if files_for_revision and local_dir:
+            try:
+                patched = local_project_manager.patch_project_files(
+                    template_id=template_id,
+                    changed_files=files_for_revision,
+                    instruction=f"Applied theme color {hex_formatted}",
+                    slug=(template.slug if template else str(template_id)),
+                    create_revision=True,
+                )
+                if patched is None:
+                    local_project_manager.save_project_revision(
+                        template_id=template_id,
+                        files=files_for_revision,
+                        instruction=f"Applied theme color {hex_formatted}",
+                        slug=(template.slug if template else str(template_id))
+                    )
+            except Exception as rev_err:
+                logger.warning(f"Could not save revision: {rev_err}")
 
-    # Update metadata.json if present
-    if local_dir:
-        try:
-            meta_file = Path(local_dir).parent / "metadata.json"
-            if meta_file.exists():
-                m_data = json.loads(meta_file.read_text(encoding="utf-8"))
-                m_data["primary_color"] = hex_formatted
-                m_data["theme_color"] = hex_formatted
-                meta_file.write_text(json.dumps(m_data, indent=2), encoding="utf-8")
-        except Exception:
-            pass
+        if local_dir:
+            try:
+                meta_file = Path(local_dir).parent / "metadata.json"
+                if meta_file.exists():
+                    m_data = json.loads(meta_file.read_text(encoding="utf-8"))
+                    m_data["primary_color"] = hex_formatted
+                    m_data["theme_color"] = hex_formatted
+                    meta_file.write_text(json.dumps(m_data, indent=2), encoding="utf-8")
+            except Exception:
+                pass
+
+    await asyncio.to_thread(_apply_theme_to_disk_sync)
 
     # Only update stored zip archive in database if template is a private DRAFT owned by the current user
     if template and template.status == TemplateStatus.DRAFT and current_user and template.seller_id == current_user.id:
@@ -4813,13 +5403,14 @@ async def apply_live_preview_theme_color(
             if match:
                 file_id = uuid.UUID(match.group(1))
                 archive_data = await _archive_bytes(db, file_id)
-                try:
+
+                def _rebuild_theme_zip() -> bytes:
                     with zipfile.ZipFile(io.BytesIO(archive_data), "r") as z_in:
                         dedup_items = {}
                         for item in z_in.infolist():
                             dedup_items[item.filename] = (item, z_in.read(item.filename))
                         new_zip_io = io.BytesIO()
-                        with zipfile.ZipFile(new_zip_io, "w", zipfile.ZIP_DEFLATED) as z_out:
+                        with zipfile.ZipFile(new_zip_io, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as z_out:
                             for fname, (item, f_bytes) in dedup_items.items():
                                 norm_zip_name = fname.replace("\\", "/")
                                 if not any(d in norm_zip_name.split("/") for d in ["dist", "build", "node_modules", ".output", ".git", "__MACOSX"]):
@@ -4843,8 +5434,16 @@ async def apply_live_preview_theme_color(
                                                     updated_files.append(norm_zip_name)
                                         except Exception:
                                             pass
-                                z_out.writestr(item, f_bytes)
-                    await _save_private_archive(db, template, new_zip_io.getvalue())
+                                ext = os.path.splitext(norm_zip_name.lower())[1]
+                                if ext in _COMPRESSED_MEDIA_EXTS:
+                                    z_out.writestr(fname, f_bytes, compress_type=zipfile.ZIP_STORED)
+                                else:
+                                    z_out.writestr(item, f_bytes)
+                    return new_zip_io.getvalue()
+
+                try:
+                    rebuilt_theme_zip = await asyncio.to_thread(_rebuild_theme_zip)
+                    await _save_private_archive(db, template, rebuilt_theme_zip)
                 except Exception as zip_err:
                     raise HTTPException(status_code=500, detail="Could not save the theme.") from zip_err
 
@@ -4948,6 +5547,85 @@ async def revoke_live_preview_changes(
         "message": "All session changes have been revoked and restored to original state.",
         "details": result,
         "original_color": original_color
+    }
+
+
+@router.post("/live/{template_id}/undo-revision")
+async def undo_live_preview_revision(
+    template_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    """
+    Steps back one saved revision in local_project_manager (rebuilding latest/ to rev_{N-1}),
+    synchronizes preview_dir and StoredFile ZIP, and returns the restored revision status.
+    """
+    import io
+    import shutil
+    import tempfile
+    import zipfile
+    from pathlib import Path
+    from app.core.local_project_manager import local_project_manager
+    from app.repositories.template_repo import TemplateRepository
+
+    template_repo = TemplateRepository(db)
+    clean_id = template_id.strip()
+    template = await template_repo.get_by_id_or_slug(clean_id)
+    if not template:
+        raise HTTPException(status_code=404, detail="Template not found")
+
+    is_admin = getattr(current_user, "is_admin", False) or getattr(current_user, "role", None) in ("admin", "super_admin")
+    if not is_admin and template.seller_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Not authorized to undo revisions for this template")
+
+    if template.status == TemplateStatus.PUBLISHED or template.template_origin == "studio":
+        return {"status": "noop", "message": "Marketplace template cannot be modified directly.", "restored_revision": 0, "remaining_revisions": 0}
+
+    def _sync_undo() -> dict[str, Any]:
+        undo_res = local_project_manager.undo_last_revision(str(template.id), slug=template.slug or "")
+        if undo_res.get("status") != "success":
+            return undo_res
+        latest_path = Path(undo_res["latest_dir"])
+        preview_dir = Path(tempfile.gettempdir()) / "ai_site_studio" / "live_previews" / str(template.id)
+        if preview_dir.exists():
+            shutil.rmtree(preview_dir, ignore_errors=True)
+        from app.core.safe_copy import copytree_without_symlinks
+        copytree_without_symlinks(latest_path, preview_dir, dirs_exist_ok=True, ignore=shutil.ignore_patterns("node_modules", ".git"))
+
+        zip_buf = io.BytesIO()
+        with zipfile.ZipFile(zip_buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as zf:
+            for r_root, r_dirs, r_files in os.walk(latest_path):
+                r_dirs[:] = [d for d in r_dirs if d not in ("node_modules", ".git", "__pycache__", ".venv", "dist", "build")]
+                for fn in r_files:
+                    fp = Path(r_root) / fn
+                    rel_n = fp.relative_to(latest_path).as_posix()
+                    ext = fp.suffix.lower()
+                    if ext in _COMPRESSED_MEDIA_EXTS:
+                        zf.write(fp, rel_n, compress_type=zipfile.ZIP_STORED)
+                    else:
+                        zf.write(fp, rel_n)
+        undo_res["zip_bytes"] = zip_buf.getvalue()
+        return undo_res
+
+    res = await asyncio.to_thread(_sync_undo)
+    if res.get("status") != "success":
+        return {
+            "status": "noop",
+            "message": "Already at the oldest saved version.",
+            "restored_revision": res.get("restored_revision", 0),
+            "remaining_revisions": res.get("remaining_revisions", 0),
+        }
+
+    new_zip = res.pop("zip_bytes", b"")
+    if new_zip:
+        await _save_private_archive(db, template, new_zip)
+        await db.commit()
+
+    return {
+        "status": "success",
+        "message": f"Restored previous edit (revision {res.get('restored_revision', 0)}).",
+        "restored_revision": res.get("restored_revision", 0),
+        "remaining_revisions": res.get("remaining_revisions", 0),
     }
 
 
@@ -5073,6 +5751,428 @@ async def edit_live_preview_find_replace(
     return {"status": "success", "template_id": str(template_id), "matches_found": len(updated_filenames), "ai_credits": remaining_tokens}
 
 
+_AI_CODE_EXTS = (".html", ".htm", ".jsx", ".js", ".css", ".tsx", ".ts", ".vue", ".svelte", ".py", ".sql", ".json", ".md")
+_AI_SKIP_DIRS = {"dist", "build", "out", "node_modules", ".output", ".git", "__pycache__", ".venv", "__MACOSX"}
+_AI_VENDOR_SKIP = (
+    ".min.", "bootstrap", "fontawesome", "font-awesome", "ionicons", "jquery",
+    "swiper", "magnific-popup", "pushy", "normalize.css", "animate.css",
+    "fonts.googleapis", "fonts.gstatic", ".map", "package-lock.json",
+    "site-studio-core.css", "site-studio-runtime.js", "watermark-license.html",
+    "commercial-license.html", "alembic/versions/"
+)
+
+
+async def _load_template_zip_bytes(db: AsyncSession, template: Template) -> bytes:
+    """Load the template's source ZIP bytes from DB/storage."""
+    from app.core.storage import storage
+
+    download_assets = template.download_assets or {}
+    zip_url = download_assets.get("zip")
+    if not zip_url:
+        raise HTTPException(status_code=400, detail="Template does not have source ZIP assets")
+
+    match = re.search(r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})", str(zip_url))
+    if not match:
+        raise HTTPException(status_code=400, detail="External/Invalid zip storage format")
+    file_id = uuid.UUID(match.group(1))
+
+    result = await db.execute(select(StoredFile).where(StoredFile.id == file_id))
+    stored_file = result.scalar_one_or_none()
+    if not stored_file:
+        raise HTTPException(status_code=404, detail="Source template archive file not found")
+
+    zip_data = stored_file.data if stored_file and stored_file.data else None
+    if not zip_data:
+        stored_file_data = await storage.get_file(db, file_id)
+        if not stored_file_data:
+            raise HTTPException(status_code=404, detail="Source template archive data not found")
+        zip_data = stored_file_data[0]
+    return zip_data
+
+
+def _extract_ai_source_files_from_zip(zip_data: bytes) -> tuple[dict[str, str], dict[str, str], str]:
+    """Decode editable text files from a template ZIP and compute frontend path prefix."""
+    import zipfile
+    import io
+
+    with zipfile.ZipFile(io.BytesIO(zip_data)) as archive:
+        files_dict = {
+            name: archive.read(name).decode("utf-8", errors="replace")
+            for name in archive.namelist()
+            if name.lower().endswith(_AI_CODE_EXTS)
+            and not (set(name.replace("\\", "/").split("/")) & _AI_SKIP_DIRS)
+        }
+    if not files_dict:
+        raise HTTPException(status_code=400, detail="Could not locate code files in template archive")
+
+    prompt_files: dict[str, str] = {}
+    for name, content in files_dict.items():
+        norm_name = name.replace("\\", "/").lower()
+        if not any(vk in norm_name for vk in _AI_VENDOR_SKIP) and not os.path.basename(norm_name).startswith(".env"):
+            prompt_files[name] = content
+    if not prompt_files:
+        prompt_files = dict(files_dict)
+
+    has_frontend_dir = any(n.replace("\\", "/").lower().startswith("frontend/") for n in files_dict)
+    has_client_dir = any(n.replace("\\", "/").lower().startswith("client/") for n in files_dict)
+    frontend_prefix = "frontend/" if has_frontend_dir else ("client/" if has_client_dir else "")
+    return files_dict, prompt_files, frontend_prefix
+
+
+def _clean_ai_code_response(text: str, language: str = "json") -> str:
+    text = (text or "").strip()
+    if text.startswith(f"```{language}"):
+        text = text.replace(f"```{language}", "", 1)
+    elif text.startswith("```"):
+        text = text.replace("```", "", 1)
+    if text.endswith("```"):
+        text = text[:-3]
+    return text.strip()
+
+
+def _parse_ai_json_response(raw_text: str) -> Any:
+    import json
+    from app.services.ai_service import fix_truncated_json, robust_json_loads
+
+    cleaned = _clean_ai_code_response(raw_text or "", "json")
+    if not cleaned:
+        return []
+
+    for candidate in (cleaned, re.sub(r',\s*([\]}])', r'\1', cleaned)):
+        try:
+            return json.loads(candidate, strict=False)
+        except Exception:
+            pass
+        start_idx = next((i for i, ch in enumerate(candidate) if ch in "[{"), -1)
+        if start_idx >= 0:
+            try:
+                obj, _ = json.JSONDecoder(strict=False).raw_decode(candidate[start_idx:])
+                return obj
+            except Exception:
+                pass
+
+    try:
+        repaired_trunc = fix_truncated_json(cleaned)
+        return json.loads(repaired_trunc, strict=False)
+    except Exception:
+        pass
+
+    extracted = []
+    obj_pattern = re.compile(
+        r'\{\s*"filename"\s*:\s*"([^"]+)"\s*,\s*"find"\s*:\s*"(.*?)"\s*,\s*"replace"\s*:\s*"(.*?)"\s*(?:,|\})',
+        re.S,
+    )
+    for m in obj_pattern.finditer(cleaned):
+        try:
+            fname_val = m.group(1)
+            find_val = bytes(m.group(2), "utf-8").decode("unicode_escape") if "\\" in m.group(2) else m.group(2)
+            repl_val = bytes(m.group(3), "utf-8").decode("unicode_escape") if "\\" in m.group(3) else m.group(3)
+            extracted.append({"filename": fname_val, "find": find_val, "replace": repl_val})
+        except Exception:
+            extracted.append({"filename": m.group(1), "find": m.group(2), "replace": m.group(3)})
+    if extracted:
+        return extracted
+
+    return robust_json_loads(cleaned)
+
+
+def _rank_and_select_ai_files(
+    prompt_files: dict[str, str],
+    prompt: str,
+    active_page: Optional[str],
+    scope: Optional[str],
+    plan: Optional[Dict[str, Any]] = None,
+) -> list[tuple[str, str]]:
+    """Prioritize files using prompt signals and optional approved plan, preserving all pages in all_pages scope."""
+    active_hint = (active_page or "").strip().lower().lstrip("/")
+    wants_backend = bool(re.search(
+        r"\b(?:backend|api|endpoint|route|routes|database|db|sql|server|fastapi|express|django|auth|login|contact|lead|leads|booking|newsletter|schema|model)\b",
+        prompt.lower(),
+    ))
+    prompt_words = {
+        w for w in re.findall(r"[a-z0-9]{3,}", prompt.lower())
+        if w not in {"the", "and", "for", "with", "this", "that", "from", "into", "change", "update", "make", "please", "template", "site", "page"}
+    }
+
+    planned_paths: set[str] = set()
+    planned_basenames: set[str] = set()
+    if isinstance(plan, dict):
+        for entry in (plan.get("target_pages") or []) + (plan.get("shared_files") or []):
+            if isinstance(entry, str) and entry.strip():
+                norm = entry.replace("\\", "/").strip().lstrip("./").lstrip("/").lower()
+                planned_paths.add(norm)
+                planned_basenames.add(os.path.basename(norm))
+        for step in plan.get("steps") or []:
+            if isinstance(step, dict) and isinstance(step.get("file"), str):
+                norm = step["file"].replace("\\", "/").strip().lstrip("./").lstrip("/").lower()
+                planned_paths.add(norm)
+                planned_basenames.add(os.path.basename(norm))
+
+    def _priority(item: tuple[str, str]):
+        fname = item[0].lower().replace("\\", "/")
+        base = os.path.basename(fname)
+        in_plan = 0 if (fname in planned_paths or base in planned_basenames) else 1
+        has_kw = 0 if any(w in item[1].lower() or w in fname for w in prompt_words) else 1
+        is_backend_file = "/backend/" in f"/{fname}" or "/server/" in f"/{fname}" or fname.endswith((".py", ".sql"))
+        is_active = bool(active_hint and (active_hint in fname or base == active_hint or base.startswith(active_hint + ".")))
+        if scope == "current_page" and is_active:
+            return (0, in_plan, has_kw, len(item[1]))
+        if in_plan == 0:
+            return (1, has_kw, len(item[1]))
+        if is_active:
+            return (2, has_kw, len(item[1]))
+        if is_backend_file:
+            return (2 if wants_backend else 4, has_kw, len(item[1]))
+        if any(k in base for k in ("app.", "home.", "hero.", "navbar.", "header.", "footer.", "layout.", "index.html", "index.css", "styles.css", "style.css")):
+            return (2, has_kw, len(item[1]))
+        if fname.endswith((".html", ".htm", ".css", ".jsx", ".tsx", ".vue", ".svelte")):
+            return (3, has_kw, len(item[1]))
+        return (5, has_kw, len(item[1]))
+
+    sorted_items = sorted(prompt_files.items(), key=_priority)
+    if scope == "current_page" and active_hint:
+        filtered = []
+        for name, content in sorted_items:
+            fname = name.lower().replace("\\", "/")
+            base = os.path.basename(fname)
+            is_active = active_hint in fname or base == active_hint or base.startswith(active_hint + ".")
+            is_shared_asset = fname.endswith((".css", ".js", ".jsx", ".tsx")) and any(
+                k in base for k in ("style", "styles", "index", "main", "theme", "navbar", "header", "footer", "layout", "app.")
+            )
+            in_plan = fname in planned_paths or base in planned_basenames
+            if is_active or is_shared_asset or in_plan:
+                filtered.append((name, content))
+        if filtered:
+            return filtered
+
+    # In all_pages mode (default), include all editable pages/layout/styles (plus planned/backend files when needed)
+    if not wants_backend and not planned_paths:
+        frontend_first = [
+            (n, c) for n, c in sorted_items
+            if not ("/backend/" in f"/{n.lower()}" or "/server/" in f"/{n.lower()}" or n.lower().endswith((".py", ".sql")))
+        ]
+        if frontend_first:
+            return frontend_first
+    return sorted_items
+
+
+def _batch_ai_files(
+    file_items: list[tuple[str, str]],
+    max_batch_chars: int = 55000,
+    max_files_per_batch: int = 4,
+    max_per_file_chars: int = 45000,
+) -> list[list[tuple[str, str]]]:
+    """Split editable files into balanced batches so every page is processed without truncation."""
+    batches: list[list[tuple[str, str]]] = []
+    current_batch: list[tuple[str, str]] = []
+    current_chars = 0
+    for name, content in file_items:
+        snippet_len = min(len(content), max_per_file_chars)
+        if current_batch and (
+            current_chars + snippet_len > max_batch_chars
+            or len(current_batch) >= max_files_per_batch
+        ):
+            batches.append(current_batch)
+            current_batch = []
+            current_chars = 0
+        current_batch.append((name, content))
+        current_chars += snippet_len
+    if current_batch:
+        batches.append(current_batch)
+    return batches
+
+
+def _build_compact_project_outline(prompt_files: dict[str, str], max_chars: int = 18000) -> str:
+    """Create a lightweight outline of all project files for fast multi-page planning."""
+    lines: list[str] = []
+    used = 0
+    for name in sorted(prompt_files.keys()):
+        content = prompt_files[name]
+        norm = name.replace("\\", "/")
+        lower = norm.lower()
+        title_match = re.search(r"<title[^>]*>(.*?)</title>", content, re.I | re.S)
+        headings = re.findall(r"<h[12][^>]*>(.*?)</h[12]>", content, re.I | re.S)
+        clean_headings = [re.sub(r"<[^>]+>", "", h).strip()[:60] for h in headings[:3]]
+        clean_headings = [h for h in clean_headings if h]
+        meta_parts = [f"{norm} ({len(content)} chars)"]
+        if title_match:
+            t_txt = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", title_match.group(1))).strip()[:70]
+            if t_txt:
+                meta_parts.append(f"title={t_txt!r}")
+        if clean_headings:
+            meta_parts.append(f"headings={clean_headings}")
+        if lower.endswith(".css"):
+            vars_found = re.findall(r"--[a-zA-Z0-9_-]+", content)[:8]
+            if vars_found:
+                meta_parts.append(f"css_vars={vars_found}")
+        line = "- " + " | ".join(meta_parts)
+        if used + len(line) + 1 > max_chars:
+            lines.append(f"- ... ({len(prompt_files) - len(lines)} additional files omitted)")
+            break
+        lines.append(line)
+        used += len(line) + 1
+    return "\n".join(lines)
+
+
+@router.post("/live/{template_id}/plan-ai")
+async def plan_live_preview_ai(
+    template_id: str,
+    request: AIEditRequest,
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Phase 1 of AI Editing: analyze all template pages & generate an editable multi-page plan (0 tokens)."""
+    from app.core.plans import calculate_ai_edit_token_credits
+    from app.services.preview_styles import edit_styles
+
+    template_repo = TemplateRepository(db)
+    template = await template_repo.get_by_id(template_id)
+    if not template:
+        raise HTTPException(status_code=404, detail="Template not found")
+    if not await _can_customize_template(db, current_user, template):
+        raise HTTPException(status_code=403, detail="Not authorized to edit this template")
+
+    available_credits = int(getattr(current_user, "ai_credits", 0) or 0)
+    estimated_cost = calculate_ai_edit_token_credits(request.prompt)
+
+    zip_data = await _load_template_zip_bytes(db, template)
+    files_dict, prompt_files, frontend_prefix = _extract_ai_source_files_from_zip(zip_data)
+
+    req_scope = (request.scope or "all_pages").strip().lower()
+    if req_scope not in ("all_pages", "current_page"):
+        req_scope = "all_pages"
+
+    html_pages = sorted([n for n in prompt_files if n.lower().endswith((".html", ".htm"))])
+    css_files = sorted([n for n in prompt_files if n.lower().endswith(".css")])
+
+    style_active_page = request.active_page if req_scope == "current_page" else None
+    style_preview = edit_styles(dict(files_dict), request.prompt, style_active_page)
+    if style_preview is not None:
+        matched_files, style_msg = style_preview
+        target_pages = sorted(matched_files) if matched_files else (
+            [p for p in html_pages if request.active_page and request.active_page.lower() in p.lower()]
+            if req_scope == "current_page" and request.active_page else html_pages
+        )
+        steps = [
+            {
+                "file": fpath,
+                "action": "edit",
+                "description": style_msg or f"Apply style update: {request.prompt[:100]}",
+            }
+            for fpath in (target_pages or list(prompt_files.keys())[:1])
+        ]
+        return {
+            "status": "planned",
+            "template_id": str(template.id),
+            "ai_credits": available_credits,
+            "estimated_token_cost": estimated_cost,
+            "plan": {
+                "summary": style_msg or f"Apply style changes across {len(steps)} file(s).",
+                "scope": req_scope,
+                "target_pages": target_pages,
+                "shared_files": css_files,
+                "all_editable_pages": html_pages,
+                "steps": steps,
+            },
+        }
+
+    outline = _build_compact_project_outline(prompt_files)
+    scope_instruction = (
+        f"Scope is CURRENT PAGE ONLY ({request.active_page or 'index.html'}). Only include the active page and shared CSS/layout files it relies on."
+        if req_scope == "current_page"
+        else "Scope is ALL PAGES across this website template. Ensure navbar, footer, branding, colors, theme, language, or multi-page changes cover ALL relevant HTML/page files and shared CSS/layout files—never stop at just index.html unless the request clearly targets only the home page."
+    )
+
+    plan_prompt = f"""You are a senior full-stack architect creating a concise, concrete execution plan BEFORE editing code.
+User request: "{request.prompt}"
+Active page tab: "{request.active_page or 'index.html'}"
+Frontend folder prefix: "{frontend_prefix or '(root)'}"
+{scope_instruction}
+
+Project file outline:
+{outline}
+
+Return ONLY valid JSON with this exact shape:
+{{
+  "summary": "1-2 sentence overview of what will change across pages",
+  "scope": "{req_scope}",
+  "target_pages": ["exact/file/path.html", "..."],
+  "shared_files": ["exact/style.css", "..."],
+  "steps": [
+    {{"file": "exact/file/path", "action": "edit" | "create", "description": "Specific concrete change to make in this file"}}
+  ]
+}}"""
+
+    plan_obj: Dict[str, Any] = {}
+    try:
+        raw_plan = await ai_service._generate_content(
+            plan_prompt,
+            response_mime_type="application/json",
+            feature_name="code_assistant",
+            preferred_provider="gemini",
+            provider_order_override=["gemini", "groq", "openrouter", "openai", "kimi", "azure", "cline", "ollama"],
+            request_timeout_seconds=25.0,
+            max_local_model_attempts=1,
+        )
+        parsed = _parse_ai_json_response(raw_plan)
+        if isinstance(parsed, dict):
+            plan_obj = parsed
+    except Exception:
+        plan_obj = {}
+
+    # Normalize and guarantee multi-page completeness in fallback / under-scoped plans
+    steps = [s for s in (plan_obj.get("steps") or []) if isinstance(s, dict) and s.get("file")]
+    target_pages = [p for p in (plan_obj.get("target_pages") or []) if isinstance(p, str) and p.strip()]
+    shared_files = [s for s in (plan_obj.get("shared_files") or []) if isinstance(s, str) and s.strip()]
+
+    if not steps:
+        if req_scope == "current_page" and request.active_page:
+            act_low = request.active_page.strip().lower().lstrip("/")
+            default_targets = [
+                n for n in html_pages
+                if act_low in n.lower() or os.path.basename(n).lower() == act_low
+            ] or html_pages[:1]
+        else:
+            default_targets = html_pages or sorted(prompt_files.keys())[:6]
+        target_pages = default_targets
+        shared_files = css_files[:3]
+        steps = [
+            {"file": fpath, "action": "edit", "description": f"Apply requested updates: {request.prompt[:100]}"}
+            for fpath in (default_targets + shared_files)
+        ]
+
+    if req_scope == "all_pages" and len(html_pages) > 1:
+        # Ensure all pages are listed when user chose all_pages unless only a single brand-new page is being created
+        step_files_low = {str(s.get("file", "")).replace("\\", "/").lower() for s in steps}
+        for page_path in html_pages:
+            norm_p = page_path.replace("\\", "/")
+            if norm_p.lower() not in step_files_low and os.path.basename(norm_p).lower() not in {os.path.basename(f) for f in step_files_low}:
+                if norm_p not in target_pages:
+                    target_pages.append(norm_p)
+                steps.append({
+                    "file": norm_p,
+                    "action": "edit",
+                    "description": f"Sync page-level updates & shared elements for: {request.prompt[:90]}",
+                })
+
+    summary = str(plan_obj.get("summary") or f"Edit {len(steps)} file(s) across {max(1, len(target_pages or html_pages))} page(s) to fulfill: {request.prompt[:110]}").strip()
+
+    return {
+        "status": "planned",
+        "template_id": str(template.id),
+        "ai_credits": available_credits,
+        "estimated_token_cost": estimated_cost,
+        "plan": {
+            "summary": summary,
+            "scope": req_scope,
+            "target_pages": target_pages or html_pages,
+            "shared_files": shared_files or css_files[:3],
+            "all_editable_pages": html_pages,
+            "steps": steps,
+        },
+    }
+
+
 @router.post("/live/{template_id}/edit-ai")
 async def edit_live_preview_ai(
     template_id: str,
@@ -5080,13 +6180,14 @@ async def edit_live_preview_ai(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    import asyncio
+    import json
     import zipfile
     import io
     import shutil
     import tempfile
-    from app.core.storage import storage
-    
-    print(f"[AI Editor] Incoming edit request for template={template_id} | prompt={request.prompt[:120]!r}", flush=True)
+
+    print(f"[AI Editor] Incoming edit request for template={template_id} | scope={request.scope or 'all_pages'} | prompt={request.prompt[:120]!r}", flush=True)
     template_repo = TemplateRepository(db)
     template = await template_repo.get_by_id(template_id)
     if not template:
@@ -5104,45 +6205,23 @@ async def edit_live_preview_ai(
 
     from app.core.request_limits import enforce_user_limit
     await enforce_user_limit(str(current_user.id), "template-ai-edit")
-        
+
     template = await _editable_draft(db, current_user, template)
     template_id = str(template.id)
 
-    download_assets = template.download_assets or {}
-    zip_url = download_assets.get("zip")
-    if not zip_url:
-        raise HTTPException(status_code=400, detail="Template does not have source ZIP assets")
-        
-    match = re.search(r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})", str(zip_url))
-    if not match:
-        raise HTTPException(status_code=400, detail="External/Invalid zip storage format")
-    file_id = uuid.UUID(match.group(1))
-        
-    result = await db.execute(select(StoredFile).where(StoredFile.id == file_id))
-    stored_file = result.scalar_one_or_none()
-    if not stored_file:
-        raise HTTPException(status_code=404, detail="Source template archive file not found")
+    zip_data = await _load_template_zip_bytes(db, template)
 
-    zip_data = stored_file.data if stored_file and stored_file.data else None
-    if not zip_data:
-        stored_file_data = await storage.get_file(db, file_id)
-        if not stored_file_data:
-            raise HTTPException(status_code=404, detail="Source template archive data not found")
-        zip_data = stored_file_data[0]
-    
     # Edit the saved sources, never stale, transformed or compiled preview files.
     from app.services.preview_styles import edit_styles
-    with zipfile.ZipFile(io.BytesIO(zip_data)) as archive:
-        files_dict = {
-            name: archive.read(name).decode("utf-8", errors="replace")
-            for name in archive.namelist()
-            if name.lower().endswith((".html", ".htm", ".jsx", ".js", ".css", ".tsx", ".ts", ".vue", ".svelte", ".py", ".sql", ".json", ".md"))
-            and not set(name.replace("\\", "/").split("/")) & {"dist", "build", "out", "node_modules", ".output", ".git", "__pycache__", ".venv", "__MACOSX"}
-        }
+    files_dict, prompt_files, frontend_prefix = _extract_ai_source_files_from_zip(zip_data)
     original_files = files_dict.copy()
-    if not files_dict:
-        raise HTTPException(status_code=400, detail="Could not locate code files in template archive")
-    style_edit = edit_styles(files_dict, request.prompt, request.active_page)
+
+    req_scope = (request.scope or "all_pages").strip().lower()
+    if req_scope not in ("all_pages", "current_page"):
+        req_scope = "all_pages"
+    style_active_page = request.active_page if (req_scope == "current_page" or re.search(r"\b(?:this|current|active)\s+page\b", request.prompt.lower())) else None
+
+    style_edit = edit_styles(files_dict, request.prompt, style_active_page)
     created_filenames: set[str] = set()
     if style_edit is not None:
         updated_filenames, message = style_edit
@@ -5150,161 +6229,104 @@ async def edit_live_preview_ai(
             return {"status": "warning", "message": message}
     else:
         message = None
-
-        # Filter out minified vendor libraries, locks, and studio watermark boilerplate while keeping full-stack frontend & backend files editable
-        VENDOR_SKIP = (
-            ".min.", "bootstrap", "fontawesome", "font-awesome", "ionicons", "jquery",
-            "swiper", "magnific-popup", "pushy", "normalize.css", "animate.css",
-            "fonts.googleapis", "fonts.gstatic", ".map", "package-lock.json",
-            "site-studio-core.css", "site-studio-runtime.js", "watermark-license.html",
-            "commercial-license.html", "alembic/versions/"
+        target_file_items = _rank_and_select_ai_files(
+            prompt_files=prompt_files,
+            prompt=request.prompt,
+            active_page=request.active_page,
+            scope=req_scope,
+            plan=request.plan,
         )
-        prompt_files = {}
-        for name, content in files_dict.items():
-            norm_name = name.replace("\\", "/").lower()
-            is_vendor = any(vk in norm_name for vk in VENDOR_SKIP)
-            if not is_vendor and not os.path.basename(norm_name).startswith(".env"):
-                prompt_files[name] = content
+        file_batches = _batch_ai_files(
+            target_file_items,
+            max_batch_chars=55000,
+            max_files_per_batch=4,
+            max_per_file_chars=45000,
+        )
+        plan_context = ""
+        if isinstance(request.plan, dict) and request.plan.get("steps"):
+            plan_context = "\nApproved multi-page execution plan:\n" + json.dumps(
+                {
+                    "summary": request.plan.get("summary"),
+                    "scope": request.plan.get("scope", req_scope),
+                    "steps": request.plan.get("steps"),
+                },
+                indent=2,
+            )[:6000]
 
-        # Fallback to all files if filtering removed everything
-        if not prompt_files:
-            prompt_files = files_dict
+        def _build_batch_prompt(batch_items: list[tuple[str, str]], batch_idx: int, total_batches: int) -> str:
+            max_per_file_chars = 45000
+            files_str = ""
+            for name, content in batch_items:
+                snippet = content if len(content) <= max_per_file_chars else content[:max_per_file_chars]
+                files_str += f"\n--- FILE: {name} ---\n{snippet}\n"
 
-        has_frontend_dir = any(n.replace("\\", "/").lower().startswith("frontend/") for n in files_dict)
-        has_client_dir = any(n.replace("\\", "/").lower().startswith("client/") for n in files_dict)
-        frontend_prefix = "frontend/" if has_frontend_dir else ("client/" if has_client_dir else "")
-
-        # 2. Prioritize active page, layout/shared components (Navbar/Header/Footer/Home), CSS, backend routes, and keyword matches
-        active_hint = (request.active_page or "").strip().lower().lstrip("/")
-        wants_backend = bool(re.search(r"\b(?:backend|api|endpoint|route|routes|database|db|sql|server|fastapi|express|django|auth|login|contact|lead|leads|booking|newsletter|schema|model)\b", request.prompt.lower()))
-        prompt_words = {w for w in re.findall(r"[a-z0-9]{3,}", request.prompt.lower()) if w not in {"the", "and", "for", "with", "this", "that", "from", "into", "change", "update", "make", "please", "template", "site", "page"}}
-
-        def _ai_file_priority(item):
-            fname = item[0].lower().replace("\\", "/")
-            base = os.path.basename(fname)
-            content_low = item[1].lower()
-            has_kw = 0 if any(w in content_low or w in fname for w in prompt_words) else 1
-            is_backend_file = "/backend/" in f"/{fname}" or "/server/" in f"/{fname}" or fname.endswith((".py", ".sql"))
-            if active_hint and (active_hint in fname or base == active_hint or base.startswith(active_hint + ".")):
-                return (0, has_kw, len(item[1]))
-            if is_backend_file:
-                return (1 if wants_backend else 3, has_kw, len(item[1]))
-            if any(k in base for k in ("app.", "home.", "hero.", "navbar.", "header.", "footer.", "layout.", "index.html", "index.css", "styles.css", "style.css")):
-                return (1, has_kw, len(item[1]))
-            if fname.endswith((".html", ".htm", ".css", ".jsx", ".tsx", ".vue", ".svelte")):
-                return (2, has_kw, len(item[1]))
-            return (4, has_kw, len(item[1]))
-
-        sorted_prompt_files = sorted(prompt_files.items(), key=_ai_file_priority)
-        files_str = ""
-        max_total_chars = 140000
-        max_per_file_chars = 40000
-        for name, content in sorted_prompt_files:
-            snippet = content if len(content) <= max_per_file_chars else content[:max_per_file_chars]
-            chunk_txt = f"\n--- FILE: {name} ---\n{snippet}\n"
-            if files_str and len(files_str) + len(chunk_txt) > max_total_chars:
-                continue
-            files_str += chunk_txt
-
-        ai_prompt = f"""You are a senior full-stack web developer agent.
-    Fulfill this user request completely across the provided website codebase (supports HTML single-page, HTML multi-page, React/Vue/Svelte SPAs, and full-stack frontend+backend projects): "{request.prompt}".
-
-    Rules:
-    1. Return ONLY a valid JSON list of edit blocks. No markdown prose outside JSON.
-    2. For EXISTING files, you may either:
-       - Edit targeted sections using {{"filename": "...", "find": "...", "replace": "..."}}, OR
-       - Replace the full file using {{"filename": "...", "action": "replace_all", "content": "..."}}.
-    3. To CREATE a NEW page or file inside this template (e.g. when the user asks to add a page, component, or backend route), use:
-       {{"filename": "{frontend_prefix}about.html", "action": "create", "content": "...complete file..."}}
-       CRITICAL when creating a new page: Copy this template's real <head> (stylesheets, fonts, CSS vars), <header>/<nav>, and <footer> (or layout/Navbar/Footer components for React/Vue), match this template's visual design system 100%, and ALSO add a navigation link to the new page inside existing pages/App navigation!
-    4. Escape double quotes inside JSON strings as \\" and preserve exact quotes/text in "find" so it matches the source file.
-    5. Apply ALL needed changes across frontend HTML/CSS/JS/JSX and backend routes/schemas/models so nothing is left half-finished.
-
-    Format example:
-    [
-      {{"filename": "{frontend_prefix}index.html", "find": "<h1>Old</h1>", "replace": "<h1>New</h1>"}},
-      {{"filename": "{frontend_prefix}pricing.html", "action": "create", "content": "<!DOCTYPE html>..."}}
-    ]
-
-    Here are the codebase files:
-    {files_str}
-    """
-        def clean_code_response(text: str, language: str) -> str:
-            text = text.strip()
-            if text.startswith(f"```{language}"):
-                text = text.replace(f"```{language}", "", 1)
-            elif text.startswith("```"):
-                text = text.replace("```", "", 1)
-            if text.endswith("```"):
-                text = text[:-3]
-            return text.strip()
-
-        def _parse_ai_edit_chunks(raw_text: str):
-            import json
-            from app.services.ai_service import fix_truncated_json, robust_json_loads
-            cleaned = clean_code_response(raw_text or "", "json")
-            if not cleaned:
-                return []
-
-            for candidate in (cleaned, re.sub(r',\s*([\]}])', r'\1', cleaned)):
-                try:
-                    return json.loads(candidate, strict=False)
-                except Exception:
-                    pass
-                start_idx = next((i for i, ch in enumerate(candidate) if ch in "[{"), -1)
-                if start_idx >= 0:
-                    try:
-                        obj, _ = json.JSONDecoder(strict=False).raw_decode(candidate[start_idx:])
-                        return obj
-                    except Exception:
-                        pass
-
-            try:
-                repaired_trunc = fix_truncated_json(cleaned)
-                return json.loads(repaired_trunc, strict=False)
-            except Exception:
-                pass
-
-            extracted = []
-            obj_pattern = re.compile(
-                r'\{\s*"filename"\s*:\s*"([^"]+)"\s*,\s*"find"\s*:\s*"(.*?)"\s*,\s*"replace"\s*:\s*"(.*?)"\s*(?:,|\})',
-                re.S,
+            create_rule = (
+                f'3. To CREATE a NEW page or file inside this template (e.g. when the user asks or plan specifies creating a page), use:\n'
+                f'   {{"filename": "{frontend_prefix}about.html", "action": "create", "content": "...complete file..."}}\n'
+                f'   CRITICAL when creating a new page: Copy this template\'s real <head> (stylesheets, fonts, CSS vars), <header>/<nav>, and <footer> (or layout/Navbar/Footer components for React/Vue), match this template\'s visual design system 100%, and ALSO add a navigation link to the new page inside existing pages/App navigation!'
+                if batch_idx == 0
+                else '3. Only edit existing files provided in THIS batch (new file creations are handled in Batch 1).'
             )
-            for m in obj_pattern.finditer(cleaned):
-                try:
-                    fname_val = m.group(1)
-                    find_val = bytes(m.group(2), "utf-8").decode("unicode_escape") if "\\" in m.group(2) else m.group(2)
-                    repl_val = bytes(m.group(3), "utf-8").decode("unicode_escape") if "\\" in m.group(3) else m.group(3)
-                    extracted.append({"filename": fname_val, "find": find_val, "replace": repl_val})
-                except Exception:
-                    extracted.append({"filename": m.group(1), "find": m.group(2), "replace": m.group(3)})
-            if extracted:
-                return extracted
+            return f"""You are a senior full-stack web developer agent executing batch {batch_idx + 1} of {total_batches}.
+Fulfill this user request completely across EVERY file in this batch (supports HTML single-page, HTML multi-page, React/Vue/Svelte SPAs, and full-stack frontend+backend projects): "{request.prompt}".{plan_context}
 
-            return robust_json_loads(cleaned)
+Rules:
+1. Return ONLY a valid JSON list of edit blocks. No markdown prose outside JSON.
+2. For EXISTING files in this batch, update EVERY page/stylesheet in this batch that needs changes—never leave secondary pages unedited! You may either:
+   - Edit targeted sections using {{"filename": "...", "find": "...", "replace": "..."}}, OR
+   - Replace the full file using {{"filename": "...", "action": "replace_all", "content": "..."}}.
+{create_rule}
+4. Escape double quotes inside JSON strings as \\" and preserve exact quotes/text in "find" so it matches the source file.
+5. Apply ALL needed changes consistently across the files in this batch so multi-page sites stay cohesive.
 
-        try:
-            print(f"[AI Editor] Invoking LLM code_assistant for template={template_id}...", flush=True)
-            raw_code = await ai_service._generate_content(
-                ai_prompt,
-                response_mime_type="application/json",
-                feature_name="code_assistant",
-                preferred_provider="gemini",
-                provider_order_override=["gemini", "groq", "openrouter", "openai", "kimi", "azure", "cline", "ollama"],
-                request_timeout_seconds=35.0,
-                max_local_model_attempts=1,
-            )
-            print(f"[AI Editor] LLM response received for template={template_id} ({len(raw_code or '')} chars).", flush=True)
-            chunks = _parse_ai_edit_chunks(raw_code)
-            if isinstance(chunks, dict) and isinstance(chunks.get("edits"), list):
-                chunks = chunks["edits"]
-            if not isinstance(chunks, list):
-                if isinstance(chunks, dict):
-                    chunks = [{"filename": k, "find": files_dict.get(k, ""), "replace": v} for k, v in chunks.items()]
-                else:
-                    chunks = []
-        except Exception as e:
-            raise HTTPException(status_code=500, detail=f"Failed to refine template code via AI: {str(e)}")
+Format example:
+[
+  {{"filename": "{batch_items[0][0]}", "find": "<h1>Old</h1>", "replace": "<h1>New</h1>"}}
+]
+
+Here are the codebase files for batch {batch_idx + 1}/{total_batches}:
+{files_str}
+"""
+
+        sem = asyncio.Semaphore(3)
+
+        async def _run_batch(batch_items: list[tuple[str, str]], batch_idx: int) -> list[dict]:
+            async with sem:
+                batch_prompt = _build_batch_prompt(batch_items, batch_idx, len(file_batches))
+                print(f"[AI Editor] Invoking LLM batch {batch_idx + 1}/{len(file_batches)} ({len(batch_items)} files) for template={template_id}...", flush=True)
+                raw_code = await ai_service._generate_content(
+                    batch_prompt,
+                    response_mime_type="application/json",
+                    feature_name="code_assistant",
+                    preferred_provider="gemini",
+                    provider_order_override=["gemini", "groq", "openrouter", "openai", "kimi", "azure", "cline", "ollama"],
+                    request_timeout_seconds=45.0,
+                    max_local_model_attempts=1,
+                )
+                print(f"[AI Editor] LLM batch {batch_idx + 1}/{len(file_batches)} received ({len(raw_code or '')} chars).", flush=True)
+                parsed = _parse_ai_json_response(raw_code)
+                if isinstance(parsed, dict) and isinstance(parsed.get("edits"), list):
+                    parsed = parsed["edits"]
+                if not isinstance(parsed, list):
+                    if isinstance(parsed, dict):
+                        parsed = [{"filename": k, "find": files_dict.get(k, ""), "replace": v} for k, v in parsed.items()]
+                    else:
+                        parsed = []
+                return [c for c in parsed if isinstance(c, dict)]
+
+        batch_results = await asyncio.gather(
+            *[_run_batch(batch, idx) for idx, batch in enumerate(file_batches)],
+            return_exceptions=True,
+        )
+        chunks: list[dict] = []
+        batch_errors: list[Exception] = []
+        for res in batch_results:
+            if isinstance(res, Exception):
+                batch_errors.append(res)
+            elif isinstance(res, list):
+                chunks.extend(res)
+        if not chunks and batch_errors and len(batch_errors) == len(file_batches):
+            raise HTTPException(status_code=500, detail=f"Failed to refine template code via AI: {str(batch_errors[0])}")
 
         ALLOWED_CREATE_EXTS = (".html", ".htm", ".css", ".js", ".jsx", ".ts", ".tsx", ".vue", ".svelte", ".py", ".sql", ".json", ".md")
 
@@ -5403,7 +6425,7 @@ async def edit_live_preview_ai(
                     if re.search(r"\bdark\s*(?:theme|mode)\b", request.prompt.lower()) and not color_tokens
                     else f"change website background to {color_tokens[0]}"
                 )
-                edit_styles(files_dict, synthetic_prompt, request.active_page)
+                edit_styles(files_dict, synthetic_prompt, style_active_page)
 
         updated_filenames = {
             name for name in files_dict
@@ -5446,6 +6468,7 @@ async def edit_live_preview_ai(
     os.makedirs(preview_dir, exist_ok=True)
     from app.services.security_scanner import security_scanner
     security_scanner.sanitize_extract_zip(new_zip_bytes, Path(preview_dir))
+    _flatten_single_wrapper_dir(Path(preview_dir))
 
     # Also sync updated ZIP to local_project_manager (latest/) so disk projects stay updated
     try:
@@ -5476,6 +6499,7 @@ async def edit_live_preview_ai(
         "ai_credits": remaining_tokens,
         "message": message or f"Saved changes in {len(updated_filenames)} source file(s). Check the live preview.",
         "changed_files": sorted(updated_filenames),
+        "updated_files": sorted(updated_filenames),
         "created_files": sorted(created_filenames),
         "pages": pages_list,
     }
@@ -6044,6 +7068,7 @@ export default function {comp_name}() {{
     os.makedirs(preview_dir, exist_ok=True)
     from app.services.security_scanner import security_scanner
     security_scanner.sanitize_extract_zip(new_zip_bytes, Path(preview_dir))
+    _flatten_single_wrapper_dir(Path(preview_dir))
 
     try:
         from app.core.local_project_manager import local_project_manager
@@ -10247,6 +11272,50 @@ async def serve_live_preview(
             return;
           }}
 
+          // (10c) Per-Tag / Class Live Color, Background & Text Updates (fast single <style> update)
+          if ((key === 'tagElementColor' || key === 'tagElementBgColor') && value && typeof value === 'object' && value.selector) {{
+            try {{
+              window.__studioTagColors = window.__studioTagColors || {{}};
+              window.__studioTagBgColors = window.__studioTagBgColors || {{}};
+              if (key === 'tagElementColor') {{
+                if (value.color) window.__studioTagColors[value.selector] = value.color;
+                else delete window.__studioTagColors[value.selector];
+              }} else {{
+                if (value.color) window.__studioTagBgColors[value.selector] = value.color;
+                else delete window.__studioTagBgColors[value.selector];
+              }}
+              let tagStyle = document.getElementById('studio-live-tag-colors');
+              if (!tagStyle) {{
+                tagStyle = document.createElement('style');
+                tagStyle.id = 'studio-live-tag-colors';
+                document.head.appendChild(tagStyle);
+              }}
+              const cssLines = [];
+              Object.keys(window.__studioTagColors).forEach(function(sel) {{
+                if (window.__studioTagColors[sel]) cssLines.push(sel + ' {{ color: ' + window.__studioTagColors[sel] + ' !important; }}');
+              }});
+              Object.keys(window.__studioTagBgColors).forEach(function(sel) {{
+                if (window.__studioTagBgColors[sel]) cssLines.push(sel + ' {{ background-color: ' + window.__studioTagBgColors[sel] + ' !important; }}');
+              }});
+              tagStyle.textContent = cssLines.join('\\n');
+            }} catch (_) {{}}
+            return;
+          }}
+
+          if (key === 'tagElementText' && value && typeof value === 'object') {{
+            try {{
+              const matches = value.selector ? Array.from(document.querySelectorAll(value.selector)) : [];
+              const prevT = (value.prevText || '').trim();
+              let targetEl = matches.find(function(el) {{
+                return prevT && (el.textContent || '').replace(/\\s+/g, ' ').trim() === prevT;
+              }}) || matches[0];
+              if (targetEl && typeof value.text === 'string') {{
+                targetEl.textContent = value.text;
+              }}
+            }} catch (_) {{}}
+            return;
+          }}
+
           // (11) Smart Universal Text Match & Replace (works for textItems, bio, stats, anything typed or pasted)
           if (typeof value === 'string' && value.trim()) {{
             const targetToFind = originalText;
@@ -10763,6 +11832,7 @@ async def serve_live_preview(
                 pass
         from app.services.security_scanner import security_scanner
         preview_headers = security_scanner.get_secure_preview_headers()
+        preview_headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
         preview_headers["Access-Control-Allow-Origin"] = "*"
         preview_headers["Access-Control-Allow-Methods"] = "GET, HEAD, OPTIONS"
         preview_headers["Access-Control-Allow-Headers"] = "*"

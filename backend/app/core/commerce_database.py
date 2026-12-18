@@ -1,6 +1,7 @@
 """Isolated database for customer accounts and generated storefront commerce."""
 
 from typing import AsyncGenerator
+from sqlalchemy import text
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase
@@ -50,4 +51,8 @@ async def init_commerce_db() -> None:
                                      CommerceOrderItem, CommerceProduct, CommerceSession)
     del CommerceCustomer, CommerceNotificationSettings, CommerceOrder, CommerceOrderItem, CommerceProduct, CommerceSession
     async with commerce_engine.begin() as connection:
+        # create_all's existence check and CREATE are not atomic across workers.
+        # PostgreSQL releases this lock automatically on commit or rollback.
+        if connection.dialect.name == "postgresql":
+            await connection.execute(text("SELECT pg_advisory_xact_lock(7812901401)"))
         await connection.run_sync(CommerceBase.metadata.create_all)

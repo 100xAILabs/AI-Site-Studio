@@ -439,8 +439,7 @@ async def create_withdrawal_request(
             bank_name=bank_name,
             account_holder_name=account_holder_name,
             account_number=account_number,
-            ifsc_or_routing=ifsc_code,
-            country=current_user.country or "IN",
+            ifsc_code=ifsc_code,
         )
         if not ok_bank:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=bank_err)

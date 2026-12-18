@@ -10,6 +10,13 @@ from app.services.ai_service import ai_service
 
 logger = logging.getLogger(__name__)
 
+VISUAL_IDENTITY_GUIDANCE = """Visual identity and animation requirements
+- Choose an animation style that fits the approved brand and audience. Describe the intended style and where each effect appears. Options include restrained editorial fades and image reveals, smooth staggered entrances, playful button feedback, or subtle product transitions. Use a consistent timing and easing scale across pages.
+- Specify hero, navigation, cards, galleries and form feedback where relevant. Prefer transform and opacity, support keyboard focus and prefers-reduced-motion, and keep content visible if JavaScript fails. Avoid flashing, excessive parallax, and continuous animation of large surfaces.
+- Use the supplied logo and preserve its proportions, colors and clear space. If no logo is supplied, propose a simple original wordmark or monogram using the approved business name and palette. Specify a reusable, editable SVG mark, a compact favicon, and light/dark variants where needed. Do not invent brand claims or imitate another company's logo.
+- Use the same logo in the header and footer, link it to Home, provide an accessible name, and ensure it remains legible on mobile. Include the logo asset path and animation implementation in the chosen framework or HTML/CSS files.
+"""
+
 
 class ProductionPromptAgent:
     """Builds a structured, deployment-ready project specification for code-generation agents."""
@@ -60,6 +67,7 @@ Approved sitemap and sections: {json.dumps(plan.get('pages', []), ensure_ascii=F
 Owner answers: {json.dumps(answers, ensure_ascii=False)[:7000]}
 Visual direction: {str(plan.get('design_direction') or '')[:2500]}
 Approved color palette: {ds_summary or 'Use the approved visual direction'}
+{VISUAL_IDENTITY_GUIDANCE}
 Owner-uploaded images and roles: {json.dumps(image_assets[:16], ensure_ascii=False)[:6000]}
 Other image URLs: {json.dumps(image_urls[:16], ensure_ascii=False)[:4000]}
 {profile_guidance}
@@ -81,7 +89,7 @@ Write a thorough, clear specification with headings for:
    - NON-LAZY ALL-DATA MANDATE: Detail every section with full, rich content using ALL provided owner answers and skills.
    - 1:1 ASSET UTILIZATION: If owner-uploaded gallery or portfolio images are provided, explicitly require a dedicated card for EVERY single uploaded photograph without omitting or repeating any image.
 6. Real Content & Working Actions (use owner answers for email, mobile, phone, address, and amenities/skills; wire forms to real API endpoints with graceful error handling)
-7. Image Placement & Motion System (detail the exact placement of every uploaded photo: profile photo in About/Bio, logo in Header/Footer, and all uploaded photos in the gallery/showcase with zero duplicates; specify a unified motion language with choreographed hero entrances, staggered section and image reveals, scroll-linked progress or restrained parallax where appropriate, polished navigation transitions, distinctive card and gallery interactions, tactile controls, and reduced-motion behavior. Prefer the framework already in the project such as Framer Motion or GSAP when present, otherwise implement with CSS and IntersectionObserver. Avoid layout-thrashing animation, perpetual motion on large areas, and animation-only navigation.)
+7. Image Placement, Logo Design & Animation Style (detail the exact placement of every uploaded photo, the supplied or proposed logo and its variants, and the chosen animation style with timing, interaction states and reduced-motion behavior. Follow the visual identity requirements above. Prefer an existing animation library or CSS and IntersectionObserver. Avoid layout-thrashing animation, perpetual motion on large areas, and animation-only navigation.)
 8. Production Readiness & Deployment Acceptance Criteria
    - Zero TypeScript, JSX, or Python syntax errors; zero missing imports or undeclared packages.
    - Responsive across 360px mobile, 768px tablet, and desktop with zero horizontal overflow.
@@ -101,7 +109,10 @@ Make the site distinctive, polished, responsive, and visibly animated with reduc
         build_prompt = str(result or "").strip()
         if len(build_prompt) < 400:
             raise ValueError("The Production Prompt Agent returned an incomplete build prompt. Please regenerate it.")
-        return build_prompt[:60000]
+        # Keep these requirements in the editable output even if the model omits them.
+        build_prompt = build_prompt[:60000 - len(VISUAL_IDENTITY_GUIDANCE) - 2]
+        build_prompt += "\n\n" + VISUAL_IDENTITY_GUIDANCE
+        return build_prompt
 
 
 production_prompt_agent = ProductionPromptAgent()

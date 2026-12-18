@@ -68,12 +68,12 @@ def test_text_agent_content_dictionary():
 
 
 def test_site_compiler_sitemap_and_robots():
-    sitemap = generate_sitemap_xml(["index.html", "projects.html", "about.html", "contact.html"])
+    sitemap = generate_sitemap_xml(["index.html", "projects.html", "about.html", "contact.html"], "https://example.com")
     assert "<loc>https://example.com/index.html</loc>" in sitemap
     assert "<priority>1.0</priority>" in sitemap
     assert "<priority>0.8</priority>" in sitemap
 
-    robots = generate_robots_txt()
+    robots = generate_robots_txt("https://example.com")
     assert "User-agent: *" in robots
     assert "Sitemap: https://example.com/sitemap.xml" in robots
 

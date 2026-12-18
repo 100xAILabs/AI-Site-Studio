@@ -8,9 +8,12 @@ Provides tenant-scoped lifecycle management:
 - Real-time build & runtime logs
 """
 
+import os
+import re
 import uuid
 import asyncio
 import logging
+from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import List, Optional, Dict, Any, Union

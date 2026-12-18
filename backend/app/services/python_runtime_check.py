@@ -36,7 +36,20 @@ def verify_python_health(files: dict[str, str], *, probe_script: str | None = No
                 entry.uid = entry.gid = 1000
                 tar.addfile(entry, io.BytesIO(data))
         # The trusted runtime image contains dependencies only, never platform source or secrets.
-        script = "from fastapi.testclient import TestClient; from app.main import app; exec(\"with TestClient(app) as c:\\n r=c.get('/api/health'); assert r.status_code == 200, r.text\"); print('HEALTH_OK')"
+        script = """import asyncio
+import httpx
+from app.main import app
+
+async def check():
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.get("/api/health")
+            assert response.status_code == 200, response.text
+    print("HEALTH_OK")
+
+asyncio.run(check())
+"""
         if probe_script is not None:
             script = probe_script
         client = docker.from_env(timeout=20)

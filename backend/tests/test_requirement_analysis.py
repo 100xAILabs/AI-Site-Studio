@@ -311,8 +311,8 @@ def test_post_plan_chooses_fullstack_when_plan_needs_backend():
     assert spec.database_type == "postgresql"
 
 
-def test_post_plan_chooses_static_when_fullstack_not_needed():
-    """Post-plan analysis chooses Static (HTML + CSS + JS) when planned pages have no backend/database requirements."""
+def test_post_plan_contact_form_requires_hybrid_delivery():
+    """A planned contact form requires delivery even without a persistent database."""
     plan = {
         "title": "Artisan Bistro",
         "summary": "Showcase restaurant website with menu, chef story, and location details.",
@@ -328,9 +328,9 @@ def test_post_plan_chooses_static_when_fullstack_not_needed():
         genre="Restaurant",
         plan=plan,
     )
-    assert spec.architecture_type == ArchitectureType.STATIC
-    assert spec.stack_key == "html-css-js"
-    assert spec.backend_required is False
+    assert spec.architecture_type == ArchitectureType.HYBRID
+    assert spec.stack_key == "hybrid-serverless-api"
+    assert spec.backend_required is True
     assert spec.database_required is False
 
 

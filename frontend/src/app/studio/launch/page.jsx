@@ -99,6 +99,9 @@ function StudioLaunchPage() {
     price: 0,
   };
 
+  const testAudit = effectiveTemplate?.changelog?.test_audit;
+  const sourceVerified = testAudit?.release_status === "verified";
+
   // Website details
   const siteTitle = effectiveTemplate?.title || "My Studio Website";
   const selectedFramework = String(effectiveTemplate?.framework || "html").toLowerCase();
@@ -170,14 +173,14 @@ function StudioLaunchPage() {
         <div className="launch-hero-card">
           <div className="launch-status-pill">
             <CheckCircle2 size={15} />
-            <span>Website Compilation Ready</span>
+            <span>{sourceVerified ? "Source Checks Passed" : "Website Needs Verification"}</span>
           </div>
 
           <h1 className="launch-site-title">{siteTitle}</h1>
 
           <p className="launch-site-desc">
             {effectiveTemplate?.short_description ||
-              "Your custom website is completely synthesized with rich content, responsive styling, and production-ready source code."}
+              "Your custom website is completely synthesized with rich content, responsive styling, and editable source code."}
           </p>
 
           <div className="launch-meta-tags">
@@ -191,7 +194,7 @@ function StudioLaunchPage() {
             </span>
             <span className="launch-meta-pill">
               <ShieldCheck size={14} className="launch-meta-icon-emerald" />
-              <span>100% Mobile Responsive</span>
+              <span>Desktop & mobile acceptance testing required</span>
             </span>
             <span className="launch-meta-pill">
               <span className="text-emerald-600 font-bold flex items-center gap-1">
@@ -200,6 +203,10 @@ function StudioLaunchPage() {
             </span>
           </div>
 
+          {!sourceVerified && <div role="status" className="launch-site-desc">
+            <p>{testAudit?.summary || "No current verification report is available for this project."}</p>
+            <ul>{(testAudit?.validation_warnings || []).map((warning, index) => <li key={index}>{warning}</li>)}</ul>
+          </div>}
           {/* Primary Action Buttons Stack */}
           <div className="launch-actions-stack">
             {/* 1. Download Source Code ZIP (Available directly to all users) */}

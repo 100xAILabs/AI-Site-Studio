@@ -16,6 +16,7 @@ const AGENTS = [
 export const useStudioBuildStore = create((set, get) => ({
   isBuilding: false,
   isComplete: false,
+    releaseStatus: "unverified",
   isPlanning: false,
   projectTitle: "",
   genre: "",
@@ -50,6 +51,7 @@ export const useStudioBuildStore = create((set, get) => ({
   resetBuild: () => set({
     isBuilding: false,
     isComplete: false,
+    releaseStatus: "unverified",
     isPlanning: false,
     events: [],
     progress: 0,
@@ -75,6 +77,7 @@ export const useStudioBuildStore = create((set, get) => ({
     set({
       isBuilding: true,
       isComplete: false,
+    releaseStatus: "unverified",
       error: null,
       events: [],
       progress: 10,
@@ -164,9 +167,10 @@ export const useStudioBuildStore = create((set, get) => ({
             set({
               isBuilding: false,
               isComplete: true,
+              releaseStatus: item.release_status || "needs_attention",
               progress: 100,
               completedTemplateId: newTemplateId,
-              activeAgent: "Completed",
+              activeAgent: item.release_status === "verified" ? "Source verified" : "Needs verification",
             });
 
             // Automatically move to the new Launch Hub page

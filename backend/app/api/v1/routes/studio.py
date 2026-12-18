@@ -461,12 +461,12 @@ async def generate_studio_project(
                             if event.get("type") in {"agent", "page"}:
                                 b.current_phase = str(event.get("agent") or event.get("name") or event.get("filename") or b.current_phase)[:80]
                             if event.get("type") == "complete":
-                                generation_succeeded = True
+                                generation_succeeded = event.get("release_status") == "verified"
                                 project = event.get("project") or {}
-                                b.status = "completed"
-                                b.current_phase = "completed"
+                                b.status = "completed" if generation_succeeded else "needs_attention"
+                                b.current_phase = "completed" if generation_succeeded else "validation_failed"
                                 b.template_id = UUID(str(project["id"]))
-                                b.result_summary = f"Created {project.get('title') or b.title} with {project.get('pages_count') or 1} page(s)."
+                                b.result_summary = ("Verified source. " if generation_succeeded else "Source saved; validation needs attention. ") + f"Created {project.get('title') or b.title} with {project.get('pages_count') or 1} page(s)."
                                 b.finished_at = datetime.now(timezone.utc)
                                 last_message_sequence += 1
                                 ev_db.add(StudioBuildMessage(build_id=build_id, sequence=last_message_sequence, role="assistant", content=b.result_summary, message_type="build_summary"))
@@ -684,7 +684,7 @@ async def iterate_studio_build(
     build = await db.get(StudioBuild, build_id)
     if not build or build.user_id != current_user.id:
         raise HTTPException(status_code=404, detail="Studio build not found.")
-    if build.status not in ("completed", "failed"):
+    if build.status not in ("completed", "failed", "needs_attention"):
         raise HTTPException(status_code=409, detail="Build must be completed before iterating.")
     if not build.template_id:
         raise HTTPException(status_code=409, detail="No generated project found for this build.")

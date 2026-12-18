@@ -316,6 +316,62 @@ async def get_user_trash(
     return result
 
 
+@router.post("/trash/restore-all")
+async def restore_all_user_trash(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Restore all soft-deleted templates/drafts belonging to the current user within the 7-day retention window.
+    """
+    from datetime import datetime, timedelta, timezone
+    from sqlalchemy import select, or_
+    from app.models.template import Template
+    from app.core.redis import cache_delete, cache_delete_pattern, CacheKeys
+
+    now = datetime.now(timezone.utc)
+    seven_days_ago = now - timedelta(days=7)
+    stmt = select(Template).where(
+        Template.is_deleted.is_(True),
+        Template.deleted_at >= seven_days_ago,
+        or_(
+            Template.seller_id == current_user.id,
+            getattr(Template, "creator_id", Template.seller_id) == current_user.id,
+        ),
+    )
+    res = await db.execute(stmt)
+    items = res.scalars().all()
+
+    restored_ids = []
+    restored_slugs = []
+    for item in items:
+        item.is_deleted = False
+        item.deleted_at = None
+        item.deleted_by_id = None
+        restored_ids.append(str(item.id))
+        if item.slug:
+            restored_slugs.append(item.slug)
+
+    await db.commit()
+
+    try:
+        for tid in restored_ids:
+            await cache_delete(CacheKeys.template(tid))
+        for tslug in restored_slugs:
+            await cache_delete(CacheKeys.template(tslug))
+        await cache_delete_pattern("templates:featured:*")
+        fast_catalog.invalidate()
+    except Exception:
+        pass
+
+    return {
+        "status": "success",
+        "restored_count": len(restored_ids),
+        "restored_ids": restored_ids,
+        "message": f"Restored {len(restored_ids)} template(s) from Trash.",
+    }
+
+
 @router.get("/git-repos")
 async def list_git_repos(
     username: Optional[str] = Query(None),

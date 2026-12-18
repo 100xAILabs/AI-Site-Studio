@@ -180,6 +180,8 @@ class RequirementAnalyzer:
         """
         plan = plan or {}
         req = (requested_stack or "auto").strip().lower()
+        if req == "hybrid-serverless-api":
+            return self._build_hybrid_spec(prompt, category, genre, reasoning="HTML with server-side form delivery selected.")
         if req == "html-css-js":
             return self._build_static_spec(
                 prompt, category, genre,
@@ -306,6 +308,12 @@ class RequirementAnalyzer:
                 reasoning=reason,
                 features=["React Interactive UI", "Python FastAPI REST API", "PostgreSQL Database", "JWT Auth & CRUD"],
             )
+
+        # Form capabilities survive planning even for portfolio/company categories.
+        if req == "hybrid-serverless-api" or any(re.search(pattern, combined_scrubbed) for pattern in HYBRID_DYNAMIC_TRIGGERS):
+            return self._build_hybrid_spec(prompt, category, genre,
+                reasoning="The approved pages require working form delivery.",
+                features=["Contact and lead capture", "Server-side email delivery"])
 
         # 5. Default to Static when Full-Stack is not needed
         static_reason = (
@@ -578,7 +586,7 @@ class RequirementAnalyzer:
             database_type="postgresql",
             auth_required=True,
             auth_type="jwt_rbac",
-            payment_required=False,
+            payment_required=bool(re.search(r"\b(?:checkout|stripe|payments?|shopping cart|ecommerce|e-commerce)\b", self.scrub_author_skills(prompt), re.IGNORECASE)),
             email_required=True,
             email_service="smtp_resend",
             storage_required=False,

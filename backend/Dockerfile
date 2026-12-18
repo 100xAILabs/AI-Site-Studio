@@ -18,7 +18,7 @@ COPY . .
 
 # Create unprivileged application user
 RUN useradd -m -u 1000 appuser \
-    && mkdir -p /generated_projects \
+    && mkdir -p /generated_projects /app/.cache/logs \
     && chown -R appuser:appuser /app /generated_projects
 USER appuser
 

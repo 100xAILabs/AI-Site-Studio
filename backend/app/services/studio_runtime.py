@@ -1,12 +1,10 @@
 """Isolated Docker runtime for generated JavaScript projects.
 
 The API controls containers through Docker, but generated code only ever sees
-its own project volume. Dependency installation and build containers have no
-network, capabilities, host mounts, credentials, or access to the Docker socket.
-
-Security rule: never grant network access to an untrusted project workload.
-Dependency installs must use an already available npm cache; a cold cache fails
-closed instead of enabling package downloads from the API's network.
+its own project volume. Build containers have no network, capabilities,
+credentials, or access to the Docker socket. Dependency installation can
+download registry packages with lifecycle scripts disabled; the generated
+build runs offline. Only the project workspace and installation cache are mounted.
 """
 
 import asyncio
@@ -315,6 +313,7 @@ class StudioRuntime:
         volume_name = self.create_workspace(build_id)
         try:
             self.write_directory(volume_name, source_dir)
+            logger.info("Build %s: starting npm install (lifecycle scripts disabled, timeout=%ss)", build_id, timeout_seconds)
             install_result = self.run_command(
                 volume_name,
                 ["npm", "install", "--prefer-offline", "--ignore-scripts", "--include=dev", "--no-audit", "--no-fund", "--progress=false"],
@@ -325,8 +324,10 @@ class StudioRuntime:
                 npm_cache=True,
             )
             if install_result.exit_code != 0:
+                logger.warning("Build %s: npm install failed, exit_code=%s", build_id, install_result.exit_code)
                 return install_result
 
+            logger.info("Build %s: npm install passed; starting npm run %s offline", build_id, script_name)
             build_result = self.run_command(
                 volume_name,
                 ["npm", "run", script_name],
@@ -336,6 +337,7 @@ class StudioRuntime:
             )
             combined_logs = "\n".join(part for part in (install_result.logs, build_result.logs) if part)
             result = RuntimeResult(exit_code=build_result.exit_code, logs=combined_logs)
+            logger.info("Build %s: npm run %s finished, exit_code=%s", build_id, script_name, result.exit_code)
             if result.exit_code == 0 and output_dir:
                 normalized_output = PurePosixPath(output_dir.replace("\\", "/"))
                 source_root = Path(source_dir).resolve()

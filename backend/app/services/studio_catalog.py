@@ -15,7 +15,7 @@ async def generated_project_kind(db, template, user_id):
         build = await db.scalar(select(StudioBuild.id).where(
             StudioBuild.template_id == current.id,
             StudioBuild.user_id == user_id,
-            StudioBuild.status == "completed",
+            StudioBuild.status.in_(["completed", "needs_attention"]),
         ).limit(1))
         if build or getattr(current, "template_origin", None) == "studio":
             return "edited" if template.forked_from_template_id else "raw"

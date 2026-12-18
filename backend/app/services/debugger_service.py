@@ -303,8 +303,9 @@ DEBUGGING & REPAIR INSTRUCTIONS:
 
         IGNORED_PARTS = {"node_modules", "dist", "build", "out", ".output", ".git", ".cache", ".next", ".nuxt", ".turbo"}
         
-        # Regex patterns for common compiler error lines
+        # Regex patterns for common compiler error lines (Vite, Rollup, esbuild, TypeScript tsc, Vue, Svelte)
         patterns = [
+            r'^([^\s:(]+\.(?:jsx|tsx|vue|svelte|astro|js|ts|html))\(\d+,\d+\):',
             r'file:\s*([^\s:]+\.(jsx|tsx|vue|svelte|astro|js|ts|html))(?::\d+:\d+)?',
             r'([^\s:]+\.(jsx|tsx|vue|svelte|astro|js|ts|html)):\d+:\d+:\s*(?:ERROR|error)',
             r'Error in\s+([^\s:]+\.(jsx|tsx|vue|svelte|astro|js|ts|html))',
@@ -313,45 +314,71 @@ DEBUGGING & REPAIR INSTRUCTIONS:
             r'([A-Za-z0-9_./\\-]+\.(jsx|tsx|vue|svelte|astro|js|ts|html))',
         ]
 
+        def _resolve_candidate(file_candidate: str) -> Optional[str]:
+            norm_cand = file_candidate.replace("\\", "/").lower()
+            if any(ig in norm_cand.split("/") for ig in IGNORED_PARTS) or "node_modules" in norm_cand:
+                return None
+            resolved_path = None
+            if os.path.isabs(file_candidate) and os.path.exists(file_candidate):
+                resolved_path = os.path.abspath(file_candidate)
+            else:
+                full_candidate = os.path.abspath(os.path.join(project_root, file_candidate))
+                if os.path.exists(full_candidate):
+                    resolved_path = full_candidate
+                else:
+                    base_name = os.path.basename(file_candidate)
+                    for root, dirs, files in os.walk(project_root):
+                        dirs[:] = [d for d in dirs if d.lower() not in IGNORED_PARTS]
+                        if base_name in files:
+                            resolved_path = os.path.abspath(os.path.join(root, base_name))
+                            break
+            if resolved_path and os.path.exists(resolved_path) and not os.path.isdir(resolved_path):
+                try:
+                    if os.path.commonpath([abs_project_root, resolved_path]) == abs_project_root:
+                        norm_res = resolved_path.replace("\\", "/").lower()
+                        if not any(ig in norm_res.split("/") for ig in IGNORED_PARTS):
+                            return resolved_path
+                except ValueError:
+                    pass
+            return None
+
+        module_ref_re = re.compile(
+            r"""(?:Module|Cannot find module|export[^'"]*from)\s+['"]((?:\.\.?/|@/)[^'"]+)['"]""",
+            re.IGNORECASE,
+        )
+
         for line in lines:
+            line_files: list[str] = []
             for pattern in patterns:
                 matches = re.findall(pattern, line, re.IGNORECASE)
                 for match in matches:
                     file_candidate = match[0] if isinstance(match, tuple) else match
                     file_candidate = file_candidate.strip().strip("'\"()[]")
-                    norm_cand = file_candidate.replace("\\", "/").lower()
+                    resolved_path = _resolve_candidate(file_candidate)
+                    if resolved_path:
+                        line_files.append(resolved_path)
+                        if resolved_path not in failing_files:
+                            failing_files.append(resolved_path)
 
-                    # STRICT GUARD: Never touch node_modules or build outputs!
-                    if any(ig in norm_cand.split("/") for ig in IGNORED_PARTS) or "node_modules" in norm_cand:
-                        continue
-                    
-                    # Resolve to candidate path
-                    resolved_path = None
-                    if os.path.isabs(file_candidate) and os.path.exists(file_candidate):
-                        resolved_path = os.path.abspath(file_candidate)
-                    else:
-                        full_candidate = os.path.abspath(os.path.join(project_root, file_candidate))
-                        if os.path.exists(full_candidate):
-                            resolved_path = full_candidate
-                        else:
-                            # Search inside project_root for matching basename (skipping vendor dirs)
-                            base_name = os.path.basename(file_candidate)
-                            for root, dirs, files in os.walk(project_root):
-                                dirs[:] = [d for d in dirs if d.lower() not in IGNORED_PARTS]
-                                if base_name in files:
-                                    resolved_path = os.path.abspath(os.path.join(root, base_name))
-                                    break
-
-                    if resolved_path and os.path.exists(resolved_path) and not os.path.isdir(resolved_path):
-                        # Verify the resolved path is strictly inside project_root
-                        try:
-                            common = os.path.commonpath([abs_project_root, resolved_path])
-                            if common == abs_project_root:
-                                norm_res = resolved_path.replace("\\", "/").lower()
-                                if not any(ig in norm_res.split("/") for ig in IGNORED_PARTS) and resolved_path not in failing_files:
-                                    failing_files.append(resolved_path)
-                        except ValueError:
-                            pass
+            # Resolve cross-file module imports mentioned on the same error line
+            # (e.g. "src/pages/AboutUs.tsx(3,10): error TS2305: Module '../api/client' has no exported member 'api'.")
+            for mod_spec in module_ref_re.findall(line):
+                base_dirs = [os.path.dirname(fp) for fp in line_files] or [os.path.join(abs_project_root, "src"), abs_project_root]
+                if mod_spec.startswith("@/"):
+                    mod_bases = [os.path.abspath(os.path.join(abs_project_root, "src", mod_spec[2:]))]
+                else:
+                    mod_bases = [os.path.abspath(os.path.join(bd, mod_spec)) for bd in base_dirs]
+                for mb in mod_bases:
+                    for ext_cand in ("", ".ts", ".tsx", ".js", ".jsx", ".vue", "/index.ts", "/index.tsx", "/index.js"):
+                        cand_path = os.path.abspath(mb + ext_cand)
+                        if os.path.exists(cand_path) and os.path.isfile(cand_path):
+                            try:
+                                if os.path.commonpath([abs_project_root, cand_path]) == abs_project_root:
+                                    norm_res = cand_path.replace("\\", "/").lower()
+                                    if not any(ig in norm_res.split("/") for ig in IGNORED_PARTS) and cand_path not in failing_files:
+                                        failing_files.append(cand_path)
+                            except ValueError:
+                                pass
 
         # If no specific file matched from patterns, check common entry files for the framework
         if not failing_files:

@@ -309,6 +309,7 @@ function Dashboard() {
   const { rates } = useCurrencyStore();
 
   const [purgingDrafts, setPurgingDrafts] = useState(false);
+  const [restoringAllTrash, setRestoringAllTrash] = useState(false);
   const [hiddenPurchasedTemplates, setHiddenPurchasedTemplates] = useState(() => {
     try {
       return JSON.parse(localStorage.getItem("hidden_purchased_templates") || "[]");
@@ -377,6 +378,26 @@ function Dashboard() {
     }
   };
 
+  const handleRestoreAllTrash = async () => {
+    if (!userTrash.length) return;
+    if (!window.confirm(`Restore all ${userTrash.length} template(s) from Trash?`)) {
+      return;
+    }
+    setRestoringAllTrash(true);
+    try {
+      const res = await api.post("/templates/trash/restore-all", {}, authToken ?? undefined);
+      qc.invalidateQueries({ queryKey: ["seller-templates"] });
+      qc.invalidateQueries({ queryKey: ["my-templates"] });
+      qc.invalidateQueries({ queryKey: ["templates"] });
+      qc.invalidateQueries({ queryKey: ["user-trash"] });
+      alert(`Restored ${res?.restored_count ?? userTrash.length} template(s) from Trash!`);
+    } catch (err) {
+      alert("Failed to restore all templates: " + (err.message || "Please try again"));
+    } finally {
+      setRestoringAllTrash(false);
+    }
+  };
+
   const getPurchasedItemsList = (ordersList, hiddenIds = []) => {
     const completedOrders = (ordersList || []).filter(o => o.status === "completed");
     const seen = new Set();
@@ -408,21 +429,29 @@ function Dashboard() {
 
   const isStudioProjectItem = (item) => Boolean(item?.is_studio_generated);
 
+  const isCustomDraftItem = (item) => Boolean(
+    item && (
+      item.template_origin === "custom_draft" ||
+      item.studio_kind === "edited" ||
+      item.tags?.includes("customized-draft") ||
+      (item.slug && (item.slug.includes("-custom-") || item.slug.includes("-draft-"))) ||
+      (item.title && (
+        item.title.includes("(Customized)") ||
+        item.title.startsWith("Customized ") ||
+        item.title.includes("(Draft)")
+      ))
+    )
+  );
+
   const getCustomizedItemsList = (templatesList) => {
     const all = Array.isArray(templatesList) ? templatesList : [];
     return all.filter(item => {
-      // Studio Creator projects belong strictly in the Studio Projects workspace, not in Customized Files
-      if (isStudioProjectItem(item)) return false;
+      // Keep raw unedited Studio projects strictly in Studio Projects; show all customized/edited drafts in Customized Files
+      if (isStudioProjectItem(item) && !isCustomDraftItem(item)) return false;
+      if (item.is_marketplace === true || item.template_origin === "marketplace") return false;
 
       return (
-        item.template_origin === "custom_draft" ||
-        item.tags?.includes("customized-draft") ||
-        (item.slug && (item.slug.includes("-custom-") || item.slug.includes("-draft-"))) ||
-        (item.title && (
-          item.title.includes("(Customized)") ||
-          item.title.startsWith("Customized ") ||
-          item.title.includes("(Draft)")
-        )) ||
+        isCustomDraftItem(item) ||
         (item.status === "draft" && item.is_marketplace === false)
       );
     });
@@ -4951,7 +4980,27 @@ function Dashboard() {
                           </p>
                         </div>
                       ) : (
-                        <div className="overflow-x-auto rounded-2xl border border-border/50 bg-card">
+                        <div className="space-y-3">
+                          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-2xl border border-border/50 bg-card">
+                            <span className="text-xs text-muted-foreground">
+                              {userTrash.length} deleted item{userTrash.length === 1 ? "" : "s"} in Trash (retained for 7 days)
+                            </span>
+                            <button
+                              type="button"
+                              onClick={handleRestoreAllTrash}
+                              disabled={restoringAllTrash}
+                              className="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 border border-emerald-500/30 inline-flex items-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer"
+                              title="Restore all deleted templates from Trash"
+                            >
+                              {restoringAllTrash ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <RefreshCw className="w-3.5 h-3.5" />
+                              )}
+                              <span>{restoringAllTrash ? "Restoring..." : `Restore All (${userTrash.length})`}</span>
+                            </button>
+                          </div>
+                          <div className="overflow-x-auto rounded-2xl border border-border/50 bg-card">
                           <table className="w-full text-left text-xs">
                             <thead>
                               <tr className="border-b border-border/40 bg-muted/40 font-bold uppercase text-muted-foreground text-[10px] tracking-wider">
@@ -5005,6 +5054,7 @@ function Dashboard() {
                               ))}
                             </tbody>
                           </table>
+                          </div>
                         </div>
                       )
                     ) : (

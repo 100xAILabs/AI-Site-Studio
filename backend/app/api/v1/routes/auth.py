@@ -1557,8 +1557,7 @@ async def update_me(
                     bank_name=current_user.payout_bank_name,
                     account_holder_name=current_user.payout_account_holder_name,
                     account_number=current_user.payout_account_number,
-                    ifsc_or_routing=current_user.payout_ifsc_code,
-                    country=current_user.country or "IN",
+                    ifsc_code=current_user.payout_ifsc_code,
                 )
                 if not ok_bank:
                     raise HTTPException(status_code=400, detail=bank_err)
@@ -1626,8 +1625,7 @@ async def update_payout_account(
             bank_name=data.payout_bank_name,
             account_holder_name=data.payout_account_holder_name,
             account_number=data.payout_account_number,
-            ifsc_or_routing=data.payout_ifsc_code,
-            country=current_user.country or "IN",
+            ifsc_code=data.payout_ifsc_code,
         )
         if not ok_bank:
             raise HTTPException(status_code=400, detail=bank_err)

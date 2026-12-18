@@ -591,35 +591,37 @@ class TemplateService:
 async def create_or_get_buyer_draft_copy(
     db: AsyncSession,
     buyer_id: uuid.UUID,
-    marketplace_template: Template
+    marketplace_template: Template,
+    force_new: bool = False,
 ) -> Template:
     """
     Creates or returns a private draft copy of a purchased marketplace template
     stored under the buyer's account details (seller_id = buyer_id).
-    Ensures that when a user buys a template:
-    1. It is stored under the buyer's own database records and file storage.
-    2. The original marketplace template remains completely untouched and pristine.
-    3. When the buyer opens the editor, it directly accesses their own database copy.
+    When force_new=True, always creates a fresh isolated draft copy instead of reusing an existing one.
     """
     from sqlalchemy import select
     from app.core.local_project_manager import local_project_manager
 
     # Match by immutable parent ID, not similar slugs or names.
-    existing_draft = await db.scalar(select(Template).where(
-        Template.seller_id == buyer_id,
-        Template.status == TemplateStatus.DRAFT,
-        Template.template_origin == "custom_draft",
-        Template.is_marketplace.is_(False),
-        Template.is_deleted.is_(False),
-        Template.forked_from_template_id == marketplace_template.id,
-    ).order_by(Template.updated_at.desc()).limit(1))
-    if existing_draft:
-        existing_draft._new_private_copy = False
-        return existing_draft
+    if not force_new:
+        existing_draft = await db.scalar(select(Template).where(
+            Template.seller_id == buyer_id,
+            Template.status == TemplateStatus.DRAFT,
+            Template.template_origin == "custom_draft",
+            Template.is_marketplace.is_(False),
+            Template.is_deleted.is_(False),
+            Template.forked_from_template_id == marketplace_template.id,
+        ).order_by(Template.updated_at.desc()).limit(1))
+        if existing_draft:
+            existing_draft._new_private_copy = False
+            return existing_draft
 
-    slug_base = (marketplace_template.slug or "template")[:155]
+    import re
+    clean_slug = re.sub(r"(?:-draft-[0-9a-f]{32})+$", "", str(marketplace_template.slug or "template")) or "template"
+    slug_base = clean_slug[:155]
     new_slug = f"{slug_base}-draft-{uuid.uuid4().hex}"
-    new_title = f"{marketplace_template.title[:235]} (My Project)"
+    clean_title = re.sub(r"(?:\s*\(My Project\))+$", "", str(marketplace_template.title or "Template")).strip() or "Template"
+    new_title = f"{clean_title[:235]} (My Project)"
     reserved = {"studio-project", "ai-generated", "retailed", "extreme-creator", "customized-draft"}
     clean_tags = [t for t in (marketplace_template.tags or []) if t not in reserved] + ["customized-draft"]
 
@@ -662,7 +664,9 @@ async def create_or_get_buyer_draft_copy(
     new_template._new_private_copy = True
 
     try:
-        local_project_manager.clone_project(
+        import asyncio
+        await asyncio.to_thread(
+            local_project_manager.clone_project,
             marketplace_template.slug or marketplace_template.id,
             new_template.id,
             new_template.slug,

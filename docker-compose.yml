@@ -87,6 +87,7 @@ services:
       - studio_npm_cache:/npm-cache
       - studio_generated_projects:/generated_projects
       - studio_deployments:/app/static/deployments
+      - studio_api_logs:/app/.cache/logs
     command:
       - sh
       - -lc
@@ -186,6 +187,7 @@ services:
     command: celery -A app.core.celery_app beat --loglevel=info
 
 volumes:
+  studio_api_logs:
   database_backups:
   postgres_data:
   redis_data:

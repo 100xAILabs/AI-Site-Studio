@@ -1,0 +1,53 @@
+"""Deterministic, non-executing checks for the files customers actually receive."""
+import posixpath
+import re
+import zipfile
+from urllib.parse import unquote, urlsplit
+
+
+class ProjectZipFile(zipfile.ZipFile):
+    def writestr(self, name, data, *args, **kwargs):
+        name = name.replace("\\", "/")
+        if name.startswith("/") or re.match(r"^[A-Za-z]:", name) or ".." in name.split("/"):
+            raise ValueError(f"Unsafe generated package path: {name}")
+        name = posixpath.normpath(name)
+        encoded = data.encode("utf-8") if isinstance(data, str) else data
+        if name in self.namelist():
+            if self.read(name) == encoded:
+                return
+            raise ValueError(f"Conflicting generated files at {name}")
+        return super().writestr(name, encoded, *args, **kwargs)
+
+
+def rebase_css(css, document_path, stylesheet_path):
+    def replace(match):
+        value = match.group(2).strip()
+        if not value or value.startswith(("/", "#")) or urlsplit(value).scheme:
+            return match.group(0)
+        target = posixpath.normpath(posixpath.join(posixpath.dirname(document_path), value))
+        relative = posixpath.relpath(target, posixpath.dirname(stylesheet_path))
+        return f"url({match.group(1)}{relative}{match.group(1)})"
+    return re.sub(r"url\(\s*(['\"]?)([^)'\"]+)\1\s*\)", replace, css)
+
+
+def package_reference_issues(bundle):
+    names = set(bundle.namelist())
+    findings = []
+    for name in names:
+        if not name.endswith((".html", ".css")):
+            continue
+        # Framework source is checked by its production compiler, not as static output.
+        if name.startswith("frontend/"):
+            continue
+        source = bundle.read(name).decode("utf-8", errors="replace")
+        refs = re.findall(r"(?:src|href)\s*=\s*['\"]([^'\"]+)['\"]", source, re.I) if name.endswith(".html") else []
+        refs += [m[1] for m in re.findall(r"url\(\s*(['\"]?)([^)'\"]+)\1\s*\)", source)]
+        for ref in refs:
+            url = urlsplit(ref)
+            if url.scheme or url.netloc or not url.path or ref.startswith(("#", "//")):
+                continue
+            path = unquote(url.path)
+            target = posixpath.normpath(path.lstrip("/") if path.startswith("/") else posixpath.join(posixpath.dirname(name), path))
+            if target not in names and posixpath.join(target, "index.html") not in names:
+                findings.append(f"{name}: missing local reference {ref}")
+    return sorted(set(findings))

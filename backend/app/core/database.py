@@ -150,6 +150,8 @@ async def init_db() -> None:
 
     # Ensure tables exist
     async with engine.begin() as conn:
+        if conn.dialect.name == "postgresql":
+            await conn.execute(text("SELECT pg_advisory_xact_lock(7812901402)"))
         await conn.run_sync(Base.metadata.create_all)  # Enum type might not exist if using VARCHAR fallback
         
         # Self-healing migration: Ensure deployments table has all multi-tenant columns

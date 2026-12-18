@@ -21,6 +21,7 @@ export default function StudioBuildFloatingWidget() {
   const {
     isBuilding,
     isComplete,
+    releaseStatus,
     isPlanning,
     projectTitle,
     activeAgent,
@@ -101,10 +102,10 @@ export default function StudioBuildFloatingWidget() {
             <div style={{ display: "flex", flexDirection: "column", gap: "0.65rem" }}>
               <div className="studio-floating-complete-title">
                 <CheckCircle2 size={16} />
-                <span>Website Generated Successfully!</span>
+                <span>{releaseStatus === "verified" ? "Website Source Verified" : "Website Saved — Check Required"}</span>
               </div>
               <p className="studio-floating-complete-desc">
-                Your pages, components, and code are ready. Open Launch Hub to preview, edit, or deploy.
+                Open Launch Hub to review the verification report, preview your website, and resolve any findings before deployment.
               </p>
               <Link
                 to={launchHubUrl}

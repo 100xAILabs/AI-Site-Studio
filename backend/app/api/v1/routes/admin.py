@@ -352,6 +352,55 @@ async def admin_restore_template(
     }
 
 
+@router.post("/templates/trash/restore-all")
+async def admin_restore_all_trash(
+    db: AsyncSession = Depends(get_db),
+    _admin: User = Depends(require_admin),
+):
+    """[Admin] Recover all soft-deleted templates currently within the 30-day retention window."""
+    from datetime import datetime, timedelta, timezone
+    from app.core.redis import cache_delete, cache_delete_pattern, CacheKeys
+    from app.services.fast_catalog import fast_catalog
+
+    now = datetime.now(timezone.utc)
+    thirty_days_ago = now - timedelta(days=30)
+    stmt = select(Template).where(
+        Template.is_deleted.is_(True),
+        Template.deleted_at >= thirty_days_ago,
+    )
+    res = await db.execute(stmt)
+    items = res.scalars().all()
+
+    restored_ids = []
+    restored_slugs = []
+    for item in items:
+        item.is_deleted = False
+        item.deleted_at = None
+        item.deleted_by_id = None
+        restored_ids.append(str(item.id))
+        if item.slug:
+            restored_slugs.append(item.slug)
+
+    await db.commit()
+
+    try:
+        for tid in restored_ids:
+            await cache_delete(CacheKeys.template(tid))
+        for tslug in restored_slugs:
+            await cache_delete(CacheKeys.template(tslug))
+        await cache_delete_pattern("templates:featured:*")
+        fast_catalog.invalidate()
+    except Exception:
+        pass
+
+    return {
+        "status": "success",
+        "restored_count": len(restored_ids),
+        "restored_ids": restored_ids,
+        "message": f"Restored {len(restored_ids)} template(s) from Trash.",
+    }
+
+
 @router.delete("/templates/{template_id}/permanent")
 async def admin_permanent_delete_template(
     template_id: uuid.UUID,

@@ -1,7 +1,7 @@
 {
   "version": "1.0",
-  "updated_at": "2026-12-17T15:02:19.842295+00:00",
-  "total_mistakes_logged": 214,
+  "updated_at": "2026-12-18T15:06:49.331284+00:00",
+  "total_mistakes_logged": 217,
   "lessons": [
     {
       "id": "lesson_multi_page_nav_hashes",
@@ -106,8 +106,8 @@
       "rule": "Keep backend package paths, working directory and startup module consistent. Runtime probes must expose the staged app files and writable upload/cache directories to the unprivileged process. Separate sandbox failures from application failures.",
       "mistake_trigger": "backend_import_contract",
       "severity": "high",
-      "occurrence_count": 2,
-      "last_seen": "2026-12-11T14:51:56.852235+00:00",
+      "occurrence_count": 3,
+      "last_seen": "2026-12-18T15:06:49.330758+00:00",
       "last_file": "backend_runtime"
     },
     {
@@ -117,8 +117,8 @@
       "rule": "Verify the same source that is packaged. Preserve repaired files before reporting success. Timeouts mean verification is incomplete; retain source with explicit warnings and do not repeatedly send infrastructure timeouts to code repair agents.",
       "mistake_trigger": "build_verification_contract",
       "severity": "high",
-      "occurrence_count": 3,
-      "last_seen": "2026-12-17T15:02:19.841758+00:00",
+      "occurrence_count": 5,
+      "last_seen": "2026-12-18T15:05:33.065777+00:00",
       "last_file": "frontend_build"
     },
     {

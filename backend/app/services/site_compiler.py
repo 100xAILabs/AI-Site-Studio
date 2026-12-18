@@ -335,8 +335,13 @@ def inject_modern_motion_system(html: str) -> str:
     return html
 
 
-def generate_sitemap_xml(filenames: list[str], base_url: str = "https://example.com") -> str:
+def generate_sitemap_xml(filenames: list[str], base_url: str = "") -> str:
     """Generates standard compliant sitemap.xml for multi-page package."""
+    from urllib.parse import urlsplit
+    from html import escape
+    origin = urlsplit(base_url)
+    if origin.scheme not in {"http", "https"} or not origin.netloc:
+        return ""
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     urls_xml = []
     for fname in sorted(filenames):
@@ -346,7 +351,7 @@ def generate_sitemap_xml(filenames: list[str], base_url: str = "https://example.
         changefreq = "weekly" if clean_name == "index.html" else "monthly"
         urls_xml.append(
             f"  <url>\n"
-            f"    <loc>{loc}</loc>\n"
+            f"    <loc>{escape(loc)}</loc>\n"
             f"    <lastmod>{today}</lastmod>\n"
             f"    <changefreq>{changefreq}</changefreq>\n"
             f"    <priority>{priority}</priority>\n"
@@ -361,13 +366,13 @@ def generate_sitemap_xml(filenames: list[str], base_url: str = "https://example.
     )
 
 
-def generate_robots_txt(base_url: str = "https://example.com") -> str:
+def generate_robots_txt(base_url: str = "") -> str:
     """Generates standard robots.txt permitting indexing and referencing sitemap."""
     return (
         "User-agent: *\n"
         "Allow: /\n"
         "\n"
-        f"Sitemap: {base_url.rstrip('/')}/sitemap.xml\n"
+        + (f"Sitemap: {base_url.rstrip('/')}/sitemap.xml\n" if base_url else "")
     )
 
 

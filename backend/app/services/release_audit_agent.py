@@ -57,102 +57,12 @@ class ReleaseAuditAgent:
         if not pkg_key:
             return fixes
 
-    def _audit_and_fix_api_client_and_tsconfig(self, react_files: dict[str, str]) -> list[str]:
-        fixes: list[str] = []
-        # 1. Ensure tsconfig.json doesn't fail builds on unused React imports (TS6133)
-        ts_key = self._find_key(react_files, "tsconfig.json")
-        if ts_key:
-            try:
-                ts_raw = react_files[ts_key]
-                ts_obj = json.loads(ts_raw)
-                co = ts_obj.setdefault("compilerOptions", {})
-                if co.get("noUnusedLocals") is not False or co.get("noUnusedParameters") is not False:
-                    co["noUnusedLocals"] = False
-                    co["noUnusedParameters"] = False
-                    react_files[ts_key] = json.dumps(ts_obj, indent=2) + "\n"
-                    fixes.append(f"Disabled strict noUnusedLocals/noUnusedParameters in {ts_key}")
-            except Exception:
-                pass
-
-        # 2. Ensure src/api/client.(ts|js) exports default, api, and apiClient
-        client_key = (
-            self._find_key(react_files, "src/api/client.ts")
-            or self._find_key(react_files, "src/api/client.tsx")
-            or self._find_key(react_files, "src/api/client.js")
-        )
-        if client_key:
-            code = react_files[client_key]
-            orig = code
-            has_api_client = bool(re.search(r"\bexport\s+(?:const|let|var|function)\s+apiClient\b", code))
-            has_api = bool(re.search(r"\bexport\s+(?:const|let|var|function)\s+api\b", code))
-            has_default = bool(re.search(r"\bexport\s+default\b", code))
-            additions: list[str] = []
-            if has_api_client and not has_api:
-                additions.append("export const api = apiClient;")
-            elif has_api and not has_api_client:
-                additions.append("export const apiClient = api;")
-            if not has_default:
-                if has_api_client:
-                    additions.append("export default apiClient;")
-                elif has_api:
-                    additions.append("export default api;")
-            if additions:
-                code = code.rstrip() + "\n\n" + "\n".join(additions) + "\n"
-            if code != orig:
-                react_files[client_key] = code
-                fixes.append(f"Added compatible default/named exports in {client_key}")
-        return fixes
 
         try:
             pkg = json.loads(react_files[pkg_key])
         except Exception:
             return fixes
 
-    def _audit_and_fix_api_client_and_tsconfig(self, react_files: dict[str, str]) -> list[str]:
-        fixes: list[str] = []
-        # 1. Ensure tsconfig.json doesn't fail builds on unused React imports (TS6133)
-        ts_key = self._find_key(react_files, "tsconfig.json")
-        if ts_key:
-            try:
-                ts_raw = react_files[ts_key]
-                ts_obj = json.loads(ts_raw)
-                co = ts_obj.setdefault("compilerOptions", {})
-                if co.get("noUnusedLocals") is not False or co.get("noUnusedParameters") is not False:
-                    co["noUnusedLocals"] = False
-                    co["noUnusedParameters"] = False
-                    react_files[ts_key] = json.dumps(ts_obj, indent=2) + "\n"
-                    fixes.append(f"Disabled strict noUnusedLocals/noUnusedParameters in {ts_key}")
-            except Exception:
-                pass
-
-        # 2. Ensure src/api/client.(ts|js) exports default, api, and apiClient
-        client_key = (
-            self._find_key(react_files, "src/api/client.ts")
-            or self._find_key(react_files, "src/api/client.tsx")
-            or self._find_key(react_files, "src/api/client.js")
-        )
-        if client_key:
-            code = react_files[client_key]
-            orig = code
-            has_api_client = bool(re.search(r"\bexport\s+(?:const|let|var|function)\s+apiClient\b", code))
-            has_api = bool(re.search(r"\bexport\s+(?:const|let|var|function)\s+api\b", code))
-            has_default = bool(re.search(r"\bexport\s+default\b", code))
-            additions: list[str] = []
-            if has_api_client and not has_api:
-                additions.append("export const api = apiClient;")
-            elif has_api and not has_api_client:
-                additions.append("export const apiClient = api;")
-            if not has_default:
-                if has_api_client:
-                    additions.append("export default apiClient;")
-                elif has_api:
-                    additions.append("export default api;")
-            if additions:
-                code = code.rstrip() + "\n\n" + "\n".join(additions) + "\n"
-            if code != orig:
-                react_files[client_key] = code
-                fixes.append(f"Added compatible default/named exports in {client_key}")
-        return fixes
 
         deps = pkg.setdefault("dependencies", {})
         dev_deps = pkg.setdefault("devDependencies", {})
@@ -163,6 +73,8 @@ class ReleaseAuditAgent:
         for path, content in react_files.items():
             if path.endswith((".js", ".jsx", ".ts", ".tsx")) and isinstance(content, str):
                 for m in import_re.findall(content):
+                    if m.startswith(("@/", "~/", "#", "node:")):
+                        continue
                     pkg_name = m.split("/")[0] if not m.startswith("@") else "/".join(m.split("/")[:2])
                     if pkg_name and pkg_name not in NODE_BUILTINS and not pkg_name.startswith("virtual:"):
                         imported_pkgs.add(pkg_name)
@@ -195,51 +107,6 @@ class ReleaseAuditAgent:
             react_files[pkg_key] = json.dumps(pkg, indent=2) + "\n"
         return fixes
 
-    def _audit_and_fix_api_client_and_tsconfig(self, react_files: dict[str, str]) -> list[str]:
-        fixes: list[str] = []
-        # 1. Ensure tsconfig.json doesn't fail builds on unused React imports (TS6133)
-        ts_key = self._find_key(react_files, "tsconfig.json")
-        if ts_key:
-            try:
-                ts_raw = react_files[ts_key]
-                ts_obj = json.loads(ts_raw)
-                co = ts_obj.setdefault("compilerOptions", {})
-                if co.get("noUnusedLocals") is not False or co.get("noUnusedParameters") is not False:
-                    co["noUnusedLocals"] = False
-                    co["noUnusedParameters"] = False
-                    react_files[ts_key] = json.dumps(ts_obj, indent=2) + "\n"
-                    fixes.append(f"Disabled strict noUnusedLocals/noUnusedParameters in {ts_key}")
-            except Exception:
-                pass
-
-        # 2. Ensure src/api/client.(ts|js) exports default, api, and apiClient
-        client_key = (
-            self._find_key(react_files, "src/api/client.ts")
-            or self._find_key(react_files, "src/api/client.tsx")
-            or self._find_key(react_files, "src/api/client.js")
-        )
-        if client_key:
-            code = react_files[client_key]
-            orig = code
-            has_api_client = bool(re.search(r"\bexport\s+(?:const|let|var|function)\s+apiClient\b", code))
-            has_api = bool(re.search(r"\bexport\s+(?:const|let|var|function)\s+api\b", code))
-            has_default = bool(re.search(r"\bexport\s+default\b", code))
-            additions: list[str] = []
-            if has_api_client and not has_api:
-                additions.append("export const api = apiClient;")
-            elif has_api and not has_api_client:
-                additions.append("export const apiClient = api;")
-            if not has_default:
-                if has_api_client:
-                    additions.append("export default apiClient;")
-                elif has_api:
-                    additions.append("export default api;")
-            if additions:
-                code = code.rstrip() + "\n\n" + "\n".join(additions) + "\n"
-            if code != orig:
-                react_files[client_key] = code
-                fixes.append(f"Added compatible default/named exports in {client_key}")
-        return fixes
 
     def _audit_and_fix_vite_and_entry(self, react_files: dict[str, str]) -> list[str]:
         fixes: list[str] = []
@@ -278,51 +145,6 @@ class ReleaseAuditAgent:
                 fixes.append(f"Verified entry script and viewport in {html_key}")
         return fixes
 
-    def _audit_and_fix_api_client_and_tsconfig(self, react_files: dict[str, str]) -> list[str]:
-        fixes: list[str] = []
-        # 1. Ensure tsconfig.json doesn't fail builds on unused React imports (TS6133)
-        ts_key = self._find_key(react_files, "tsconfig.json")
-        if ts_key:
-            try:
-                ts_raw = react_files[ts_key]
-                ts_obj = json.loads(ts_raw)
-                co = ts_obj.setdefault("compilerOptions", {})
-                if co.get("noUnusedLocals") is not False or co.get("noUnusedParameters") is not False:
-                    co["noUnusedLocals"] = False
-                    co["noUnusedParameters"] = False
-                    react_files[ts_key] = json.dumps(ts_obj, indent=2) + "\n"
-                    fixes.append(f"Disabled strict noUnusedLocals/noUnusedParameters in {ts_key}")
-            except Exception:
-                pass
-
-        # 2. Ensure src/api/client.(ts|js) exports default, api, and apiClient
-        client_key = (
-            self._find_key(react_files, "src/api/client.ts")
-            or self._find_key(react_files, "src/api/client.tsx")
-            or self._find_key(react_files, "src/api/client.js")
-        )
-        if client_key:
-            code = react_files[client_key]
-            orig = code
-            has_api_client = bool(re.search(r"\bexport\s+(?:const|let|var|function)\s+apiClient\b", code))
-            has_api = bool(re.search(r"\bexport\s+(?:const|let|var|function)\s+api\b", code))
-            has_default = bool(re.search(r"\bexport\s+default\b", code))
-            additions: list[str] = []
-            if has_api_client and not has_api:
-                additions.append("export const api = apiClient;")
-            elif has_api and not has_api_client:
-                additions.append("export const apiClient = api;")
-            if not has_default:
-                if has_api_client:
-                    additions.append("export default apiClient;")
-                elif has_api:
-                    additions.append("export default api;")
-            if additions:
-                code = code.rstrip() + "\n\n" + "\n".join(additions) + "\n"
-            if code != orig:
-                react_files[client_key] = code
-                fixes.append(f"Added compatible default/named exports in {client_key}")
-        return fixes
 
     def _audit_and_fix_env_example(
         self,
@@ -330,128 +152,25 @@ class ReleaseAuditAgent:
         react_files: dict[str, str],
     ) -> list[str]:
         fixes: list[str] = []
-        env_keys: set[str] = set()
-        for content in list(backend_files.values()) + list(react_files.values()):
-            if not isinstance(content, str):
+        for files, service in ((backend_files, "backend"), (react_files, "frontend")):
+            env_keys: set[str] = set()
+            for path, content in files.items():
+                if not isinstance(content, str) or path.endswith(".env.example"):
+                    continue
+                env_keys.update(re.findall(r"""os\.(?:getenv|environ\.get)\(\s*['"]([A-Z0-9_]+)['"]""", content))
+                env_keys.update(re.findall(r"""(?:import\.meta\.env|process\.env)\.([A-Z0-9_]+)""", content))
+            if not env_keys:
                 continue
-            for m in re.findall(r"""os\.(?:getenv|environ\.get)\(\s*['"]([A-Z0-9_]+)['"]""", content):
-                env_keys.add(m)
-            for m in re.findall(r"""import\.meta\.env\.(VITE_[A-Z0-9_]+)""", content):
-                env_keys.add(m)
-
-        if not env_keys:
-            return fixes
-
-    def _audit_and_fix_api_client_and_tsconfig(self, react_files: dict[str, str]) -> list[str]:
-        fixes: list[str] = []
-        # 1. Ensure tsconfig.json doesn't fail builds on unused React imports (TS6133)
-        ts_key = self._find_key(react_files, "tsconfig.json")
-        if ts_key:
-            try:
-                ts_raw = react_files[ts_key]
-                ts_obj = json.loads(ts_raw)
-                co = ts_obj.setdefault("compilerOptions", {})
-                if co.get("noUnusedLocals") is not False or co.get("noUnusedParameters") is not False:
-                    co["noUnusedLocals"] = False
-                    co["noUnusedParameters"] = False
-                    react_files[ts_key] = json.dumps(ts_obj, indent=2) + "\n"
-                    fixes.append(f"Disabled strict noUnusedLocals/noUnusedParameters in {ts_key}")
-            except Exception:
-                pass
-
-        # 2. Ensure src/api/client.(ts|js) exports default, api, and apiClient
-        client_key = (
-            self._find_key(react_files, "src/api/client.ts")
-            or self._find_key(react_files, "src/api/client.tsx")
-            or self._find_key(react_files, "src/api/client.js")
-        )
-        if client_key:
-            code = react_files[client_key]
-            orig = code
-            has_api_client = bool(re.search(r"\bexport\s+(?:const|let|var|function)\s+apiClient\b", code))
-            has_api = bool(re.search(r"\bexport\s+(?:const|let|var|function)\s+api\b", code))
-            has_default = bool(re.search(r"\bexport\s+default\b", code))
-            additions: list[str] = []
-            if has_api_client and not has_api:
-                additions.append("export const api = apiClient;")
-            elif has_api and not has_api_client:
-                additions.append("export const apiClient = api;")
-            if not has_default:
-                if has_api_client:
-                    additions.append("export default apiClient;")
-                elif has_api:
-                    additions.append("export default api;")
-            if additions:
-                code = code.rstrip() + "\n\n" + "\n".join(additions) + "\n"
-            if code != orig:
-                react_files[client_key] = code
-                fixes.append(f"Added compatible default/named exports in {client_key}")
+            target = f"{service}/.env.example" if any(k.startswith(service + "/") for k in files) else ".env.example"
+            existing = files.get(target, "")
+            names = {line.split("=", 1)[0].strip() for line in existing.splitlines()
+                     if "=" in line and not line.lstrip().startswith("#")}
+            missing = sorted(env_keys - names)
+            if missing:
+                files[target] = existing.rstrip() + "\n" + "\n".join(f"{key}=" for key in missing) + "\n"
+                fixes.append(f"Documented {len(missing)} env variable(s) in {target}")
         return fixes
 
-        env_key = self._find_key(backend_files, ".env.example") or self._find_key(react_files, ".env.example")
-        existing = (backend_files.get(env_key) or react_files.get(env_key) or "") if env_key else ""
-        existing_names = {
-            line.split("=", 1)[0].strip()
-            for line in existing.splitlines()
-            if "=" in line and not line.strip().startswith("#")
-        }
-        missing = sorted(k for k in env_keys if k not in existing_names)
-        if missing:
-            additions = "\n".join(f"{k}=" for k in missing)
-            updated = (existing.rstrip() + "\n" + additions + "\n").lstrip("\n")
-            target_dict = backend_files if backend_files else react_files
-            target_key = env_key or (
-                "backend/.env.example" if any(k.startswith("backend/") for k in target_dict) else ".env.example"
-            )
-            target_dict[target_key] = updated
-            fixes.append(f"Documented {len(missing)} env variable(s) in {target_key}")
-        return fixes
-
-    def _audit_and_fix_api_client_and_tsconfig(self, react_files: dict[str, str]) -> list[str]:
-        fixes: list[str] = []
-        # 1. Ensure tsconfig.json doesn't fail builds on unused React imports (TS6133)
-        ts_key = self._find_key(react_files, "tsconfig.json")
-        if ts_key:
-            try:
-                ts_raw = react_files[ts_key]
-                ts_obj = json.loads(ts_raw)
-                co = ts_obj.setdefault("compilerOptions", {})
-                if co.get("noUnusedLocals") is not False or co.get("noUnusedParameters") is not False:
-                    co["noUnusedLocals"] = False
-                    co["noUnusedParameters"] = False
-                    react_files[ts_key] = json.dumps(ts_obj, indent=2) + "\n"
-                    fixes.append(f"Disabled strict noUnusedLocals/noUnusedParameters in {ts_key}")
-            except Exception:
-                pass
-
-        # 2. Ensure src/api/client.(ts|js) exports default, api, and apiClient
-        client_key = (
-            self._find_key(react_files, "src/api/client.ts")
-            or self._find_key(react_files, "src/api/client.tsx")
-            or self._find_key(react_files, "src/api/client.js")
-        )
-        if client_key:
-            code = react_files[client_key]
-            orig = code
-            has_api_client = bool(re.search(r"\bexport\s+(?:const|let|var|function)\s+apiClient\b", code))
-            has_api = bool(re.search(r"\bexport\s+(?:const|let|var|function)\s+api\b", code))
-            has_default = bool(re.search(r"\bexport\s+default\b", code))
-            additions: list[str] = []
-            if has_api_client and not has_api:
-                additions.append("export const api = apiClient;")
-            elif has_api and not has_api_client:
-                additions.append("export const apiClient = api;")
-            if not has_default:
-                if has_api_client:
-                    additions.append("export default apiClient;")
-                elif has_api:
-                    additions.append("export default api;")
-            if additions:
-                code = code.rstrip() + "\n\n" + "\n".join(additions) + "\n"
-            if code != orig:
-                react_files[client_key] = code
-                fixes.append(f"Added compatible default/named exports in {client_key}")
-        return fixes
 
     async def _repair_syntax_issues(
         self,
@@ -499,51 +218,6 @@ class ReleaseAuditAgent:
                 fixes.append(f"Normalized JSX/TSX structure in {path}")
         return fixes
 
-    def _audit_and_fix_api_client_and_tsconfig(self, react_files: dict[str, str]) -> list[str]:
-        fixes: list[str] = []
-        # 1. Ensure tsconfig.json doesn't fail builds on unused React imports (TS6133)
-        ts_key = self._find_key(react_files, "tsconfig.json")
-        if ts_key:
-            try:
-                ts_raw = react_files[ts_key]
-                ts_obj = json.loads(ts_raw)
-                co = ts_obj.setdefault("compilerOptions", {})
-                if co.get("noUnusedLocals") is not False or co.get("noUnusedParameters") is not False:
-                    co["noUnusedLocals"] = False
-                    co["noUnusedParameters"] = False
-                    react_files[ts_key] = json.dumps(ts_obj, indent=2) + "\n"
-                    fixes.append(f"Disabled strict noUnusedLocals/noUnusedParameters in {ts_key}")
-            except Exception:
-                pass
-
-        # 2. Ensure src/api/client.(ts|js) exports default, api, and apiClient
-        client_key = (
-            self._find_key(react_files, "src/api/client.ts")
-            or self._find_key(react_files, "src/api/client.tsx")
-            or self._find_key(react_files, "src/api/client.js")
-        )
-        if client_key:
-            code = react_files[client_key]
-            orig = code
-            has_api_client = bool(re.search(r"\bexport\s+(?:const|let|var|function)\s+apiClient\b", code))
-            has_api = bool(re.search(r"\bexport\s+(?:const|let|var|function)\s+api\b", code))
-            has_default = bool(re.search(r"\bexport\s+default\b", code))
-            additions: list[str] = []
-            if has_api_client and not has_api:
-                additions.append("export const api = apiClient;")
-            elif has_api and not has_api_client:
-                additions.append("export const apiClient = api;")
-            if not has_default:
-                if has_api_client:
-                    additions.append("export default apiClient;")
-                elif has_api:
-                    additions.append("export default api;")
-            if additions:
-                code = code.rstrip() + "\n\n" + "\n".join(additions) + "\n"
-            if code != orig:
-                react_files[client_key] = code
-                fixes.append(f"Added compatible default/named exports in {client_key}")
-        return fixes
 
     def _audit_and_fix_static_pages(self, pages: dict[str, str]) -> list[str]:
         fixes: list[str] = []
@@ -566,6 +240,7 @@ class ReleaseAuditAgent:
                 pages[filename] = cleaned
                 fixes.append(f"Repaired HTML structure/viewport in {filename}")
         return fixes
+
 
     def _audit_and_fix_api_client_and_tsconfig(self, react_files: dict[str, str]) -> list[str]:
         fixes: list[str] = []
@@ -639,12 +314,37 @@ class ReleaseAuditAgent:
         if pkg_key:
             try:
                 package = json.loads(react_files[pkg_key])
-                if not (package.get("scripts") or {}).get("build"):
-                    findings.append({"severity": "warning", "file": pkg_key, "message": "No production build script is declared."})
+                scripts = package.get("scripts") if isinstance(package.get("scripts"), dict) else {}
+                build_script = str(scripts.get("build") or "").strip()
+                if not build_script:
+                    findings.append({"severity": "critical", "file": pkg_key, "message": "No production build script is declared."})
+                elif re.fullmatch(r"(?:echo\b.*|true|:|exit\s+0)", build_script, re.IGNORECASE):
+                    findings.append({"severity": "critical", "file": pkg_key, "message": f"Build script '{build_script}' is a no-op placeholder and does not compile the frontend."})
+                else:
+                    for sub_script in re.findall(r"\bnpm\s+run\s+([A-Za-z0-9:_-]+)", build_script):
+                        if sub_script not in scripts:
+                            findings.append({"severity": "critical", "file": pkg_key, "message": f"Build script references undefined npm script '{sub_script}'."})
             except (TypeError, json.JSONDecodeError) as exc:
                 findings.append({"severity": "critical", "file": pkg_key, "message": f"package.json is invalid JSON: {exc}."})
 
         return findings
+
+    async def prepare_before_framework_audit(
+        self,
+        *,
+        is_framework: bool,
+        backend_files: dict[str, str],
+        react_files: dict[str, str],
+    ) -> tuple[dict[str, str], dict[str, str], list[str]]:
+        """Run deterministic dependency, Vite config, tsconfig, API client, and syntax repairs BEFORE `framework_auditor` compiles."""
+        fixes: list[str] = []
+        if is_framework:
+            fixes.extend(self._audit_and_fix_package_json(react_files))
+            fixes.extend(self._audit_and_fix_vite_and_entry(react_files))
+            fixes.extend(self._audit_and_fix_api_client_and_tsconfig(react_files))
+            fixes.extend(self._audit_and_fix_env_example(backend_files, react_files))
+            fixes.extend(await self._repair_syntax_issues(backend_files, react_files))
+        return backend_files, react_files, fixes
 
     async def audit_and_fix_before_packaging(
         self,
@@ -673,6 +373,11 @@ class ReleaseAuditAgent:
         findings = self._remaining_static_findings(
             pages=pages, backend_files=backend_files, react_files=react_files
         )
+        if is_framework and (react_files or not pages):
+            if not self._find_key(react_files, "package.json"):
+                findings.append({"severity": "critical", "file": "frontend/package.json", "message": "Frontend application manifest is missing."})
+            if not any(path.endswith((".jsx", ".tsx", ".vue", ".ts", ".js")) and "/src/" in "/" + path for path in react_files):
+                findings.append({"severity": "critical", "file": "frontend/src", "message": "Frontend application source is missing."})
         blockers = [finding for finding in findings if finding["severity"] == "critical"]
         summary = (
             f"Release static audit found {len(blockers)} blocking issue(s) and {len(findings) - len(blockers)} warning(s); applied {len(fixes)} fix(es). A production build/deploy was not run."

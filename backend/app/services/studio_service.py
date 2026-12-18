@@ -41,6 +41,7 @@ from app.services.watermark_service import (
 from app.services.text_agent import text_agent
 from app.services.agent_memory import agent_memory
 from app.services.production_prompt_agent import production_prompt_agent
+from app.services.production_prompt_agent import VISUAL_IDENTITY_GUIDANCE
 from app.services.release_audit_agent import release_audit_agent
 from app.services.site_compiler import (
     generate_sitemap_xml,
@@ -538,7 +539,7 @@ def detect_stack_from_prompt(
     """
     req = (requested_stack or "auto").strip().lower()
     if plan is not None:
-        effective_req = req if req not in ("", "auto") else str(plan.get("stack") or "auto").strip().lower()
+        effective_req = req or "auto"
         spec = requirement_analyzer.analyze_post_plan(
             prompt=prompt,
             category=category,
@@ -547,10 +548,6 @@ def detect_stack_from_prompt(
             requested_stack=effective_req,
         )
         return spec.stack_key
-    cat = (category or "").strip().lower()
-    gen = (genre or "").strip().lower()
-    if req in ("", "auto") and ("portfolio" in cat or "portfolio" in gen):
-        return "html-css-js"
     spec = requirement_analyzer.analyze_requirements(
         prompt=prompt,
         category=category,
@@ -902,7 +899,9 @@ def _hex_luminance(hex_color: str) -> float | None:
 
 def _contrast_text_for_bg(bg_hex: str) -> tuple[str, str, bool]:
     lum = _hex_luminance(bg_hex)
-    is_light = lum is not None and lum > 0.38
+    dark = _hex_luminance("#111827")
+    light = _hex_luminance("#F8FAFC")
+    is_light = lum is not None and (lum + 0.05) / (dark + 0.05) >= (light + 0.05) / (lum + 0.05)
     if is_light:
         return "#111827", "rgba(17, 24, 39, 0.72)", True
     return "#F8FAFC", "rgba(248, 250, 252, 0.75)", False
@@ -994,6 +993,7 @@ h1, h2, h3, h4 {{ color: {text_hex}; }}
 
 
 def _ensure_styles(html: str, design_system: dict[str, Any] | None = None) -> str:
+    original_style_blocks = re.findall(r"<style\b[^>]*>(.*?)</style\s*>", html, flags=re.IGNORECASE | re.DOTALL)
     # 1. Guarantee mobile viewport meta tag in <head> for 100% all-device support
     if not re.search(r"<meta\s+name=[\"']viewport[\"']", html, re.IGNORECASE):
         viewport_tag = '<meta name="viewport" content="width=device-width, initial-scale=1.0">'
@@ -1018,7 +1018,7 @@ img, video, iframe { max-width: 100%; height: auto; }
             html = f"{html[:head_end]}{responsive_guard}\n{html[head_end:]}"
 
     style_blocks = re.findall(r"<style\b[^>]*>(.*?)</style\s*>", html, flags=re.IGNORECASE | re.DOTALL)
-    if sum(len(css.strip()) for css in style_blocks) >= 180:
+    if sum(len(css.strip()) for css in original_style_blocks) >= 180:
         return inject_modern_motion_system(_enforce_design_palette(html, design_system))
     baseline = """<style>
 *{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:#f7f8fb;color:#172033;font:16px/1.65 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}header,nav{display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap;padding:1rem clamp(1rem,5vw,4rem);background:#fff;border-bottom:1px solid #e3e8f0}nav a,header a{color:inherit;text-decoration:none;font-weight:600}main{width:min(100% - 2rem,1120px);margin:0 auto;padding:clamp(2rem,6vw,5rem) 0}section{margin-block:2rem}h1,h2,h3{line-height:1.15;letter-spacing:-.035em}h1{font-size:clamp(2.3rem,6vw,4.6rem);max-width:16ch}p{max-width:68ch;color:#556176}img{display:block;width:100%;max-width:100%;height:auto;object-fit:cover;border-radius:1rem}.grid,.cards,.product-grid,.card-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:1.2rem}.card,article{padding:1.1rem;border:1px solid #e3e8f0;border-radius:1rem;background:#fff;box-shadow:0 8px 24px rgba(20,34,57,.06)}a.button,button,.button{display:inline-flex;align-items:center;justify-content:center;min-height:2.8rem;padding:.7rem 1rem;border:0;border-radius:.7rem;background:#3156c9;color:#fff;text-decoration:none;font:inherit;font-weight:650}a:focus-visible,button:focus-visible{outline:3px solid #79a4ff;outline-offset:3px}@media(max-width:640px){header,nav{align-items:flex-start}main{width:min(100% - 1.25rem,1120px)}}@media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;transition-duration:.01ms!important}}
@@ -1055,18 +1055,19 @@ def _split_inline_assets(pages: dict[str, str]) -> tuple[dict[str, str], dict[st
 
         html = re.sub(r"<noscript\b[^>]*>.*?</noscript\s*>", _hold_noscript, html, flags=re.IGNORECASE | re.DOTALL)
 
-        style_blocks = re.findall(r"<style\b[^>]*>(.*?)</style\s*>", html, flags=re.IGNORECASE | re.DOTALL)
-        if style_blocks:
-            css_path = f"assets/css/{stem}.css"
-            assets[css_path] = "\n\n".join(block.strip() for block in style_blocks if block.strip())
-            html = re.sub(r"<style\b[^>]*>.*?</style\s*>", "", html, flags=re.IGNORECASE | re.DOTALL)
-            stylesheet = f'<link rel="stylesheet" href="{css_path}">'
-            if re.search(r"</head\s*>", html, flags=re.IGNORECASE):
-                html = re.sub(r"</head\s*>", f"{stylesheet}\n</head>", html, count=1, flags=re.IGNORECASE)
-            elif re.search(r"<head\b[^>]*>", html, flags=re.IGNORECASE):
-                html = re.sub(r"<head\b[^>]*>", lambda match: f"{match.group(0)}\n{stylesheet}", html, count=1, flags=re.IGNORECASE)
-            else:
-                html = f"{stylesheet}\n{html}"
+        style_index = 0
+        def externalize_style(match):
+            nonlocal style_index
+            import posixpath
+            from app.services.package_integrity import rebase_css
+            style_index += 1
+            suffix = "" if style_index == 1 else f"-{style_index}"
+            css_path = f"assets/css/{stem}{suffix}.css"
+            assets[css_path] = rebase_css(match.group(2), filename, css_path)
+            relative = posixpath.relpath(css_path, posixpath.dirname(filename) or ".")
+            # Keep media, nonce and id attributes and the original cascade position.
+            return f'<link rel="stylesheet"{match.group(1)} href="{relative}">'
+        html = re.sub(r"<style\b([^>]*)>(.*?)</style\s*>", externalize_style, html, flags=re.IGNORECASE | re.DOTALL)
 
         for idx_ns, ns_block in enumerate(noscript_blocks):
             html = html.replace(f"__STUDIO_NOSCRIPT_{idx_ns}__", ns_block)
@@ -1080,23 +1081,24 @@ def _split_inline_assets(pages: dict[str, str]) -> tuple[dict[str, str], dict[st
                 return match.group(0)
             script_type = re.search(r"\btype\s*=\s*(['\"])(.*?)\1", attrs, flags=re.IGNORECASE)
             type_value = script_type.group(2).strip().lower() if script_type else ""
-            if type_value in {"application/json", "application/ld+json", "importmap"}:
+            if type_value in {"application/json", "application/ld+json", "importmap", "module"}:
                 return match.group(0)
             if type_value not in {"", "text/javascript", "application/javascript", "module"}:
                 return match.group(0)
             if not body.strip():
                 return ""
             script_blocks.append(body.strip())
-            module_attr = ' type="module"' if type_value == "module" else ""
-            tag = f'<script{module_attr} src="assets/js/{stem}.js" defer></script>'
+            script_path = f"assets/js/{stem}-{len(script_blocks)}.js"
+            assets[script_path] = body.strip()
+            import posixpath
+            relative_script = posixpath.relpath(script_path, posixpath.dirname(filename) or ".")
+            tag = f'<script{attrs} src="{relative_script}"></script>'
             if tag in emitted_script_tags:
                 return ""
             emitted_script_tags.add(tag)
             return tag
 
         html = re.sub(r"<script\b([^>]*)>(.*?)</script\s*>", externalize_script, html, flags=re.IGNORECASE | re.DOTALL)
-        if script_blocks:
-            assets[f"assets/js/{stem}.js"] = "\n\n".join(script_blocks)
         packaged_pages[filename] = html
 
     return packaged_pages, assets
@@ -2198,6 +2200,11 @@ Return JSON only: {{\"aesthetic_direction\":\"dark_luxe\" or \"clean_saas\",\"pr
         stack: str = "auto",
     ) -> str:
         stack = detect_stack_from_prompt(prompt, category, genre, requested_stack=stack, plan=plan)
+        spec = requirement_analyzer.analyze_post_plan(
+            prompt=prompt, category=category, genre=genre, plan=plan, requested_stack=stack
+        )
+        plan = {**plan, "stack": stack, "project_specification": spec.model_dump(),
+                "architecture_tier": spec.architecture_type.value}
         profile_guidance = _profile_guidance(_site_profile(category, genre, prompt))
         stack_guidance = _stack_guidance(stack)
         return await production_prompt_agent.generate_production_prompt(
@@ -2306,6 +2313,8 @@ Return JSON only: {{\"aesthetic_direction\":\"dark_luxe\" or \"clean_saas\",\"pr
             yield status("planning", "completed", "Using your reviewed build prompt directly as the source of truth.")
             identity_fidelity_note = _identity_fidelity_note(prompt, answers)
             build_brief = f"APPROVED BUILD PROMPT:\n{approved_build_prompt}\n\n{identity_fidelity_note}"
+            if "Visual identity and animation requirements" not in approved_build_prompt:
+                build_brief += "\n\n" + VISUAL_IDENTITY_GUIDANCE
             portfolio_profile = _site_profile(category_name, genre, prompt) == "portfolio"
             explicit_display_name = _owner_display_name(prompt, answers)
 
@@ -2333,6 +2342,7 @@ Return JSON only: {{\"aesthetic_direction\":\"dark_luxe\" or \"clean_saas\",\"pr
                 if isinstance(page, dict)
             ]
             design_prompt = f"""You are the UI Designer Agent. Create a distinctive, coherent design system for this brief.
+{VISUAL_IDENTITY_GUIDANCE}
 Brief highlights: {prompt[:2500]}
 Approved visual direction: {str(plan.get('design_direction') or '')[:2500]}
 {palette_mandate}
@@ -2364,6 +2374,11 @@ Specify exact palette, typography, spacing, layout grid, components, responsive 
             architecture: dict[str, Any] = {}
             # Enforce post-planning stack decision (respects Step 2 user override or post-plan recommendation)
             stack = detect_stack_from_prompt(prompt, category=category_name, genre=genre, requested_stack=stack, plan=plan)
+            resolved_spec = requirement_analyzer.analyze_post_plan(
+                prompt=prompt, category=category_name, genre=genre, plan=plan, requested_stack=stack
+            )
+            plan = {**plan, "stack": stack, "project_specification": resolved_spec.model_dump(),
+                    "architecture_tier": resolved_spec.architecture_type.value}
             is_fullstack = stack in {"react-fastapi-postgresql", "vue-fastapi-postgresql", "angular-fastapi-postgresql"}
 
             yield {"type": "agent", "agent": AGENTS["architect"], "status": "running", "detail": f"Architect Agent designing project manifest and component contracts for {stack}…"}
@@ -2425,7 +2440,7 @@ Specify exact palette, typography, spacing, layout grid, components, responsive 
 
                 yield {"type": "agent", "agent": AGENTS["backend"], "status": "running", "detail": "Writing models, schemas, routes, and server entry files…"}
                 try:
-                    backend_files = await backend_generator.generate_all_files(architecture, stack, prompt)
+                    backend_files = await backend_generator.generate_all_files(architecture, stack, build_brief)
                     if backend_files:
                         yield {"type": "agent", "agent": AGENTS["database"], "status": "completed", "detail": f"Database schema and models configured ({len(db_tables)} table(s))."}
                         yield {"type": "agent", "agent": AGENTS["backend"], "status": "completed", "detail": f"Backend generated: {len(backend_files)} file(s)."}
@@ -2452,7 +2467,7 @@ Specify exact palette, typography, spacing, layout grid, components, responsive 
                         "auth_strategy": "none",
                         "stripe_needed": False
                     }
-                    backend_files = await backend_generator.generate_all_files(architecture, stack, prompt)
+                    backend_files = await backend_generator.generate_all_files(architecture, stack, build_brief)
                     yield {"type": "agent", "agent": AGENTS["backend"], "status": "completed", "detail": f"Serverless backend generated: {len(backend_files)} API handler(s)."}
                 except Exception as hb_exc:
                     logger.warning("Hybrid backend generation warning: %s", hb_exc)
@@ -2530,6 +2545,8 @@ Specify exact palette, typography, spacing, layout grid, components, responsive 
             for asset in safe_assets:
                 role_raw = str(asset.get("role") or "").lower()
                 path = local_asset_paths.get(asset["url"], asset["url"])
+                if is_fullstack and path.startswith("assets/"):
+                    path = "/" + path
                 alt = str(asset.get("alt") or asset.get("role") or "owner image")[:200]
                 item_info = {"path": path, "alt": alt, "role": str(asset.get("role") or "gallery")}
                 if any(k in role_raw for k in ("portrait", "profile", "avatar", "person", "headshot")):
@@ -2598,7 +2615,7 @@ Specify exact palette, typography, spacing, layout grid, components, responsive 
                     frontend_pairs = await backend_generator.generate_react_frontend(
                         architecture=architecture,
                         stack_key=stack,
-                        prompt=prompt,
+                        prompt=build_brief,
                         plan=plan,
                         design=design,
                         answers=answers,
@@ -2612,8 +2629,14 @@ Specify exact palette, typography, spacing, layout grid, components, responsive 
                     else:
                         yield {"type": "agent", "agent": AGENTS["frontend"], "status": "failed", "detail": "React/Next.js generation returned 0 files. Falling back to HTML preview."}
                 except Exception as fe_exc:
-                    logger.warning("React/Next.js frontend agent failed: %s. Falling back to HTML generation.", fe_exc)
-                    yield {"type": "agent", "agent": AGENTS["frontend"], "status": "failed", "detail": f"React/Next.js generation failed: {str(fe_exc)[:150]}. Falling back to HTML preview."}
+                    logger.warning("Required framework frontend failed: %s", fe_exc)
+                    yield {"type": "agent", "agent": AGENTS["frontend"], "status": "failed", "detail": "Required frontend generation failed. Retry this build."}
+                    raise RuntimeError("The selected frontend could not be generated; no incomplete framework package was saved.") from fe_exc
+
+            # Frontend-owned files supersede compose scaffold defaults before verification.
+            for path in list(backend_files):
+                if path.startswith("frontend/") and path in react_files:
+                    del backend_files[path]
 
             # ── Text & Copywriting Agent ────────────────────────────────────
             yield {"type": "agent", "agent": AGENTS["frontend"], "status": "running", "detail": "Text Agent synthesizing authentic page copywriting and domain dictionaries…"}
@@ -2810,7 +2833,7 @@ Specify exact palette, typography, spacing, layout grid, components, responsive 
     Original user brief: <brief>{prompt[:2000]}</brief>
     {identity_fidelity_note}
     {owner_answers_mandate}
-    User-approved build prompt: <approved_prompt>{build_brief[:12000]}</approved_prompt>
+    User-approved build prompt: <approved_prompt>{build_brief}</approved_prompt>
     {profile_guidance}
     {learned_constraints}
     {architect_page_mandate}
@@ -2920,8 +2943,7 @@ Specify exact palette, typography, spacing, layout grid, components, responsive 
                         if len(candidate_html) > len(best_raw_html):
                             best_raw_html = candidate_html
                         html = candidate_html
-                        has_rich_markup = len(html) >= 2200 and "<footer" in html.lower()
-                        if (has_rich_markup or attempt == 2 and len(html) >= 600) and "<html" in html.lower() and "</html>" in html.lower():
+                        if len(html) >= 600 and "<html" in html.lower() and "</html>" in html.lower():
                             break
                         logger.warning(
                             "Frontend Dev Agent returned incomplete HTML for %s on attempt %d (chars=%d, has_html=%s, has_close=%s).",
@@ -2986,10 +3008,20 @@ Return JSON: {{\"summary\":\"...\",\"repair_pages\":[\"filename\"],\"findings\":
                 yield status("seo", "completed", seo["summary"])
 
             is_framework = is_fullstack or bool(backend_files) or bool(react_files)
+            framework_assets = {f"frontend/public/{path}": content for path, content in packaged_uploads} if react_files else {}
             fw_report = {}
+            pre_audit_fixes: list[str] = []
             if is_framework:
-                yield status("testing", "running", f"Framework project detected ({stack}). Checking every file: models, API routes, health check, and frontend build.")
-                
+                yield status("testing", "running", f"Framework project detected ({stack}). Preparing configs & checking models, API routes, health check, and frontend build.")
+                try:
+                    backend_files, react_files, pre_audit_fixes = await release_audit_agent.prepare_before_framework_audit(
+                        is_framework=is_framework,
+                        backend_files=backend_files,
+                        react_files=react_files,
+                    )
+                except Exception as pre_exc:
+                    logger.warning("Pre-build release hygiene skipped: %s", pre_exc)
+
                 async def fw_status(msg: str):
                     logger.info("[Framework Auditor] %s", msg)
 
@@ -2999,18 +3031,26 @@ Return JSON: {{\"summary\":\"...\",\"repair_pages\":[\"filename\"],\"findings\":
                     react_files=react_files,
                     prompt=prompt,
                     architecture=architecture,
-                    status_callback=fw_status
+                    status_callback=fw_status,
+                    asset_files=framework_assets,
                 )
                 backend_files.update(healed_be)
                 react_files.update(healed_fe)
+                if pre_audit_fixes:
+                    fw_report.setdefault("pre_build_fixes", pre_audit_fixes)
 
                 be_fixes = len(fw_report.get("backend_healed_fixes", []))
                 fe_fixes = len(fw_report.get("frontend_healed_fixes", []))
-                be_build_passed = fw_report.get("backend_build_verified", False)
-                build_passed = fw_report.get("build_verified", False)
-                health_passed = fw_report.get("health_endpoint_verified", False)
+                be_build_passed = bool(fw_report.get("backend_build_verified", False))
+                build_passed = bool(fw_report.get("build_verified", False))
+                health_passed = bool(fw_report.get("health_endpoint_verified", False))
 
-                summary_msg = f"Framework audit complete: backend build={'passed (0 errors)' if be_build_passed else 'checked'} (health={'OK' if health_passed else 'configured'}), frontend build={'passed (0 errors)' if build_passed else 'checked'}. Auto-healed {be_fixes} backend issue(s) & {fe_fixes} frontend issue(s)."
+                summary_msg = (
+                    f"Framework audit complete: backend build={'PASSED (0 errors)' if be_build_passed else 'FAILED'}, "
+                    f"health={'OK' if health_passed else 'pending probe'}, "
+                    f"frontend build={'PASSED (0 errors)' if build_passed else 'FAILED'}. "
+                    f"Auto-healed {be_fixes} backend issue(s) & {fe_fixes} frontend issue(s)."
+                )
                 yield status("testing", "running", summary_msg)
 
             if not skip_html_mirror:
@@ -3201,11 +3241,11 @@ HTML:
                     backend_files=backend_files,
                     react_files=react_files,
                 )
-                yield status("release_audit", "completed", release_report.get("summary") or "Pre-package release audit complete.")
+                yield status("release_audit", "completed" if release_report.get("passed") else "failed", release_report.get("summary") or "Pre-package release audit complete.")
             except Exception as exc_ra:
                 logger.warning("Release audit agent notice: %s", exc_ra)
                 validation_warnings.append(f"Release audit could not finish: {type(exc_ra).__name__}: {exc_ra}")
-                yield status("release_audit", "completed", "Release audit was unavailable; generated source will continue to packaging with a warning.")
+                yield status("release_audit", "failed", "Release audit unavailable. Source can be recovered, but readiness is not verified.")
 
             if not release_report.get("passed"):
                 findings = release_report.get("findings", [])
@@ -3223,8 +3263,22 @@ HTML:
                         f"(findings={final_pages.get('total_findings', 0)}, unresolved references={sum(map(len, final_refs.values()))})."
                     )
             if is_framework:
-                # Validate the exact post-repair source; these checks must not mutate it.
+                # Reconcile model names after the last release repair, then test the packaged source cleanly (no fake passes).
+                be_ok = True
+                fe_ok = True
+                health_ok = True
                 if backend_files:
+                    from app.services.generated_api_contract import (
+                        backend_dependency_issues, backend_security_issues, reconcile_model_imports,
+                    )
+                    backend_files, import_fixes, import_issues = reconcile_model_imports(backend_files)
+                    if import_fixes:
+                        audit["final_backend_import_fixes"] = import_fixes
+                    if import_issues:
+                        validation_warnings.append("Unresolved backend imports: " + json.dumps(import_issues)[:1500])
+                    contract_issues = backend_dependency_issues(backend_files) + backend_security_issues(backend_files)
+                    if contract_issues:
+                        validation_warnings.append("Backend dependency or security issues: " + json.dumps(contract_issues)[:1500])
                     be_ok, be_log, _ = await framework_auditor.verify_backend_build(backend_files, stack_key=stack, max_attempts=1)
                     if not be_ok:
                         agent_memory.record_validation(be_log, "final_backend_build")
@@ -3233,32 +3287,65 @@ HTML:
                     health_ok, health_log = await asyncio.to_thread(verify_python_health, backend_files)
                     if not health_ok:
                         agent_memory.record_validation(health_log, "backend_runtime")
-                        validation_warnings.append(f"Backend runtime probe did not pass: {health_log[:1000]}")
+                        validation_warnings.append(f"Backend runtime probe did not pass: {health_log[-2000:]}")
                     audit["backend_runtime_verified"] = health_ok
+                    if isinstance(audit.get("framework_audit"), dict):
+                        audit["framework_audit"]["backend_build_verified"] = be_ok
+                        audit["framework_audit"]["backend_build_log"] = be_log[:1000]
+                        audit["framework_audit"]["health_endpoint_verified"] = health_ok
                 if react_files:
                     audit["final_frontend_build_verified"] = False
                     if fw_report.get("build_timed_out"):
+                        fe_ok = False
                         validation_warnings.append(
                             "Final frontend build was skipped because the earlier isolated build timed out; source is included in the package."
                         )
                     else:
                         fe_framework = "vue" if stack.startswith("vue-") else "angular" if stack.startswith("angular-") else "react"
-                        fe_ok, fe_log, _ = await framework_auditor.verify_frontend_build(react_files, max_attempts=1, framework=fe_framework, allow_repair=False)
+                        fe_ok, fe_log, _ = await framework_auditor.verify_frontend_build(react_files, max_attempts=1, framework=fe_framework, allow_repair=False, asset_files=framework_assets)
                         if not fe_ok:
                             validation_warnings.append(f"Final frontend build did not pass: {fe_log[:1000]}")
                         audit["final_frontend_build_verified"] = fe_ok
-                remaining = framework_auditor.audit_fullstack_runtime_and_assets(backend_files, react_files, stack)
-                if any(f.get("severity") == "critical" for f in remaining):
+                        if isinstance(audit.get("framework_audit"), dict):
+                            audit["framework_audit"]["build_verified"] = fe_ok
+                            audit["framework_audit"]["build_log"] = fe_log[:1000]
+                remaining = framework_auditor.audit_fullstack_runtime_and_assets(backend_files, react_files, stack, asset_paths=set(framework_assets))
+                has_remaining_critical = any(f.get("severity") == "critical" for f in remaining)
+                if has_remaining_critical:
                     validation_warnings.append(
                         "Final framework checks found unresolved API, route, or asset issues: "
                         + json.dumps([f for f in remaining if f.get("severity") == "critical"], ensure_ascii=False)[:1500]
                     )
+                if isinstance(audit.get("framework_audit"), dict):
+                    audit["framework_audit"]["runtime_findings"] = remaining
+                    audit["framework_audit"]["passed"] = bool(
+                        (not backend_files or be_ok)
+                        and (not react_files or fe_ok)
+                        and not has_remaining_critical
+                    )
+                audit["findings"] = remaining
+                if (
+                    not validation_warnings
+                    and not has_remaining_critical
+                    and (not backend_files or (be_ok and health_ok))
+                    and (not react_files or fe_ok)
+                    and release_report.get("passed")
+                ):
+                    audit["passed"] = True
+                    audit["summary"] = (
+                        f"Full-stack {stack} framework verified (backend=OK, health={'OK' if health_ok else 'n/a'}, frontend=OK, findings={len(remaining)})."
+                    )
+                else:
+                    audit["passed"] = False
 
             if validation_warnings:
                 audit["passed"] = False
                 audit["summary"] = "Source saved with validation warnings; deployment readiness is not verified."
                 audit["validation_warnings"] = validation_warnings
                 logger.warning("Generated project will be packaged with validation warnings: %s", validation_warnings)
+
+            audit["release_status"] = "verified" if audit.get("passed") is True and not validation_warnings else "needs_attention"
+            audit["verification_scope"] = "source_checks_and_available_build_checks; deployment configuration and browser acceptance required"
 
             yield status("packaging", "running", "Preparing the private dashboard project and downloadable source package.")
             package_prompt = f"""You are the Packaging Agent. Create concise package documentation from the confirmed site details. Never invent facts. Return JSON only: {{\"readme\":\"Markdown README with setup, pages, features, image source notes, and limitations\",\"clinerules\":\"Useful project-specific instructions for future edits, preserve architecture and design system\"}}.
@@ -3280,6 +3367,7 @@ Audit: {json.dumps(audit, ensure_ascii=False)[:2000]}"""
                 readme += "\n\n## Source structure\n\n- `frontend/`: Full-stack React/Vue/Angular application with separate CSS stylesheets (`src/index.css`, `src/styles/`).\n- `backend/`: FastAPI + PostgreSQL REST API.\n- `docker-compose.yml`: One-command local full-stack orchestration.\n- `data/site-content.json`: Site title, page lineup, and design direction.\n"
             else:
                 readme += "\n\n## Source structure\n\n- HTML pages live at the package root.\n- Page styles are separated into `assets/css/`.\n- Browser interaction code, when generated, is separated into `assets/js/`.\n- `data/site-content.json` contains the site title, page lineup, and design direction.\n"
+            readme += "\n\n## Before public launch\n\nReview studio-plan.json test_audit and resolve every validation warning. Configure the production domain and regenerate sitemap.xml/robots.txt, server-side mail credentials and recipient, allowed CORS origins, database persistence/backups, and payment secrets where applicable. Test every approved page and form on desktop and mobile; source verification does not certify deployment configuration. Never expose backend secrets in frontend environment variables.\n"
             generated_clinerules = str(package_data.get("clinerules") or "")[:6000]
             clinerules = f"{STUDIO_CLINERULES}\n\n## Project-specific instructions\n{generated_clinerules}"[:9000]
 
@@ -3290,7 +3378,8 @@ Audit: {json.dumps(audit, ensure_ascii=False)[:2000]}"""
             title = project_title
 
             archive = io.BytesIO()
-            with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as bundle:
+            from app.services.package_integrity import ProjectZipFile, package_reference_issues
+            with ProjectZipFile(archive, "w", zipfile.ZIP_DEFLATED) as bundle:
                 for filename, html in pages.items():
                     # Apply semi-transparent inside watermark & attribution for all generated templates
                     packaged_html = apply_inside_watermark(html, title=project_title, is_watermarked=True)
@@ -3298,23 +3387,25 @@ Audit: {json.dumps(audit, ensure_ascii=False)[:2000]}"""
                 for asset_path, content in generated_assets.items():
                     bundle.writestr(asset_path, content)
                 for asset_path, content in packaged_uploads:
-                    bundle.writestr(asset_path, content)
+                    bundle.writestr(f"frontend/public/{asset_path}" if react_files else asset_path, content)
                 # Full-stack: pack backend files
                 for fpath, fcontent in backend_files.items():
-                    safe_fpath = fpath.lstrip("/").replace("\\", "/")
+                    safe_fpath = fpath.replace("\\", "/")
                     if safe_fpath:
                         bundle.writestr(safe_fpath, fcontent)
                 # Full-stack: pack React/Next.js frontend files
                 for fpath, fcontent in react_files.items():
-                    safe_fpath = fpath.lstrip("/").replace("\\", "/")
+                    safe_fpath = fpath.replace("\\", "/")
                     if safe_fpath:
                         bundle.writestr(safe_fpath, fcontent)
                 bundle.writestr("data/site-content.json", json.dumps(site_content, ensure_ascii=False, indent=2))
                 # Generate standard compliant sitemap.xml and robots.txt
                 if not skip_html_mirror:
-                    sitemap_xml = generate_sitemap_xml(list(pages.keys()))
-                    robots_txt = generate_robots_txt()
-                    bundle.writestr("sitemap.xml", sitemap_xml)
+                    site_url = str(answers.get("website_url") or plan.get("site_url") or "").strip()
+                    sitemap_xml = generate_sitemap_xml(list(pages.keys()), site_url)
+                    robots_txt = generate_robots_txt(site_url if sitemap_xml else "")
+                    if sitemap_xml:
+                        bundle.writestr("sitemap.xml", sitemap_xml)
                     bundle.writestr("robots.txt", robots_txt)
                     # Include license documentation and runtime watermark integrity scripts
                     watermark_license_page = generate_watermark_license_page(
@@ -3331,10 +3422,18 @@ Audit: {json.dumps(audit, ensure_ascii=False)[:2000]}"""
                 bundle.writestr("data/content-dictionary.json", json.dumps(content_dict, ensure_ascii=False, indent=2))
                 bundle.writestr("README.md", readme)
                 bundle.writestr(".clinerules", clinerules)
-                bundle.writestr("studio-plan.json", json.dumps({"plan": plan, "answers": answers, "build_prompt": approved_build_prompt, "design": design, "stock_image_credits": plan.get("stock_image_credits", []), "seo_a11y_review": seo, "test_audit": audit, "architecture": architecture, "stack": stack}, ensure_ascii=False, indent=2))
                 if safe_images:
                     bundle.writestr("assets/image-sources.txt", "User-selected image URLs (review each source's license before public redistribution):\n" + "\n".join(safe_images))
+                package_issues = package_reference_issues(bundle)
+                if package_issues:
+                    audit["passed"] = False
+                    audit["release_status"] = "needs_attention"
+                    audit.setdefault("validation_warnings", []).extend(package_issues)
+                    audit["summary"] = "Package saved with unresolved local references."
+                bundle.writestr("studio-plan.json", json.dumps({"plan": plan, "answers": answers, "build_prompt": approved_build_prompt, "design": design, "stock_image_credits": plan.get("stock_image_credits", []), "seo_a11y_review": seo, "test_audit": audit, "architecture": architecture, "stack": stack}, ensure_ascii=False, indent=2))
             zip_bytes = archive.getvalue()
+            import hashlib
+            audit["artifact_sha256"] = hashlib.sha256(zip_bytes).hexdigest()
             scan = security_scanner.scan_zip_bytes(zip_bytes, "studio-project.zip")
             if not scan.get("is_safe", False):
                 raise RuntimeError("The generated project did not pass the security scan and was not saved.")
@@ -3433,6 +3532,8 @@ Audit: {json.dumps(audit, ensure_ascii=False)[:2000]}"""
             yield status("packaging", "completed", "Private project saved to your dashboard.")
             yield {
                 "type": "complete",
+                "release_status": audit["release_status"],
+                "test_audit": audit,
                 "project": {
                     "id": saved_project_id,
                     "slug": saved_slug,

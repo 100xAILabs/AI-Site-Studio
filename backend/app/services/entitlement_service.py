@@ -501,6 +501,18 @@ class EntitlementService:
         credits = max(0, int(credits or 0))
         if credits == 0:
             return
+        build_id = str((metadata or {}).get("build_id") or "")
+        if build_id:
+            # Serialize refunds per account; the ledger check and credit update
+            # are committed together by the caller.
+            await self.db.execute(select(User.id).where(User.id == user.id).with_for_update())
+            refunded = await self.db.scalar(select(UsageLedger.id).where(
+                UsageLedger.user_id == user.id,
+                UsageLedger.operation == f"{operation}_refund",
+                UsageLedger.extra_metadata["build_id"].as_string() == build_id,
+            ).limit(1))
+            if refunded:
+                return
         allocation = allocation or getattr(user, "_last_ai_credit_allocation", {})
         purchased_refund = min(
             credits,

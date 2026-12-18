@@ -260,6 +260,19 @@ function AdminPanel() {
     },
   });
 
+  const restoreAllAdminTemplatesMutation = useMutation({
+    mutationFn: () => api.post("/admin/templates/trash/restore-all", {}, authToken ?? undefined),
+    onSuccess: (res) => {
+      qc.invalidateQueries({ queryKey: ["admin-trash"] });
+      qc.invalidateQueries({ queryKey: ["admin-templates"] });
+      qc.invalidateQueries({ queryKey: ["admin-stats"] });
+      alert(`Restored ${res?.restored_count ?? 0} template(s) from Trash!`);
+    },
+    onError: (err) => {
+      alert("Failed to restore all templates: " + (err.message || "Please try again"));
+    },
+  });
+
   const permanentDeleteAdminTemplateMutation = useMutation({
     mutationFn: (templateId) => api.delete(`/admin/templates/${templateId}/permanent`, authToken ?? undefined),
     onSuccess: () => {
@@ -833,12 +846,34 @@ function AdminPanel() {
                       Templates and drafts soft-deleted across the platform. Stored for 30 days before automatic cleanup. You can recover or permanently purge them.
                     </p>
                   </div>
-                  <button
-                    onClick={() => refetchAdminTrash()}
-                    className="admin-btn-secondary flex items-center gap-1.5 text-xs px-3 py-1.5"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5" /> Refresh
-                  </button>
+                  <div className="flex items-center gap-2">
+                    {adminTrash?.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (window.confirm(`Restore all ${adminTrash.length} template(s) from Trash back to active status?`)) {
+                            restoreAllAdminTemplatesMutation.mutate();
+                          }
+                        }}
+                        disabled={restoreAllAdminTemplatesMutation.isPending}
+                        className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 border border-emerald-500/30 flex items-center gap-1.5 transition-colors disabled:opacity-40 cursor-pointer"
+                        title="Restore all templates in trash"
+                      >
+                        {restoreAllAdminTemplatesMutation.isPending ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <RefreshCw className="w-3.5 h-3.5" />
+                        )}
+                        <span>{restoreAllAdminTemplatesMutation.isPending ? "Restoring..." : `Restore All (${adminTrash.length})`}</span>
+                      </button>
+                    )}
+                    <button
+                      onClick={() => refetchAdminTrash()}
+                      className="admin-btn-secondary flex items-center gap-1.5 text-xs px-3 py-1.5"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" /> Refresh
+                    </button>
+                  </div>
                 </div>
                 <div className="overflow-x-auto">
                   <table className="admin-table">
