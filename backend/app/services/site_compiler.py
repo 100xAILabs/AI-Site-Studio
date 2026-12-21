@@ -4,6 +4,7 @@ import re
 from typing import Any, Optional
 
 from .agent_memory import agent_memory
+from .shared_shell import inspect_css_integrity, inspect_html_quality
 
 logger = logging.getLogger(__name__)
 
@@ -573,13 +574,17 @@ def normalize_multi_page_navigation(
             )
 
             # Ensure current page has active highlight and others don't in desktop nav
+            # Skip canonical shell navs (handled deterministically by shared_shell.py).
             clean_fname = fname.split("/")[-1].lower()
             def _fix_active_highlight(nav_match: re.Match) -> str:
                 nav_block = nav_match.group(0)
+                if 'data-ss-nav-link' in nav_block or 'class="ss-nav"' in nav_block:
+                    return nav_block
 
-                # Helper to update active class per link
                 def _link_replacer(link_match: re.Match) -> str:
                     link_tag = link_match.group(0)
+                    if 'data-ss-nav-cta' in link_tag:
+                        return link_tag
                     href = link_match.group(1).lower()
 
                     is_current = (
@@ -588,19 +593,22 @@ def normalize_multi_page_navigation(
                         (clean_fname in {"index.html", "home.html"} and href in {"index.html", "home.html", "./", "/"})
                     )
 
-                    # Strip existing active / aria-current
-                    cleaned = re.sub(r'\s+aria-current=[\'"]page[\'"]', "", link_tag, flags=re.IGNORECASE)
-                    cleaned = re.sub(r'\s+active\b', "", cleaned, flags=re.IGNORECASE)
-                    cleaned = re.sub(r'class=[\'"]([^\'"]*)[\'"]', lambda cm: f'class="{cm.group(1).replace("active", "").strip()}"', cleaned, flags=re.IGNORECASE)
+                    # Strip existing aria-current and any duplicate/old active token cleanly
+                    cleaned = re.sub(r'\s+aria-current=[\'"][^\'"]*[\'"]', "", link_tag, flags=re.IGNORECASE)
+                    existing_classes: list[str] = []
+                    for _q, cval in re.findall(r'\bclass=([\'"])([^\'"]*)\1', cleaned, flags=re.IGNORECASE):
+                        for tok in cval.split():
+                            if tok.lower() != "active" and tok not in existing_classes:
+                                existing_classes.append(tok)
+                    cleaned = re.sub(r'\s*\bclass=[\'"][^\'"]*[\'"]', "", cleaned, flags=re.IGNORECASE)
 
                     if is_current:
-                        if 'class="' in cleaned:
-                            cleaned = re.sub(r'class="([^"]*)"', r'class="\1 active"', cleaned, count=1)
-                        elif "class='" in cleaned:
-                            cleaned = re.sub(r"class='([^']*)'", r"class='\1 active'", cleaned, count=1)
-                        else:
-                            cleaned = cleaned.replace("<a", '<a class="active"', 1)
-                        cleaned = cleaned.replace(">", ' aria-current="page">', 1)
+                        existing_classes.append("active")
+                    if existing_classes:
+                        class_attr = f' class="{" ".join(existing_classes)}"'
+                        cleaned = re.sub(r'^<a\b', f'<a{class_attr}', cleaned, count=1, flags=re.IGNORECASE)
+                    if is_current:
+                        cleaned = cleaned[:-1] + ' aria-current="page">' if cleaned.endswith(">") else cleaned
 
                     return cleaned
 
@@ -647,13 +655,23 @@ def normalize_multi_page_navigation(
 def run_comprehensive_audit(
     pages: dict[str, str],
     planned_filenames: list[str],
+    *,
+    asset_paths: set[str] | None = None,
+    css_files: dict[str, str] | None = None,
+    strict_shell: bool = False,
 ) -> dict[str, Any]:
     """
-    Performs rigorous automated code quality, link integrity, and HTML validity checks.
-    Automatically logs any flaws into agent_memory for persistent learning.
+    Performs rigorous automated code quality, link integrity, CSS/media integrity,
+    duplicate-attribute, placeholder, drawer, shell parity, and HTML validity checks.
+    Automatically logs flaws into agent_memory for persistent learning.
     """
+    import posixpath
+    from urllib.parse import unquote, urlsplit
+
     findings = []
     generated_filenames = set(pages.keys())
+    nav_signatures: dict[str, tuple[str, ...]] = {}
+    is_multi_page = len([k for k in pages if k.lower().endswith(".html")]) > 1
 
     # Check 1: Zero Missing Pages
     for planned in planned_filenames:
@@ -682,13 +700,20 @@ def run_comprehensive_audit(
                     "message": f"Page '{planned}' has suspiciously low character count ({len(content)} chars).",
                 })
 
-    # Check 2: Internal Link Integrity
+    all_known_files = generated_filenames | {p.lstrip("/").replace("\\", "/") for p in (asset_paths or set())} | {
+        p.lstrip("/").replace("\\", "/") for p in (css_files or {})
+    }
+
+    # Check 2: Internal Link Integrity, HTML Quality, Inline CSS & Shell Checks
     for fname, html in pages.items():
-        # Find all relative links
+        if not fname.lower().endswith(".html"):
+            continue
+
+        # Find all relative HTML page links
         hrefs = re.findall(r'href=[\'"]([a-zA-Z0-9_\-\.\/]+\.html)(?:#[^\'"]*)?[\'"]', html, flags=re.IGNORECASE)
         for target in hrefs:
             clean_target = target.split("#")[0].lstrip("/")
-            if clean_target and clean_target not in generated_filenames:
+            if clean_target and clean_target not in generated_filenames and clean_target != "watermark-license.html":
                 msg = f"Page '{fname}' links to '{clean_target}' which does not exist in package."
                 findings.append({
                     "severity": "high",
@@ -703,6 +728,23 @@ def run_comprehensive_audit(
                     file_path=fname,
                     severity="high",
                 )
+
+        # Verify local asset references (<img src>, <link href>, <script src>) when asset inventory is supplied
+        if asset_paths is not None or css_files is not None:
+            for ref in re.findall(r'(?:src|href)\s*=\s*[\'"]([^\'"]+)[\'"]', html, flags=re.IGNORECASE):
+                parsed = urlsplit(ref.strip())
+                if parsed.scheme or parsed.netloc or not parsed.path or ref.startswith(("#", "//")):
+                    continue
+                path = unquote(parsed.path)
+                base_dir = "" if fname.startswith("partials/") else posixpath.dirname(fname)
+                target = posixpath.normpath(path.lstrip("/") if path.startswith("/") else posixpath.join(base_dir, path))
+                if target not in all_known_files and not target.startswith("assets/js/site-studio-runtime") and not target.startswith("assets/css/site-studio-core") and target != "watermark-license.html":
+                    findings.append({
+                        "severity": "critical",
+                        "file": fname,
+                        "rule": "broken_local_reference",
+                        "message": f"Page '{fname}' references missing local file '{ref}'.",
+                    })
 
         # Check for unlinked hash anchors in navigation
         nav_matches = re.findall(r'<nav\b[^>]*>(.*?)</nav\s*>', html, flags=re.IGNORECASE | re.DOTALL)
@@ -723,6 +765,14 @@ def run_comprehensive_audit(
                     severity="high",
                 )
 
+        # Duplicate attributes, missing aria-controls targets (broken drawer), fake alert(), mailto mismatch, placeholder leaks
+        quality_findings = inspect_html_quality(html, fname)
+        findings.extend(quality_findings)
+
+        # Inline <style> CSS integrity (brace balance + unwrapped @media nav rules)
+        for idx_s, style_body in enumerate(re.findall(r"<style\b[^>]*>(.*?)</style\s*>", html, flags=re.IGNORECASE | re.DOTALL), 1):
+            findings.extend(inspect_css_integrity(style_body, f"{fname}:<style #{idx_s}>"))
+
         # Check 3: HTML Tag Balance
         if not re.search(r'</html>\s*$', html.strip(), flags=re.IGNORECASE):
             findings.append({
@@ -739,11 +789,49 @@ def run_comprehensive_audit(
                 severity="high",
             )
 
+        # Check 4: Shared shell header/footer presence & nav parity (enabled when strict_shell=True)
+        if strict_shell and not fname.startswith("partials/") and fname != "watermark-license.html":
+            if "<header" not in html.lower():
+                findings.append({
+                    "severity": "critical",
+                    "file": fname,
+                    "rule": "missing_header",
+                    "message": f"Page '{fname}' is missing the shared <header> navigation bar.",
+                })
+            if "<footer" not in html.lower():
+                findings.append({
+                    "severity": "critical",
+                    "file": fname,
+                    "rule": "missing_footer",
+                    "message": f"Page '{fname}' is missing the shared <footer>.",
+                })
+            header_m = re.search(r"<header\b[^>]*>(.*?)</header\s*>", html, flags=re.IGNORECASE | re.DOTALL)
+            if header_m and is_multi_page:
+                sig = tuple(
+                    h.split("#", 1)[0].lstrip("/").lower()
+                    for h in re.findall(r'<a\b[^>]*\bhref=[\'"]([^\'"]+)[\'"]', header_m.group(1), flags=re.IGNORECASE)
+                )
+                nav_signatures[fname] = sig
+
+    # Cross-page navbar link parity check
+    if strict_shell and len(set(nav_signatures.values())) > 1:
+        findings.append({
+            "severity": "high",
+            "file": "package",
+            "rule": "navbar_parity_mismatch",
+            "message": f"Header navigation links differ across pages: { {k: list(v) for k, v in nav_signatures.items()} }.",
+        })
+
+    # External CSS integrity checks (catches split assets/css/*.css bugs!)
+    for css_name, css_body in (css_files or {}).items():
+        if css_name.lower().endswith(".css"):
+            findings.extend(inspect_css_integrity(css_body, css_name))
+
     passed = len([f for f in findings if f["severity"] in {"critical", "high"}]) == 0
     return {
         "status": "passed" if passed else "warning",
         "total_pages": len(pages),
         "total_findings": len(findings),
         "findings": findings,
-        "summary": "100% link integrity and file coverage verified." if passed else f"Audit completed with {len(findings)} findings.",
+        "summary": "100% link integrity, shell parity, CSS validity, and file coverage verified." if passed else f"Audit completed with {len(findings)} findings.",
     }

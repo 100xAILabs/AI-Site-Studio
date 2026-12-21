@@ -19,19 +19,37 @@ from app.core.config import settings
 logger = logging.getLogger(__name__)
 _gemini_key_cycle = itertools.count()
 _gemini_model_cooldowns: dict[str, float] = {}
+_groq_model_cooldowns: dict[str, float] = {}
 _ollama_models_cache: tuple[float, set[str]] = (0.0, set())
 
-# Gemini text models with a listed Free Tier, tried in sequence when one is unavailable or rate-limited.
+# Gemini text models ordered strictly highest -> lowest capability.
 _GEMINI_FALLBACK_MODELS = [
-    "gemini-3.6-flash",
-    "gemini-3.8-flash",
+    "gemini-3.1-pro-preview",
+    "gemini-pro-latest",
+    "gemini-3.5-flash",
+    "gemini-3-flash-preview",
+    "gemini-flash-latest",
     "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite-preview",
     "gemini-3.1-flash-lite",
+    "gemini-flash-lite-latest",
+]
+
+_GROQ_FALLBACK_MODELS = [
+    "openai/gpt-oss-120b",
+    "qwen/qwen3.8-27b",
+    "openai/gpt-oss-20b",
+]
+
+_OPENROUTER_FREE_FALLBACK_MODELS = [
+    "openrouter/free",
+    "nvidia/nemotron-3.5-lightning:free",
+    "google/gemma-4-31b-it:free",
 ]
 
 
 def _gemini_retry_delay_seconds(message: str) -> float:
-    """Read Google's suggested retry delay, with a long cooldown for daily quota exhaustion."""
+    """Read Google's suggested retry delay, with a long cooldown for quota exhaustion."""
     retry_match = re.search(
         r"retry\s+in\s+(?:(\d+)h)?(?:(\d+)m)?([\d.]+)s",
         message,
@@ -41,20 +59,80 @@ def _gemini_retry_delay_seconds(message: str) -> float:
         hours, minutes, seconds = retry_match.groups()
         return max(1.0, int(hours or 0) * 3600 + int(minutes or 0) * 60 + float(seconds or 0))
     lowered = message.lower()
-    if "per day" in lowered or "requests_per_day" in lowered or "free_tier_requests" in lowered:
+    if "per day" in lowered or "requests_per_day" in lowered or "free_tier_requests" in lowered or "limit: 0" in lowered:
         return 24 * 60 * 60
+    if "exceeded your current quota" in lowered or "check your plan and billing" in lowered:
+        return 3600.0
     return 60.0
 
 
 def _strip_think_tags(text: str) -> str:
-    """Strip <think>...</think> chain-of-thought blocks emitted by Qwen3 / DeepSeek-R1 before parsing."""
+    """Strip <think>...</think> chain-of-thought blocks emitted by Qwen3 / Nemotron / DeepSeek-R1 before parsing."""
     if not text:
         return text
     # Remove <think>...</think> (possibly multiline, possibly multiple blocks)
     cleaned = re.sub(r'<think>.*?</think>', '', text, flags=re.DOTALL | re.IGNORECASE)
-    cleaned = cleaned.strip()
+    cleaned = re.sub(r'</?think>', '', cleaned, flags=re.IGNORECASE).strip()
     # If stripping think blocks left the response empty, return original
     return cleaned if cleaned else text
+
+
+def _temperature_for_feature(feature_name: str, response_mime_type: str = "application/json") -> float:
+    """Return task-calibrated sampling temperature so smaller/fast models stay accurate."""
+    name = (feature_name or "").lower()
+    if name in {
+        "code_debugging_agent",
+        "release_audit_agent",
+        "template_code_editor",
+        "code_assistant",
+        "project_zip_analysis",
+    }:
+        return 0.2
+    if response_mime_type == "application/json" or name in {
+        "planning_agent",
+        "architect_agent",
+        "seo_agent",
+        "seo_generator",
+        "testing_agent",
+        "packaging_agent",
+        "deployment_agent",
+        "accessibility_review",
+    }:
+        return 0.25
+    if name in {
+        "website_frontend_generation",
+        "website_backend_generation",
+        "website_database_generation",
+    }:
+        return 0.32
+    return 0.48
+
+
+def _inject_low_model_precision_guard(prompt: str, feature_name: str, response_mime_type: str) -> str:
+    """Append a concise precision reminder that measurably improves compliance on flash-lite/27B/7B models."""
+    if not prompt or "[PRECISION CONTRACT]" in prompt:
+        return prompt
+    name = (feature_name or "").lower()
+    if response_mime_type == "application/json":
+        return (
+            prompt.rstrip()
+            + "\n\n[PRECISION CONTRACT] Return ONE raw valid JSON object only. "
+            "No markdown fences, no commentary before or after the JSON."
+        )
+    if name in {
+        "website_frontend_generation",
+        "website_backend_generation",
+        "website_database_generation",
+        "template_code_editor",
+        "code_debugging_agent",
+        "release_audit_agent",
+    }:
+        return (
+            prompt.rstrip()
+            + "\n\n[PRECISION CONTRACT] Output complete, unabbreviated code from start to finish with "
+            "balanced tags/braces, preserved @media responsive rules, and zero placeholder comments."
+        )
+    return prompt
 
 
 def safe_print(*args, **kwargs):
@@ -205,19 +283,84 @@ def robust_json_loads(text: str) -> Any:
         )
         raise e
 
-# Feature-specific model mapping based on user requirements.
-# Best Model (Gemini Pro / Flagship) is used as primary. Alternate is configured for future switches.
+# Feature-specific model mapping: Higher -> Lower priority across every agent.
 FEATURE_MODELS = {
     "ai_chat_assistant": {
-        "gemini": "gemini-3.8-flash",
+        "gemini": "gemini-3.1-pro-preview",
+        "groq": "openai/gpt-oss-120b",
+        "openrouter": "openrouter/free",
         "alternative": "gpt-4o-mini",
     },
     "website_content_generation": {
-        "gemini": "gemini-3.8-flash",
+        "gemini": "gemini-3.1-pro-preview",
+        "groq": "openai/gpt-oss-120b",
+        "openrouter": "openrouter/free",
+        "alternative": "gpt-4o",
+    },
+    "planning_agent": {
+        "gemini": "gemini-3.1-pro-preview",
+        "groq": "openai/gpt-oss-120b",
+        "openrouter": "openrouter/free",
+        "alternative": "gpt-4o",
+    },
+    "production_prompt_agent": {
+        "gemini": "gemini-3.1-pro-preview",
+        "groq": "openai/gpt-oss-120b",
+        "openrouter": "openrouter/free",
+        "alternative": "gpt-4o",
+    },
+    "designer_agent": {
+        "gemini": "gemini-3.1-pro-preview",
+        "groq": "openai/gpt-oss-120b",
+        "openrouter": "openrouter/free",
+        "alternative": "gpt-4o",
+    },
+    "architect_agent": {
+        "gemini": "gemini-3.1-pro-preview",
+        "groq": "openai/gpt-oss-120b",
+        "openrouter": "openrouter/free",
+        "alternative": "gpt-4o",
+    },
+    "text_agent": {
+        "gemini": "gemini-3.1-pro-preview",
+        "groq": "openai/gpt-oss-120b",
+        "openrouter": "openrouter/free",
+        "alternative": "gpt-4o",
+    },
+    "seo_agent": {
+        "gemini": "gemini-3.1-pro-preview",
+        "groq": "openai/gpt-oss-120b",
+        "openrouter": "openrouter/free",
+        "alternative": "gpt-4o-mini",
+    },
+    "testing_agent": {
+        "gemini": "gemini-3.1-pro-preview",
+        "groq": "openai/gpt-oss-120b",
+        "openrouter": "openrouter/free",
+        "alternative": "gpt-4o",
+    },
+    "release_audit_agent": {
+        "gemini": "gemini-3.1-pro-preview",
+        "groq": "openai/gpt-oss-120b",
+        "openrouter": "openrouter/free",
+        "alternative": "gpt-4o",
+    },
+    "packaging_agent": {
+        "gemini": "gemini-3.1-pro-preview",
+        "groq": "openai/gpt-oss-120b",
+        "openrouter": "openrouter/free",
+        "alternative": "gpt-4o-mini",
+    },
+    "deployment_agent": {
+        "gemini": "gemini-3.1-pro-preview",
+        "groq": "openai/gpt-oss-120b",
+        "openrouter": "openrouter/free",
         "alternative": "gpt-4o",
     },
     "seo_generator": {
-        "gemini": "gemini-3.8-flash",
+        "gemini": "gemini-3.1-pro-preview",
+        "groq": "openai/gpt-oss-120b",
+        "openrouter": "openrouter/free",
         "alternative": "gpt-4o-mini",
     },
     "semantic_search": {
@@ -229,43 +372,69 @@ FEATURE_MODELS = {
         "alternative": "text-embedding-3-large",
     },
     "accessibility_review": {
-        "gemini": "gemini-3.8-flash",
+        "gemini": "gemini-3.1-pro-preview",
+        "groq": "openai/gpt-oss-120b",
+        "openrouter": "openrouter/free",
         "alternative": "gpt-4o-mini",
     },
     "code_assistant": {
-        "gemini": "gemini-3.8-flash",
+        "gemini": "gemini-3.1-pro-preview",
+        "groq": "openai/gpt-oss-120b",
+        "openrouter": "openrouter/free",
+        "alternative": "gpt-4o",
+    },
+    "template_code_editor": {
+        "gemini": "gemini-3.1-pro-preview",
+        "groq": "openai/gpt-oss-120b",
+        "openrouter": "openrouter/free",
         "alternative": "gpt-4o",
     },
     "website_frontend_generation": {
-        "gemini": "gemini-3.8-flash",
+        "gemini": "gemini-3.1-pro-preview",
+        "groq": "openai/gpt-oss-120b",
+        "openrouter": "openrouter/free",
         "alternative": "gpt-4o",
     },
     "website_backend_generation": {
-        "gemini": "gemini-3.8-flash",
+        "gemini": "gemini-3.1-pro-preview",
+        "groq": "openai/gpt-oss-120b",
+        "openrouter": "openrouter/free",
         "alternative": "gpt-4o",
     },
     "website_database_generation": {
-        "gemini": "gemini-3.8-flash",
+        "gemini": "gemini-3.1-pro-preview",
+        "groq": "openai/gpt-oss-120b",
+        "openrouter": "openrouter/free",
         "alternative": "gpt-4o",
     },
     "code_debugging_agent": {
-        "gemini": "gemini-3.8-flash",
+        "gemini": "gemini-3.1-pro-preview",
+        "groq": "openai/gpt-oss-120b",
+        "openrouter": "openrouter/free",
         "alternative": "gpt-4o",
     },
     "project_zip_analysis": {
-        "gemini": "gemini-3.8-flash",
+        "gemini": "gemini-3.1-pro-preview",
+        "groq": "openai/gpt-oss-120b",
+        "openrouter": "openrouter/free",
         "alternative": "gpt-4o",
     },
     "translation": {
-        "gemini": "gemini-3.8-flash",
+        "gemini": "gemini-3.1-pro-preview",
+        "groq": "openai/gpt-oss-120b",
+        "openrouter": "openrouter/free",
         "alternative": "gpt-4o-mini",
     },
     "business_analysis": {
-        "gemini": "gemini-3.8-flash",
+        "gemini": "gemini-3.1-pro-preview",
+        "groq": "openai/gpt-oss-120b",
+        "openrouter": "openrouter/free",
         "alternative": "gpt-4o",
     },
     "logo_ideas": {
-        "gemini": "gemini-3.8-flash",
+        "gemini": "gemini-3.1-pro-preview",
+        "groq": "openai/gpt-oss-120b",
+        "openrouter": "openrouter/free",
         "alternative": "gpt-4o-mini",
     },
     "image_generation": {
@@ -273,7 +442,9 @@ FEATURE_MODELS = {
         "alternative": "dall-e-3",
     },
     "ocr_document_understanding": {
-        "gemini": "gemini-3.8-flash",
+        "gemini": "gemini-3.1-pro-preview",
+        "groq": "openai/gpt-oss-120b",
+        "openrouter": "openrouter/free",
         "alternative": "gpt-4o",
     },
 }
@@ -368,29 +539,41 @@ class AIService:
         """
         Resolves the designated model name for a specific feature and provider.
         """
-        if provider == "gemini":
+        prov = (provider or "gemini").lower().strip()
+        if prov == "gemini":
             # Dynamically fetch the GEMINI_MODEL_X setting, e.g. settings.GEMINI_MODEL_AI_CHAT_ASSISTANT
             setting_name = f"GEMINI_MODEL_{feature_name.upper()}"
             model = getattr(settings, setting_name, None)
             if not model:
-                # Fallback to FEATURE_MODELS dictionary mapping
                 mapping = FEATURE_MODELS.get(feature_name)
                 model = mapping.get("gemini", settings.GEMINI_MODEL) if mapping else settings.GEMINI_MODEL
-
-            # If the resolved model is text-embedding-3-small but we are using Gemini provider,
-            # map it to the Gemini embedding model setting to prevent errors.
             if model == "text-embedding-3-small":
                 return settings.GEMINI_EMBEDDING_MODEL or "text-embedding-004"
             return model
-        else:
-            # Dynamically fetch the ALT_MODEL_X setting, e.g. settings.ALT_MODEL_AI_CHAT_ASSISTANT
-            setting_name = f"ALT_MODEL_{feature_name.upper()}"
-            model = getattr(settings, setting_name, None)
-            if not model:
-                # Fallback to FEATURE_MODELS dictionary mapping
-                mapping = FEATURE_MODELS.get(feature_name)
-                model = mapping.get("alternative", "gpt-4o") if mapping else "gpt-4o"
-            return model
+        if prov == "groq":
+            configured = getattr(settings, "GROQ_MODEL", "openai/gpt-oss-120b") or "openai/gpt-oss-120b"
+            now = time.monotonic()
+            for cooled_m, until in list(_groq_model_cooldowns.items()):
+                if until <= now:
+                    _groq_model_cooldowns.pop(cooled_m, None)
+            ladder = list(dict.fromkeys([configured, *_GROQ_FALLBACK_MODELS]))
+            for candidate in ladder:
+                if _groq_model_cooldowns.get(candidate, 0) <= now:
+                    return candidate
+            return configured
+        if prov == "openrouter":
+            configured = getattr(settings, "OPENROUTER_MODEL", "openrouter/free") or "openrouter/free"
+            if configured and configured != "deepseek/deepseek-chat:free":
+                return configured
+            mapping = FEATURE_MODELS.get(feature_name)
+            return mapping.get("openrouter", "openrouter/free") if mapping else "openrouter/free"
+        # Dynamically fetch the ALT_MODEL_X setting, e.g. settings.ALT_MODEL_AI_CHAT_ASSISTANT
+        setting_name = f"ALT_MODEL_{feature_name.upper()}"
+        model = getattr(settings, setting_name, None)
+        if not model:
+            mapping = FEATURE_MODELS.get(feature_name)
+            model = mapping.get("alternative", "gpt-4o") if mapping else "gpt-4o"
+        return model
 
     async def _call_gemini_api(
         self,
@@ -399,6 +582,7 @@ class AIService:
         response_mime_type: str,
         on_model_success: Optional[Callable[[str], None]] = None,
         request_timeout_seconds: Optional[float] = None,
+        temperature: Optional[float] = None,
     ) -> Optional[str]:
         """Rotate across configured Gemini keys AND fallback models on 503/429 quota/availability errors."""
         import asyncio as _asyncio
@@ -406,11 +590,17 @@ class AIService:
         keys = self._gemini_api_keys()
         if not keys:
             return None
+        resolved_temp = (
+            float(temperature)
+            if temperature is not None
+            else (0.25 if response_mime_type == "application/json" else 0.35)
+        )
         payload = {
             "contents": [{"parts": [{"text": prompt}]}],
             "generationConfig": {
-                "maxOutputTokens": 65536 if response_mime_type != "application/json" else 16384
-            }
+                "temperature": resolved_temp,
+                "maxOutputTokens": 65536 if response_mime_type != "application/json" else 32768,
+            },
         }
         if response_mime_type == "application/json":
             payload["generationConfig"]["responseMimeType"] = "application/json"
@@ -444,69 +634,87 @@ class AIService:
                 model_payload = {**payload}  # fresh copy so model-specific changes don't bleed
                 if response_mime_type == "application/json":
                     model_payload["generationConfig"] = {**payload["generationConfig"], "responseMimeType": "application/json"}
+                primary_503_retried = False
                 for key_index, api_key in enumerate(ordered_keys):
-                    try:
-                        url = f"https://generativelanguage.googleapis.com/v1beta/models/{try_model}:generateContent"
-                        key_headers = {**headers, "x-goog-api-key": api_key}
-                        response = await client.post(url, json=model_payload, headers=key_headers)
-                        if response.status_code == 200:
-                            data = response.json()
-                            try:
-                                candidate = data["candidates"][0]
-                                text = candidate["content"]["parts"][0]["text"].strip()
-                                finish_reason = candidate.get("finishReason", "")
-                                if finish_reason == "MAX_TOKENS":
-                                    logger.warning("Gemini model '%s' hit MAX_TOKENS limit (output was truncated).", try_model)
-                                    safe_print(f"   ⚠️ [AI Service] Gemini model '{try_model}' reached maxOutputTokens limit (output truncated).")
-                                    # Never pass a partial source/JSON payload to callers as a successful result.
+                    while True:
+                        try:
+                            url = f"https://generativelanguage.googleapis.com/v1beta/models/{try_model}:generateContent"
+                            key_headers = {**headers, "x-goog-api-key": api_key}
+                            response = await client.post(url, json=model_payload, headers=key_headers)
+                            if response.status_code == 200:
+                                data = response.json()
+                                try:
+                                    candidate = data["candidates"][0]
+                                    parts = candidate.get("content", {}).get("parts") or []
+                                    text = "".join(
+                                        str(part.get("text") or "")
+                                        for part in parts
+                                        if isinstance(part, dict)
+                                    ).strip()
+                                    finish_reason = candidate.get("finishReason", "")
+                                    if finish_reason == "MAX_TOKENS":
+                                        logger.warning("Gemini model '%s' hit MAX_TOKENS limit (output was truncated).", try_model)
+                                        safe_print(f"   ⚠️ [AI Service] Gemini model '{try_model}' reached maxOutputTokens limit (output truncated).")
+                                        # Never pass a partial source/JSON payload to callers as a successful result.
+                                        break
+                                    if not text:
+                                        logger.warning("Gemini model '%s' returned empty content parts (finish=%s); trying next model.", try_model, finish_reason)
+                                        break
+                                    if model_idx > 0:
+                                        logger.info("Gemini fallback model '%s' succeeded after primary '%s' failed.", try_model, model_name)
+                                        safe_print(f"   └─ ✅ Gemini fallback ({try_model}) generated output successfully.")
+                                    if on_model_success:
+                                        on_model_success(try_model)
+                                    return text
+                                except (KeyError, IndexError, TypeError):
+                                    logger.warning("Gemini returned an unexpected response structure for model %s; trying next model.", try_model)
+                                    break
+                            elif response.status_code in (429, 503):
+                                # Quota or overload — retry primary once after brief backoff on 503 before degrading to lite fallback
+                                if response.status_code == 503 and model_idx == 0 and key_index == len(ordered_keys) - 1 and not primary_503_retried:
+                                    primary_503_retried = True
+                                    safe_print(f"[AI Service] Gemini primary model {try_model} returned 503; retrying once after 1.5s before fallback...")
+                                    await _asyncio.sleep(1.5)
                                     continue
-                                if model_idx > 0:
-                                    logger.info("Gemini fallback model '%s' succeeded after primary '%s' failed.", try_model, model_name)
-                                    safe_print(f"   └─ ✅ Gemini fallback ({try_model}) generated output successfully.")
-                                if on_model_success:
-                                    on_model_success(try_model)
-                                return text
-                            except (KeyError, IndexError, TypeError):
-                                logger.warning("Gemini returned an unexpected response structure for model %s", try_model)
-                                return None
-                        elif response.status_code in (429, 503):
-                            # Quota or overload — try next key, then next model
-                            try:
-                                err_body = response.json()
-                                err_msg = err_body.get("error", {}).get("message", response.text[:200])
-                            except Exception:
-                                err_msg = response.text[:200]
-                            cooldown = 30.0 if response.status_code == 503 else _gemini_retry_delay_seconds(err_msg)
-                            _gemini_model_cooldowns[try_model] = time.monotonic() + cooldown
-                            if response.status_code == 429:
-                                safe_print(
-                                    f"[AI Service] Cooling down Gemini model {try_model} for about "
-                                    f"{max(1, int(cooldown // 3600))}h {int((cooldown % 3600) // 60)}m after quota/rate limit; trying another model."
+                                try:
+                                    err_body = response.json()
+                                    err_msg = err_body.get("error", {}).get("message", response.text[:200])
+                                except Exception:
+                                    err_msg = response.text[:200]
+                                cooldown = 10.0 if response.status_code == 503 else _gemini_retry_delay_seconds(err_msg)
+                                _gemini_model_cooldowns[try_model] = time.monotonic() + cooldown
+                                if response.status_code == 429:
+                                    safe_print(
+                                        f"[AI Service] Cooling down Gemini model {try_model} for about "
+                                        f"{max(1, int(cooldown // 3600))}h {int((cooldown % 3600) // 60)}m after quota/rate limit; trying another model."
+                                    )
+                                else:
+                                    safe_print(f"[AI Service] Gemini model {try_model} temporarily busy (503); cooling down for {int(cooldown)}s and trying another model.")
+                                logger.warning(
+                                    "Gemini API key %d/%d returned %d for model '%s': %s. "
+                                    "Trying next key/model.",
+                                    key_index + 1, len(ordered_keys), response.status_code, try_model, err_msg
                                 )
+                                if response.status_code == 503 and key_index == len(ordered_keys) - 1:
+                                    await _asyncio.sleep(1.0)
+                                raise GeminiAPIError(response.status_code, err_msg, try_model)
                             else:
-                                safe_print(f"[AI Service] Gemini model {try_model} temporarily busy (503); cooling down for 30s and trying another model.")
-                            logger.warning(
-                                "Gemini API key %d/%d returned %d for model '%s': %s. "
-                                "Trying next key/model.",
-                                key_index + 1, len(ordered_keys), response.status_code, try_model, err_msg
-                            )
-                            if response.status_code == 503 and key_index == len(ordered_keys) - 1:
-                                # All keys exhausted for this model; short delay before next model
-                                await _asyncio.sleep(1.0)
-                            raise GeminiAPIError(response.status_code, err_msg, try_model)
-                        else:
-                            logger.warning("Gemini key %d/%d failed with status %d for model %s", key_index + 1, len(keys), response.status_code, try_model)
-                    except GeminiAPIError:
-                        # Let outer loop move to next key / model
-                        continue
-                    except (httpx.TimeoutException, httpx.NetworkError) as exc:
-                        _gemini_model_cooldowns[try_model] = time.monotonic() + 60.0
-                        gemini_timeouts += 1
-                        logger.warning("Gemini key %d/%d request failed (%s) for model %s", key_index + 1, len(keys), type(exc).__name__, try_model)
-                        safe_print(f"   ⚠️ [AI Service] Gemini model '{try_model}' timed out ({type(exc).__name__}); trying next Gemini model...")
-                        if request_timeout_seconds is not None and request_timeout_seconds <= 45.0 and gemini_timeouts >= 2:
-                            safe_print("   ↪ [AI Service] Switching quickly to next fallback AI provider...")
-                            return None
+                                logger.warning("Gemini key %d/%d failed with status %d for model %s", key_index + 1, len(keys), response.status_code, try_model)
+                                break
+                        except GeminiAPIError:
+                            # Let outer key/model loop move to next key / model
+                            break
+                        except (httpx.TimeoutException, httpx.NetworkError) as exc:
+                            _gemini_model_cooldowns[try_model] = time.monotonic() + 15.0
+                            gemini_timeouts += 1
+                            logger.warning("Gemini key %d/%d request failed (%s) for model %s", key_index + 1, len(keys), type(exc).__name__, try_model)
+                            safe_print(f"   ⚠️ [AI Service] Gemini model '{try_model}' timed out ({type(exc).__name__}); trying next Gemini model...")
+                            if request_timeout_seconds is not None and request_timeout_seconds <= 45.0 and gemini_timeouts >= 4:
+                                safe_print("   ↪ [AI Service] Switching quickly to next fallback AI provider...")
+                                return None
+                            key_index = len(ordered_keys)
+                            break
+                    if key_index >= len(ordered_keys):
                         break
         return None
 
@@ -543,9 +751,12 @@ class AIService:
         provider_label: str = "LLM",
         timeout: float = 120.0,
         max_tokens: Optional[int] = None,
+        temperature: Optional[float] = None,
+        on_model_used: Optional[Callable[[str], None]] = None,
     ) -> Optional[str]:
         """
         Generic OpenAI-compatible caller for Kimi (Moonshot), OpenRouter, Groq, DeepSeek, or OpenAI.
+        Includes automatic active-model fallback and <think> stripping for reasoning/low models.
         """
         import asyncio
         endpoint = base_url.rstrip("/") + "/chat/completions"
@@ -557,10 +768,15 @@ class AIService:
             headers["HTTP-Referer"] = "https://ai-site-studio.local"
             headers["X-Title"] = "AI Site Studio"
 
+        resolved_temp = (
+            float(temperature)
+            if temperature is not None
+            else (0.25 if response_mime_type == "application/json" else 0.4)
+        )
         payload = {
             "model": model_name,
             "messages": [{"role": "user", "content": prompt}],
-            "temperature": 0.7,
+            "temperature": resolved_temp,
         }
         # Local Ollama defaults can stop long HTML/CSS responses early. Keep a
         # generous, configurable output budget for locally hosted generation.
@@ -570,11 +786,29 @@ class AIService:
             except (TypeError, ValueError):
                 payload["max_tokens"] = 16384
         elif max_tokens is not None:
-            payload["max_tokens"] = max(256, min(32768, int(max_tokens)))
+            resolved_max = max(256, min(32768, int(max_tokens)))
+            if "qwen" in str(model_name).lower() and "groq" in provider_label.lower():
+                resolved_max = min(resolved_max, 16384)
+            payload["max_tokens"] = resolved_max
         if response_mime_type == "application/json":
             payload["response_format"] = {"type": "json_object"}
 
-        max_attempts = 1 if ("cline" in provider_label.lower() or "ollama" in provider_label.lower()) else 2
+        is_local = "cline" in provider_label.lower() or "ollama" in provider_label.lower()
+        is_groq = "groq" in provider_label.lower()
+        is_openrouter = "openrouter" in provider_label.lower()
+        if is_groq:
+            now_groq = time.monotonic()
+            for cooled_m, until in list(_groq_model_cooldowns.items()):
+                if until <= now_groq:
+                    _groq_model_cooldowns.pop(cooled_m, None)
+            groq_ladder = list(dict.fromkeys([model_name, *_GROQ_FALLBACK_MODELS]))
+            active_start = next((m for m in groq_ladder if _groq_model_cooldowns.get(m, 0) <= now_groq), model_name)
+            if active_start != payload["model"]:
+                payload["model"] = active_start
+                if "qwen" in active_start.lower() and "max_tokens" in payload:
+                    payload["max_tokens"] = min(int(payload["max_tokens"]), 16384)
+        max_attempts = 1 if is_local else (3 if (is_groq or is_openrouter) else 2)
+        tried_models = {str(payload["model"])}
         for attempt in range(max_attempts):
             try:
                 async with httpx.AsyncClient() as client:
@@ -583,20 +817,48 @@ class AIService:
                         data = response.json()
                         try:
                             choice = data["choices"][0]
-                            raw_content = choice["message"]["content"].strip()
+                            raw_content = (choice["message"].get("content") or "").strip()
                             finish_reason = choice.get("finish_reason")
                             if finish_reason == "length":
-                                logger.warning(f"{provider_label} ({model_name}) hit max_tokens length limit (output was truncated).")
-                                safe_print(f"   ⚠️ [AI Service] {provider_label} ({model_name}) output was truncated by token limit.")
+                                logger.warning(f"{provider_label} ({payload.get('model')}) hit max_tokens length limit (output was truncated).")
+                                safe_print(f"   ⚠️ [AI Service] {provider_label} ({payload.get('model')}) output was truncated by token limit.")
+                                if is_groq and attempt + 1 < max_attempts:
+                                    next_groq = next((m for m in _GROQ_FALLBACK_MODELS if m not in tried_models), None)
+                                    if next_groq:
+                                        tried_models.add(next_groq)
+                                        payload["model"] = next_groq
+                                        if "qwen" in next_groq.lower() and "max_tokens" in payload:
+                                            payload["max_tokens"] = min(int(payload["max_tokens"]), 16384)
+                                        continue
                                 return None
-                            # Strip <think>...</think> chain-of-thought tags emitted by Qwen3/DeepSeek-R1
-                            if "ollama" in provider_label.lower() or "cline" in provider_label.lower():
-                                raw_content = _strip_think_tags(raw_content)
+                            # Strip <think>...</think> chain-of-thought tags emitted by Qwen3 / Nemotron / DeepSeek-R1 across ALL providers
+                            raw_content = _strip_think_tags(raw_content)
+                            if not raw_content:
+                                return None
+                            if on_model_used:
+                                on_model_used(str(payload.get("model") or model_name))
                             return raw_content
-                        except (KeyError, IndexError) as e:
-                            logger.warning(f"Unexpected response from {provider_label} ({model_name}): {data}")
+                        except (KeyError, IndexError, TypeError):
+                            logger.warning(f"Unexpected response from {provider_label} ({payload.get('model')}): {data}")
                             return None
-                    elif response.status_code == 400 and response_mime_type == "application/json":
+                    elif response.status_code == 400 and (response_mime_type == "application/json" or is_groq or is_openrouter):
+                        try:
+                            err_400 = response.json().get("error", {}).get("message", response.text)
+                        except Exception:
+                            err_400 = response.text
+                        cap_match = re.search(r"max_tokens[^0-9]*?(?:<=|less than or equal to)\s*`?(\d+)", str(err_400), re.IGNORECASE)
+                        if cap_match:
+                            payload["max_tokens"] = max(512, int(cap_match.group(1)))
+                            continue
+                        if is_groq and attempt + 1 < max_attempts:
+                            next_groq = next((m for m in _GROQ_FALLBACK_MODELS if m not in tried_models), None)
+                            if next_groq and payload.get("model") == "openai/gpt-oss-120b":
+                                tried_models.add(next_groq)
+                                safe_print(f"   ⚠️ [AI Service] Groq '{payload.get('model')}' rejected JSON format; switching to '{next_groq}'...")
+                                payload["model"] = next_groq
+                                if "qwen" in next_groq.lower() and "max_tokens" in payload:
+                                    payload["max_tokens"] = min(int(payload["max_tokens"]), 16384)
+                                continue
                         # If provider does not support response_format: {"type": "json_object"}, retry once without it
                         payload.pop("response_format", None)
                         continue
@@ -606,28 +868,64 @@ class AIService:
                             err_msg = err_data.get("error", {}).get("message", response.text)
                         except Exception:
                             err_msg = response.text
-                        logger.warning(f"{provider_label} API ({model_name}) returned status {response.status_code}: {err_msg}")
-                        if (response.status_code in (404, 413, 429)) and "groq" in provider_label.lower() and attempt == 0:
-                            if response.status_code == 404 or "does not exist" in str(err_msg).lower():
-                                alt_groq = "openai/gpt-oss-120b" if payload.get("model") != "openai/gpt-oss-120b" else "openai/gpt-oss-20b"
-                                safe_print(f"   ⚠️ [AI Service] Groq model '{payload.get('model')}' not found; falling back to active Groq model ({alt_groq})...")
-                                payload["model"] = alt_groq
-                                continue
-                            if response.status_code == 413 or "tpm" in str(err_msg).lower():
-                                current_model = str(payload.get("model", ""))
-                                alt_groq = "openai/gpt-oss-20b" if current_model != "openai/gpt-oss-20b" else "llama-3.1-8b-instant"
-                                safe_print(f"   ⚠️ [AI Service] Groq {current_model} hit token/TPM limit; falling back to Groq model ({alt_groq})...")
-                                payload["model"] = alt_groq
-                                continue
+                        logger.warning(f"{provider_label} API ({payload.get('model')}) returned status {response.status_code}: {err_msg}")
+                        if is_groq and response.status_code in (404, 413, 429) and attempt + 1 < max_attempts:
+                            cur_groq = str(payload.get("model") or model_name)
                             retry_match = re.search(r"try again in\s+([0-9]+(?:\.[0-9]+)?)\s*s", str(err_msg), re.IGNORECASE)
                             retry_after = response.headers.get("retry-after")
                             try:
                                 delay = float(retry_after) if retry_after else (float(retry_match.group(1)) if retry_match else 0.0)
                             except (TypeError, ValueError):
                                 delay = 0.0
-                            if 0 < delay <= 60:
-                                safe_print(f"[AI Service] Groq rate limited this request; retrying once in {delay:.1f}s before using local fallback.")
+                            cooldown_s = 3600.0 if response.status_code == 404 else max(20.0, min(600.0, delay or 30.0))
+                            _groq_model_cooldowns[cur_groq] = time.monotonic() + cooldown_s
+                            next_groq = next(
+                                (
+                                    m for m in _GROQ_FALLBACK_MODELS
+                                    if m not in tried_models and _groq_model_cooldowns.get(m, 0) <= time.monotonic()
+                                ),
+                                next((m for m in _GROQ_FALLBACK_MODELS if m not in tried_models), None),
+                            )
+                            if response.status_code == 404 or "does not exist" in str(err_msg).lower():
+                                if next_groq:
+                                    tried_models.add(next_groq)
+                                    safe_print(f"   ⚠️ [AI Service] Groq model '{cur_groq}' not found; switching to active Groq model ({next_groq})...")
+                                    payload["model"] = next_groq
+                                    if "qwen" in next_groq.lower() and "max_tokens" in payload:
+                                        payload["max_tokens"] = min(int(payload["max_tokens"]), 16384)
+                                    continue
+                            if response.status_code == 413 or "tpm" in str(err_msg).lower():
+                                if next_groq:
+                                    tried_models.add(next_groq)
+                                    safe_print(f"   ⚠️ [AI Service] Groq {cur_groq} hit token/TPM limit; switching to Groq model ({next_groq})...")
+                                    payload["model"] = next_groq
+                                    if "qwen" in next_groq.lower() and "max_tokens" in payload:
+                                        payload["max_tokens"] = min(int(payload["max_tokens"]), 16384)
+                                    continue
+                            if next_groq and delay > 2.0:
+                                tried_models.add(next_groq)
+                                safe_print(f"   ⚠️ [AI Service] Groq '{cur_groq}' rate-limited; switching to '{next_groq}'...")
+                                payload["model"] = next_groq
+                                if "qwen" in next_groq.lower() and "max_tokens" in payload:
+                                    payload["max_tokens"] = min(int(payload["max_tokens"]), 16384)
+                                continue
+                            if 0 < delay <= 30:
+                                safe_print(f"[AI Service] Groq rate limited this request; retrying once in {delay:.1f}s before fallback.")
                                 await asyncio.sleep(delay + 0.5)
+                                continue
+                        if is_openrouter and response.status_code in (400, 404, 429, 502, 503) and attempt + 1 < max_attempts:
+                            or_extra = [
+                                m.strip()
+                                for m in str(getattr(settings, "OPENROUTER_FALLBACK_MODELS", "") or "").split(",")
+                                if m.strip()
+                            ]
+                            or_pool = list(dict.fromkeys([*_OPENROUTER_FREE_FALLBACK_MODELS, *or_extra]))
+                            next_or = next((m for m in or_pool if m not in tried_models), None)
+                            if next_or:
+                                tried_models.add(next_or)
+                                safe_print(f"   ⚠️ [AI Service] OpenRouter '{payload.get('model')}' returned {response.status_code}; switching to '{next_or}'...")
+                                payload["model"] = next_or
+                                payload.pop("response_format", None)
                                 continue
                         if "kimi" in provider_label.lower() or "moonshot" in provider_label.lower():
                             raise KimiAPIError(response.status_code, err_msg, model_name)
@@ -636,8 +934,8 @@ class AIService:
                 raise
             except Exception as e:
                 logger.warning(f"{provider_label} API call failed on attempt {attempt+1}: {type(e).__name__}: {e!r}")
-                if attempt == 0 and max_attempts > 1:
-                    await asyncio.sleep(1.0)
+                if attempt + 1 < max_attempts:
+                    await asyncio.sleep(0.8)
         return None
 
     async def _generate_content(
@@ -665,16 +963,36 @@ class AIService:
             if "AGENT LEARNED LESSONS & AVOIDANCE CONSTRAINTS" not in prompt:
                 prompt += "\n\n" + agent_memory.get_learned_constraints_prompt(feature_name=feature_name)
         # Determine trial order based on preferred_provider, agent-specific setting, or AI_PRIMARY_PROVIDER
-        agent_setting_key = f"AGENT_{feature_name.upper()}_PROVIDER"
-        agent_choice = getattr(settings, agent_setting_key, None)
-        primary_choice = (preferred_provider or agent_choice or getattr(settings, "AI_PRIMARY_PROVIDER", "cline")).lower().strip()
+        agent_alias_map = {
+            "PLANNING_AGENT": "PLANNING",
+            "DESIGNER_AGENT": "DESIGNER",
+            "SEO_AGENT": "SEO",
+            "TESTING_AGENT": "TESTING",
+            "DEPLOYMENT_AGENT": "DEPLOYMENT",
+        }
+        feat_upper = feature_name.upper()
+        agent_choice = getattr(settings, f"AGENT_{feat_upper}_PROVIDER", None)
+        if not agent_choice and feat_upper in agent_alias_map:
+            agent_choice = getattr(settings, f"AGENT_{agent_alias_map[feat_upper]}_PROVIDER", None)
 
         all_providers = ["cline", "ollama", "groq", "openrouter", "openai", "kimi", "azure", "gemini"]
+        configured_agent_providers = [
+            p.strip().lower()
+            for p in str(agent_choice or "").split(",")
+            if p.strip().lower() in all_providers
+        ]
+        primary_choice = (
+            (preferred_provider or (configured_agent_providers[0] if configured_agent_providers else getattr(settings, "AI_PRIMARY_PROVIDER", "cline")))
+            .lower()
+            .strip()
+        )
+
         website_features = {
-            "website_content_generation", "planning_agent", "designer_agent",
-            "seo_agent", "seo_generator", "website_frontend_generation",
-            "website_backend_generation", "website_database_generation",
-            "code_assistant", "code_debugging_agent", "testing_agent", "deployment_agent"
+            "website_content_generation", "planning_agent", "production_prompt_agent", "designer_agent",
+            "architect_agent", "text_agent", "seo_agent", "seo_generator", "website_frontend_generation",
+            "website_backend_generation", "website_database_generation", "template_code_editor",
+            "code_assistant", "code_debugging_agent", "testing_agent", "release_audit_agent",
+            "packaging_agent", "deployment_agent",
         }
         if provider_order_override:
             provider_order = [p.strip().lower() for p in provider_order_override if p.strip().lower() in all_providers]
@@ -683,6 +1001,17 @@ class AIService:
             if preferred_provider and preferred_provider.lower() in provider_order:
                 pref = preferred_provider.lower()
                 provider_order = [pref] + [p for p in provider_order if p != pref]
+        elif configured_agent_providers:
+            provider_order = list(configured_agent_providers)
+            if getattr(settings, "AI_FREE_ONLY", False):
+                provider_order = [p for p in provider_order if p in ("cline", "ollama")]
+            if preferred_provider and preferred_provider.lower() in all_providers and (
+                not getattr(settings, "AI_FREE_ONLY", False) or preferred_provider.lower() in ("cline", "ollama")
+            ):
+                pref = preferred_provider.lower()
+                provider_order = [pref] + [p for p in provider_order if p != pref]
+            if not provider_order:
+                provider_order = ["cline", "ollama"]
         elif feature_name in website_features:
             configured_order = [p.strip().lower() for p in getattr(settings, "AI_WEBSITE_PROVIDER_ORDER", "cline,ollama").split(",")]
             provider_order = [p for p in configured_order if p in all_providers]
@@ -745,6 +1074,10 @@ class AIService:
                             candidates.append(item)
             return candidates
 
+        # Inject concise precision guard for smaller/fast models without bloated rules.
+        request_temperature = _temperature_for_feature(feature_name, response_mime_type)
+        prompt = _inject_low_model_precision_guard(prompt, feature_name, response_mime_type)
+
         # Repository engineering rules conflict with end-user website briefs
         # (for example, they prescribe a backend for a frontend-only template).
         # Inject them only for internal code-assistant features.
@@ -752,6 +1085,13 @@ class AIService:
         clinerules_directive = self._get_clinerules_directive() if feature_name in internal_engineering_features else ""
         if clinerules_directive and "CLINE AGENT RULES" not in prompt and "Senior AI Architect" not in prompt:
             prompt = f"{clinerules_directive}\n\nTask Specification:\n{prompt}"
+
+        def _max_tokens_for_feature() -> int:
+            if feature_name in ("website_backend_generation", "website_frontend_generation", "website_database_generation", "template_code_editor"):
+                return max(8192, min(32768, int(getattr(settings, "AI_WEBSITE_CODE_MAX_OUTPUT_TOKENS", 24576))))
+            if feature_name in ("architect_agent", "text_agent", "production_prompt_agent", "code_debugging_agent", "release_audit_agent", "code_assistant"):
+                return 16384
+            return 8192
 
         provider_outcomes: List[str] = []
 
@@ -814,9 +1154,11 @@ class AIService:
                         hint = "Your account is suspended due to insufficient balance ($0) or quota exceeded. Please recharge your account at https://platform.moonshot.ai/console/billing (or https://platform.moonshot.cn/console/billing)."
                     else:
                         hint = "Please check your account at https://platform.moonshot.ai/console/billing."
-                    raise RuntimeError(
-                        f"Moonshot (Kimi) API Error (status {e.status_code}): {e.message}. {hint}"
-                    ) from e
+                    err_summary = f"Moonshot (Kimi) API Error (status {e.status_code}): {e.message}. {hint}"
+                    provider_outcomes.append(err_summary)
+                    has_later_providers = any(p != "kimi" for p in provider_order[provider_order.index("kimi") + 1:])
+                    if primary_choice == "kimi" or not has_later_providers:
+                        raise RuntimeError(err_summary) from e
                 except Exception as e:
                     logger.error(f"Kimi attempt failed: {e}")
                     if primary_choice == "kimi":
@@ -829,26 +1171,23 @@ class AIService:
                     safe_print("[AI Service] Groq skipped because GROQ_API_KEY is not configured; continuing to the next provider.")
                 else:
                     try:
-                        safe_print(f"[AI Service] Invoking Groq ({settings.GROQ_MODEL}) for '{feature_name}'...")
+                        groq_model = self.get_model_for_feature(feature_name, provider="groq")
+                        used_groq = {"model": groq_model}
+                        safe_print(f"[AI Service] Invoking Groq ({groq_model}) for '{feature_name}'...")
                         res = await self._call_openai_compatible_api(
                             prompt=prompt,
                             base_url=settings.GROQ_BASE_URL,
                             api_key=settings.GROQ_API_KEY,
-                            model_name=settings.GROQ_MODEL,
+                            model_name=groq_model,
                             response_mime_type=response_mime_type,
                             provider_label="Groq",
-                            max_tokens=(
-                                max(8192, min(32768, int(getattr(settings, "AI_WEBSITE_CODE_MAX_OUTPUT_TOKENS", 24576))))
-                                if feature_name in ("website_backend_generation", "website_frontend_generation")
-                                else 6000 if feature_name == "planning_agent" and response_mime_type != "application/json"
-                                else 4000 if response_mime_type == "application/json"
-                                else 2500 if feature_name == "designer_agent"
-                                else 8192
-                            ),
+                            max_tokens=_max_tokens_for_feature(),
+                            temperature=request_temperature,
+                            on_model_used=lambda m: used_groq.update(model=m),
                         )
                         if res:
-                            safe_print(f"   └─ ✅ Groq ({settings.GROQ_MODEL}) generated output successfully.")
-                            report_provider_success("groq", settings.GROQ_MODEL)
+                            safe_print(f"   └─ ✅ Groq ({used_groq['model']}) generated output successfully.")
+                            report_provider_success("groq", used_groq["model"])
                             return res
                         provider_outcomes.append("Groq returned no content")
                     except Exception as e:
@@ -858,22 +1197,23 @@ class AIService:
             # 3. OpenRouter
             elif provider == "openrouter" and getattr(settings, "OPENROUTER_API_KEY", ""):
                 try:
-                    safe_print(f"[AI Service] Invoking OpenRouter ({settings.OPENROUTER_MODEL}) for '{feature_name}'...")
+                    or_model = self.get_model_for_feature(feature_name, provider="openrouter")
+                    used_or = {"model": or_model}
+                    safe_print(f"[AI Service] Invoking OpenRouter ({or_model}) for '{feature_name}'...")
                     res = await self._call_openai_compatible_api(
                         prompt=prompt,
                         base_url=settings.OPENROUTER_BASE_URL,
                         api_key=settings.OPENROUTER_API_KEY,
-                        model_name=settings.OPENROUTER_MODEL,
+                        model_name=or_model,
                         response_mime_type=response_mime_type,
                         provider_label="OpenRouter",
-                        max_tokens=(
-                            max(8192, min(32768, int(getattr(settings, "AI_WEBSITE_CODE_MAX_OUTPUT_TOKENS", 24576))))
-                            if feature_name in ("website_backend_generation", "website_frontend_generation")
-                            else 4096
-                        ),
+                        max_tokens=min(16384, _max_tokens_for_feature()),
+                        temperature=request_temperature,
+                        on_model_used=lambda m: used_or.update(model=m),
                     )
                     if res:
-                        safe_print(f"   └─ ✅ OpenRouter ({settings.OPENROUTER_MODEL}) generated output successfully.")
+                        safe_print(f"   └─ ✅ OpenRouter ({used_or['model']}) generated output successfully.")
+                        report_provider_success("openrouter", used_or["model"])
                         return res
                 except Exception as e:
                     logger.error(f"OpenRouter attempt failed: {e}")
@@ -888,7 +1228,8 @@ class AIService:
                         api_key=settings.OPENAI_API_KEY,
                         model_name=settings.OPENAI_MODEL,
                         response_mime_type=response_mime_type,
-                        provider_label="OpenAI"
+                        provider_label="OpenAI",
+                        temperature=request_temperature,
                     )
                     if res:
                         safe_print(f"   └─ ✅ OpenAI ({settings.OPENAI_MODEL}) generated output successfully.")
@@ -907,17 +1248,17 @@ class AIService:
                     logger.error(f"Azure OpenAI attempt failed for feature '{feature_name}': {e}")
                     safe_print(f"   [FAIL] Azure OpenAI attempt failed: {e}")
 
-            # 6. Cline Autonomous Coding Engine (Ollama Qwen Coder + .clinerules Architecture)
+            # 6. Cline Autonomous Coding Engine (Ollama Role-Specialized Qwen Models)
             elif provider == "cline":
                 try:
-                    cline_models = local_model_candidates(feature_name, getattr(settings, "OLLAMA_MODEL_CODE", "qwen2.5-coder:7b"))
+                    cline_models = local_model_candidates(feature_name)
                     installed_models = await self._installed_ollama_models()
                     if installed_models:
                         available = [model for model in cline_models if model in installed_models]
                         cline_models = available or cline_models
                     if max_local_model_attempts is not None:
                         cline_models = cline_models[:max(1, int(max_local_model_attempts))]
-                    safe_print(f"🤖 [Cline-compatible Ollama] Trying local coding models {cline_models} for '{feature_name}'...")
+                    safe_print(f"🤖 [Cline-compatible Ollama] Trying local models {cline_models} for '{feature_name}'...")
                     
                     augmented_prompt = prompt
                     
@@ -932,7 +1273,8 @@ class AIService:
                                     model_name=cline_model,
                                     response_mime_type=response_mime_type,
                                     provider_label=f"Cline-compatible Ollama ({cline_model})",
-                                    timeout=request_timeout_seconds or 600.0
+                                    timeout=request_timeout_seconds or 600.0,
+                                    temperature=request_temperature,
                                 )
                             if res:
                                 safe_print(f"   └─ ✅ Local coding model ({cline_model}) generated output successfully.")
@@ -943,18 +1285,20 @@ class AIService:
                             safe_print(f"   [FALLBACK] Local model '{cline_model}' failed; trying the next configured local model.")
                     
                     if feature_name not in website_features and getattr(settings, "AI_PROVIDER_FALLBACKS", False) and getattr(settings, "GROQ_API_KEY", ""):
-                        safe_print(f"   [Cline Engine] Engaging Groq ultra-fast engine ({settings.GROQ_MODEL}) for full-scope completion...")
+                        groq_fallback = self.get_model_for_feature(feature_name, provider="groq")
+                        safe_print(f"   [Cline Engine] Engaging Groq ultra-fast engine ({groq_fallback}) for full-scope completion...")
                         groq_res = await self._call_openai_compatible_api(
                             prompt=augmented_prompt,
                             base_url=settings.GROQ_BASE_URL,
                             api_key=settings.GROQ_API_KEY,
-                            model_name=settings.GROQ_MODEL,
+                            model_name=groq_fallback,
                             response_mime_type=response_mime_type,
-                            provider_label=f"Cline (Groq {settings.GROQ_MODEL})"
+                            provider_label=f"Cline (Groq {groq_fallback})",
+                            temperature=request_temperature,
                         )
                         if groq_res:
                             safe_print(f"   └─ ✅ Cline Engine (Groq) generated complete output successfully.")
-                            report_provider_success("groq", settings.GROQ_MODEL)
+                            report_provider_success("groq", groq_fallback)
                             return groq_res
 
                 except Exception as e:
@@ -965,9 +1309,7 @@ class AIService:
             elif provider == "ollama":
                 ollama_models = local_model_candidates(feature_name)
                 if max_local_model_attempts is not None and "cline" in provider_order:
-                    cline_first_models = set(local_model_candidates(
-                        feature_name, getattr(settings, "OLLAMA_MODEL_CODE", "qwen2.5-coder:7b")
-                    )[:max(1, int(max_local_model_attempts))])
+                    cline_first_models = set(ollama_models[:max(1, int(max_local_model_attempts))])
                     ollama_models = [model for model in ollama_models if model not in cline_first_models] or ollama_models
                 installed_models = await self._installed_ollama_models()
                 if installed_models:
@@ -986,6 +1328,7 @@ class AIService:
                             response_mime_type=response_mime_type,
                             provider_label=f"Ollama ({ollama_model})",
                             timeout=request_timeout_seconds or 120.0,
+                            temperature=request_temperature,
                         )
                         if res:
                             safe_print(f"   └─ ✅ Ollama ({ollama_model}) generated output successfully.")
@@ -996,7 +1339,7 @@ class AIService:
                         safe_print(f"   [FALLBACK] Ollama model '{ollama_model}' failed; trying the next configured local model.")
                         provider_outcomes.append(f"Ollama {ollama_model} failed: {e}")
 
-            # 7. Google Gemini (Active Flash Engine)
+            # 8. Google Gemini (Active Flash Engine)
             elif provider == "gemini" and self._gemini_api_keys():
                 try:
                     gemini_model = self.get_model_for_feature(feature_name, provider="gemini")
@@ -1011,6 +1354,7 @@ class AIService:
                             report_provider_success("gemini", actual_model),
                         ),
                         request_timeout_seconds=request_timeout_seconds,
+                        temperature=request_temperature,
                     )
                     if res:
                         safe_print(f"   └─ ✅ Gemini ({successful_model['name']}) generated output successfully.")

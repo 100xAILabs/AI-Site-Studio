@@ -23,6 +23,7 @@ const SignIn = lazy(() => import('./app/sign-in/page.jsx'));
 const Register = lazy(() => import('./app/register/page.jsx'));
 const Onboarding = lazy(() => import('./app/onboarding/page.jsx'));
 const AdminPanel = lazy(() => import('./app/admin/page.jsx'));
+const AdminLogsPage = lazy(() => import('./app/admin/logs/page.jsx'));
 const TemplateDetailsPage = lazy(() => import('./app/marketplace/[slug]/page.jsx'));
 const StudioPage = lazy(() => import('./app/studio/page.jsx'));
 const StudioLaunchPage = lazy(() => import('./app/studio/launch/page.jsx'));
@@ -150,6 +151,7 @@ function AppRouteContent() {
           <Route path="/dashboard/receipt/:orderId" element={<ReceiptPage />} />
           <Route path="/dashboard/payout-receipt/:withdrawalId" element={<PayoutReceiptPage />} />
           <Route path="/admin" element={<ProtectedRoute requiredRole="admin"><AdminPanel /></ProtectedRoute>} />
+          <Route path="/admin/logs" element={<ProtectedRoute requiredRole="admin"><AdminLogsPage /></ProtectedRoute>} />
           <Route path="/creator" element={<Navigate to="/creator/setup" replace />} />
           <Route path="/creator/setup" element={<ProtectedRoute><CreatorSetupPage /></ProtectedRoute>} />
           <Route path="/creator/:creatorSlug/template/:slug" element={<CreatorTemplateDetailsPage />} />

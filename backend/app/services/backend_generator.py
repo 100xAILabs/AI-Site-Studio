@@ -349,14 +349,14 @@ Always include these routes in api_routes:
 Include a users table and auth routes if auth_strategy != "none".
 Be thorough — include all entities implied by the brief.
 """
-        provider_order = ["groq", "gemini"]
+        provider_order = ["groq", "gemini", "openrouter"]
 
         raw = await ai_service._generate_content(
             request,
             response_mime_type="application/json",
             feature_name="architect_agent",
             preferred_provider="groq",
-            provider_order_override=["groq", "gemini"],
+            provider_order_override=provider_order,
             request_timeout_seconds=90.0,
             max_local_model_attempts=1,
         )
@@ -457,7 +457,7 @@ OUTPUT INSTRUCTIONS (CRITICAL — follow exactly):
 - Start immediately with the first ===FILE: ...=== line.
 """
 
-        provider_order = ["gemini", "cline", "groq", "ollama"]
+        provider_order = ["gemini", "groq", "openrouter", "cline", "ollama"]
 
         try:
             raw = await ai_service._generate_content(
@@ -639,7 +639,7 @@ OUTPUT INSTRUCTIONS (CRITICAL — follow exactly):
 - Start immediately with the first ===FILE: ...=== line.
 """
 
-        provider_order = ["gemini", "cline", "groq", "ollama"]
+        provider_order = ["gemini", "groq", "openrouter", "cline", "ollama"]
 
         try:
             raw = await ai_service._generate_content(
@@ -787,9 +787,9 @@ Rules:
 """
 
         provider_order = (
-            settings.AGENT_BACKEND_PROVIDER.split(",")
+            [p.strip() for p in settings.AGENT_BACKEND_PROVIDER.split(",") if p.strip()]
             if settings.AGENT_BACKEND_PROVIDER
-            else ["gemini", "groq"]
+            else ["gemini", "groq", "openrouter"]
         )
 
         raw = await ai_service._generate_content(

@@ -1875,3 +1875,59 @@ async def list_marketplace_creators(
 
     return creators_data
 
+
+# ── System & Application Logs (Unified All Logs with Date & Time) ────────────
+
+@router.get("/logs")
+async def get_system_logs(
+    source: str = Query("all", description="all, all-logs, api, celery, server, or a specific log filename"),
+    level: str = Query("ALL", description="ALL, DEBUG, INFO, WARNING, ERROR, CRITICAL"),
+    search: str = Query("", description="Case-insensitive text filter"),
+    date_from: str = Query("", description="Start date YYYY-MM-DD"),
+    date_to: str = Query("", description="End date YYYY-MM-DD"),
+    limit: int = Query(250, ge=1, le=1000),
+    _admin: User = Depends(require_admin),
+):
+    """[Admin] Returns unified API, Celery, Uvicorn, and terminal logs with date & time."""
+    from app.core.persistent_logging import read_all_logs
+
+    return read_all_logs(
+        source=source,
+        level=level,
+        search=search,
+        date_from=date_from,
+        date_to=date_to,
+        limit=limit,
+    )
+
+
+@router.get("/logs/download")
+async def download_system_logs(
+    source: str = Query("all"),
+    level: str = Query("ALL"),
+    search: str = Query(""),
+    date_from: str = Query(""),
+    date_to: str = Query(""),
+    limit: int = Query(1000, ge=1, le=1000),
+    _admin: User = Depends(require_admin),
+):
+    """[Admin] Download filtered timestamped logs as a plain-text .log file."""
+    from fastapi.responses import PlainTextResponse
+    from app.core.persistent_logging import format_logs_for_download, read_all_logs
+
+    data = read_all_logs(
+        source=source,
+        level=level,
+        search=search,
+        date_from=date_from,
+        date_to=date_to,
+        limit=limit,
+    )
+    payload = format_logs_for_download(data["entries"])
+    return PlainTextResponse(
+        content=payload,
+        media_type="text/plain; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="ai-site-studio-logs.log"'},
+    )
+
+

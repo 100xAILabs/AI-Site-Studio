@@ -7,7 +7,7 @@ from app.services.ai_service import ai_service
 
 logger = logging.getLogger(__name__)
 
-ANALYSIS_PROVIDER_ORDER = ["groq", "gemini", "cline"]
+ANALYSIS_PROVIDER_ORDER = ["groq", "gemini", "openrouter", "cline"]
 
 
 class TextAgent:
@@ -90,7 +90,7 @@ Return JSON ONLY matching this structure:
                 feature_name="text_agent",
                 preferred_provider="groq",
                 provider_order_override=ANALYSIS_PROVIDER_ORDER,
-                request_timeout_seconds=50.0,
+                request_timeout_seconds=60.0,
                 max_local_model_attempts=1,
             )
             dictionary = self._parse_json(raw)
@@ -247,14 +247,26 @@ Return JSON ONLY matching this structure:
                 lines = lines[:-1]
             text = "\n".join(lines).strip()
         try:
-            return json.loads(text)
+            res = json.loads(text)
+            if isinstance(res, dict):
+                return res
         except Exception:
-            m = re.search(r"\{.*\}", text, re.DOTALL)
-            if m:
-                try:
-                    return json.loads(m.group(0))
-                except Exception:
-                    pass
+            pass
+        try:
+            from app.services.ai_service import robust_json_loads
+            res = robust_json_loads(text)
+            if isinstance(res, dict):
+                return res
+        except Exception:
+            pass
+        m = re.search(r"\{.*\}", text, re.DOTALL)
+        if m:
+            try:
+                res = json.loads(m.group(0))
+                if isinstance(res, dict):
+                    return res
+            except Exception:
+                pass
         return {}
 
 

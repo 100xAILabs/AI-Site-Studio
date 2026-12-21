@@ -519,6 +519,12 @@
   border: 1px solid #a7f3d0;
 }
 
+.studio-pill.is-shared {
+  background: #eff6ff;
+  color: #1d4ed8;
+  border: 1px solid #bfdbfe;
+}
+
 .studio-btn {
   position: relative;
   overflow: hidden;
@@ -1159,6 +1165,25 @@
 .studio-page.is-excluded {
   opacity: 0.6;
   background: #eceae4;
+}
+
+.studio-shell-cards {
+  margin-bottom: 1rem;
+}
+
+.studio-page.is-shared {
+  border-color: rgba(37, 99, 235, 0.28);
+  background: linear-gradient(180deg, rgba(239, 246, 255, 0.72), #f8fbff);
+}
+
+.studio-page.is-shared .studio-page-purpose code {
+  display: inline-block;
+  margin-left: 0.2rem;
+  padding: 0.08rem 0.4rem;
+  border-radius: 6px;
+  background: rgba(37, 99, 235, 0.09);
+  color: #1e40af;
+  font-size: 0.74rem;
 }
 
 .studio-page-top {

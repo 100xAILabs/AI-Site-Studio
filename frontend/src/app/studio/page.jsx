@@ -55,6 +55,62 @@ const STACK_LABELS = {
   "angular-fastapi-postgresql": "Angular · Python (FastAPI) · PostgreSQL",
 };
 
+const DEFAULT_SHARED_SHELL = {
+  navbar: {
+    name: "Navbar",
+    filename: "partials/navbar.html",
+    purpose: "Shared sticky navigation generated separately and embedded into every page.",
+    required: true,
+    is_shared_partial: true,
+    included: true,
+    sections: [
+      "Brand logo & wordmark",
+      "Page navigation links",
+      "Active page indicator",
+      "Primary CTA button",
+      "Mobile hamburger drawer",
+    ],
+  },
+  footer: {
+    name: "Footer",
+    filename: "partials/footer.html",
+    purpose: "Shared responsive footer generated separately and embedded into every page.",
+    required: true,
+    is_shared_partial: true,
+    included: true,
+    sections: [
+      "Brand summary & tagline",
+      "Quick navigation links",
+      "Contact details (phone, email, address)",
+      "Copyright bar",
+    ],
+  },
+};
+
+function normalizeSharedShell(rawShell) {
+  const src = rawShell && typeof rawShell === "object" ? rawShell : {};
+  const buildPart = (key) => {
+    const def = DEFAULT_SHARED_SHELL[key];
+    const incoming = src[key] && typeof src[key] === "object" ? src[key] : {};
+    const sections = Array.isArray(incoming.sections) && incoming.sections.length > 0
+      ? incoming.sections
+      : [...def.sections];
+    const selected = Array.isArray(incoming.selected_sections) && incoming.selected_sections.length > 0
+      ? incoming.selected_sections
+      : [...sections];
+    return {
+      ...def,
+      ...incoming,
+      required: true,
+      is_shared_partial: true,
+      included: true,
+      sections,
+      selected_sections: selected,
+    };
+  };
+  return { navbar: buildPart("navbar"), footer: buildPart("footer") };
+}
+
 /* Image-upload suggestions per kind of site. First match wins (same order as before). */
 const UPLOAD_FIELD_SETS = [
   [/\btea\b/i, [
@@ -315,6 +371,7 @@ export default function StudioPage() {
       }, token);
       const structuredPlan = {
         ...result.plan,
+        shared_shell: normalizeSharedShell(result.plan.shared_shell),
         pages: (result.plan.pages || []).map((page) => ({
           ...page,
           included: true,
@@ -558,6 +615,56 @@ export default function StudioPage() {
       }),
     }));
   }
+
+  function toggleSharedShellSection(shellKey, section) {
+    setBuildPrompt("");
+    setPlan((current) => {
+      const shell = normalizeSharedShell(current.shared_shell);
+      const part = shell[shellKey];
+      if (!part) return current;
+      const selected = part.selected_sections || part.sections || [];
+      if (selected.includes(section) && selected.length <= 1) return current;
+      return {
+        ...current,
+        shared_shell: {
+          ...shell,
+          [shellKey]: {
+            ...part,
+            selected_sections: selected.includes(section)
+              ? selected.filter((item) => item !== section)
+              : [...selected, section],
+          },
+        },
+      };
+    });
+  }
+
+  function toggleAllSharedShellSections(shellKey, selectAll) {
+    setBuildPrompt("");
+    setPlan((current) => {
+      const shell = normalizeSharedShell(current.shared_shell);
+      const part = shell[shellKey];
+      if (!part) return current;
+      return {
+        ...current,
+        shared_shell: {
+          ...shell,
+          [shellKey]: {
+            ...part,
+            selected_sections: selectAll ? [...(part.sections || [])] : (part.sections || []).slice(0, 1),
+          },
+        },
+      };
+    });
+  }
+
+  const sharedShellEntries = (() => {
+    const shell = normalizeSharedShell(plan?.shared_shell);
+    return [
+      { key: "navbar", ...shell.navbar },
+      { key: "footer", ...shell.footer },
+    ];
+  })();
 
   const selectedPageCount = plan?.pages?.filter((page) => page.included !== false || page.required).length || 0;
   const clarificationQuestions = plan?.questions || [];
@@ -1017,7 +1124,58 @@ export default function StudioPage() {
                   </div>
                   <div className="studio-subhead">
                     <h3>Pages and sections</h3>
-                    <p>Home is required. Switch pages on or off, or choose which sections each page includes.</p>
+                    <p>Navbar and Footer are generated separately as shared partials and embedded into every page after generation. Toggle pages or sections below.</p>
+                  </div>
+
+                  <div className="studio-pages is-grid studio-shell-cards">
+                    {sharedShellEntries.map((part) => {
+                      const selectedSections = part.selected_sections || part.sections || [];
+                      return (
+                        <article key={part.filename} className="studio-page is-shared">
+                          <div className="studio-page-top">
+                            <label className="studio-page-check">
+                              <input type="checkbox" checked={true} disabled={true} readOnly />
+                              <span>{part.name}</span>
+                            </label>
+                            <span className="studio-pill is-shared">Shared &bull; Embedded</span>
+                          </div>
+                          <p className="studio-page-purpose">
+                            {part.purpose} <code>{part.filename}</code>
+                          </p>
+                          <div className="studio-sections">
+                            <div className="studio-sections-head">
+                              <span>Sections <em>{selectedSections.length}/{part.sections.length}</em></span>
+                              {part.sections.length > 2 && (
+                                <span className="studio-link-group">
+                                  <button type="button" onClick={() => toggleAllSharedShellSections(part.key, true)}>Select all</button>
+                                  <button type="button" onClick={() => toggleAllSharedShellSections(part.key, false)}>Reset</button>
+                                </span>
+                              )}
+                            </div>
+                            <div className="studio-chips" role="group" aria-label={`Sections for ${part.name}`}>
+                              {part.sections.map((section, sIdx) => {
+                                const info = formatSectionDisplay(section);
+                                const selected = selectedSections.some((s) => formatSectionDisplay(s).title.toLowerCase() === info.title.toLowerCase() || s === section);
+                                return (
+                                  <button
+                                    key={info.title + "-" + sIdx}
+                                    type="button"
+                                    role="checkbox"
+                                    aria-checked={selected}
+                                    onClick={() => toggleSharedShellSection(part.key, section)}
+                                    title={info.desc ? `${info.title}: ${info.desc}` : info.title}
+                                    className={`studio-chip is-section ${selected ? "is-active" : ""}`}
+                                  >
+                                    {selected && <Check size={12} />}
+                                    {info.title}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        </article>
+                      );
+                    })}
                   </div>
 
                   <div className={`studio-pages ${plan.pages.length > 1 ? "is-grid" : ""}`}>

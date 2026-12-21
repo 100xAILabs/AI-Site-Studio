@@ -1,0 +1,36 @@
+.admin-logs-page {
+  min-height: 100vh;
+  padding-top: 5rem;
+  background: hsl(var(--background));
+  color: hsl(var(--foreground));
+  overflow-x: hidden;
+}
+
+.admin-logs-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding-bottom: 1.25rem;
+  border-bottom: 1px solid hsl(var(--border) / 0.5);
+  margin-bottom: 1.5rem;
+}
+
+.admin-logs-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 44px;
+  padding: 0 0.85rem;
+  border-radius: 0.65rem;
+  border: 1px solid hsl(var(--border) / 0.65);
+  color: hsl(var(--foreground));
+  text-decoration: none;
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.admin-logs-back:hover {
+  background: hsl(var(--muted) / 0.6);
+}

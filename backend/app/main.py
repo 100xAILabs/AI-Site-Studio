@@ -61,12 +61,14 @@ from app.core.database import AsyncSessionLocal, init_db, get_db
 
 from app.core.redis import get_redis_client
 from app.core.logging_filter import PIIRedactionFilter
+from app.core.persistent_logging import configure_terminal_logging
 
-# Attach PII redaction filter to root logging (F-28)
+# Attach PII redaction filter & timestamps to terminal/root logging (F-28)
 _root_logger = logging.getLogger()
 _root_logger.addFilter(PIIRedactionFilter())
 for _handler in _root_logger.handlers:
     _handler.addFilter(PIIRedactionFilter())
+configure_terminal_logging()
 
 from app.api.v1.router import api_router
 

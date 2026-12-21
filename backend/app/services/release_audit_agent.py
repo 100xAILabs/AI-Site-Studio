@@ -9,6 +9,11 @@ import re
 from typing import Any
 
 from app.services.ai_service import ai_service, clean_code_response, repair_truncated_html, repair_truncated_jsx
+from app.services.shared_shell import (
+    heal_common_static_html_bugs,
+    inspect_css_integrity,
+    inspect_html_quality,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -197,7 +202,9 @@ class ReleaseAuditAgent:
                             repair_prompt,
                             response_mime_type="text/plain",
                             feature_name="release_audit_agent",
-                            request_timeout_seconds=45.0,
+                            preferred_provider="gemini",
+                            provider_order_override=["gemini", "groq", "openrouter", "cline"],
+                            request_timeout_seconds=60.0,
                             max_local_model_attempts=1,
                         ),
                         ".py",
@@ -219,13 +226,18 @@ class ReleaseAuditAgent:
         return fixes
 
 
-    def _audit_and_fix_static_pages(self, pages: dict[str, str]) -> list[str]:
+    def _audit_and_fix_static_pages(
+        self,
+        pages: dict[str, str],
+        asset_paths: set[str] | None = None,
+    ) -> list[str]:
         fixes: list[str] = []
         for filename, html in list(pages.items()):
-            if not isinstance(html, str):
+            if not isinstance(html, str) or not filename.lower().endswith(".html"):
                 continue
             orig = html
             cleaned = repair_truncated_html(html)
+            cleaned = heal_common_static_html_bugs(cleaned, available_assets=asset_paths)
             if "<!doctype html" not in cleaned.lower():
                 cleaned = "<!DOCTYPE html>\n" + cleaned.lstrip()
             if "viewport" not in cleaned.lower() and re.search(r"<head[^>]*>", cleaned, re.IGNORECASE):
@@ -238,7 +250,7 @@ class ReleaseAuditAgent:
                 )
             if cleaned != orig:
                 pages[filename] = cleaned
-                fixes.append(f"Repaired HTML structure/viewport in {filename}")
+                fixes.append(f"Repaired HTML structure/attrs/handlers/viewport in {filename}")
         return fixes
 
 
@@ -294,14 +306,48 @@ class ReleaseAuditAgent:
         pages: dict[str, str],
         backend_files: dict[str, str],
         react_files: dict[str, str],
+        asset_paths: set[str] | None = None,
+        css_files: dict[str, str] | None = None,
     ) -> list[dict[str, str]]:
-        """Report blockers that remain after repair; this is static validation only."""
+        """Report blockers that remain after repair; checks HTML, CSS, shell controls, and assets."""
+        import posixpath
+        from urllib.parse import unquote, urlsplit
+
         findings: list[dict[str, str]] = []
+        known_files = (
+            set(pages)
+            | {p.lstrip("/").replace("\\", "/") for p in (asset_paths or set())}
+            | {p.lstrip("/").replace("\\", "/") for p in (css_files or {})}
+        )
+
         for filename, html in pages.items():
             if not isinstance(html, str) or not re.search(r"</html>\s*$", html, re.IGNORECASE):
                 findings.append({"severity": "critical", "file": filename, "message": "HTML document is missing its closing </html> tag."})
-            if isinstance(html, str) and not re.search(r'<meta\s+name=["\']viewport["\']', html, re.IGNORECASE):
+                continue
+            if not re.search(r'<meta\s+name=["\']viewport["\']', html, re.IGNORECASE):
                 findings.append({"severity": "warning", "file": filename, "message": "Mobile viewport metadata is missing."})
+            # Deep structural checks: duplicate attributes, broken drawer aria-controls,
+            # fake alert() handlers, mailto mismatches, CTA nav-link collisions, placeholder leaks.
+            findings.extend(inspect_html_quality(html, filename))
+            # Inline CSS brace balance & unwrapped @media nav-hide rules
+            for idx_s, style_body in enumerate(re.findall(r"<style\b[^>]*>(.*?)</style\s*>", html, flags=re.IGNORECASE | re.DOTALL), 1):
+                findings.extend(inspect_css_integrity(style_body, f"{filename}:<style #{idx_s}>"))
+            # Missing local references when asset inventory is supplied
+            if asset_paths is not None or css_files is not None:
+                for ref in re.findall(r'(?:src|href)\s*=\s*[\'"]([^\'"]+)[\'"]', html, flags=re.IGNORECASE):
+                    parsed = urlsplit(ref.strip())
+                    if parsed.scheme or parsed.netloc or not parsed.path or ref.startswith(("#", "//")):
+                        continue
+                    path = unquote(parsed.path)
+                    base_dir = "" if filename.startswith("partials/") else posixpath.dirname(filename)
+                    target = posixpath.normpath(path.lstrip("/") if path.startswith("/") else posixpath.join(base_dir, path))
+                    if target not in known_files and not target.startswith("assets/js/site-studio-runtime") and not target.startswith("assets/css/site-studio-core") and target != "watermark-license.html":
+                        findings.append({"severity": "critical", "file": filename, "message": f"Missing local file reference '{ref}'."})
+
+        # External CSS files (e.g. split assets/css/*.css and assets/css/shell.css)
+        for css_path, css_code in (css_files or {}).items():
+            if css_path.lower().endswith(".css") and isinstance(css_code, str):
+                findings.extend(inspect_css_integrity(css_code, css_path))
 
         for path, code in backend_files.items():
             if path.endswith(".py") and isinstance(code, str):
@@ -353,6 +399,8 @@ class ReleaseAuditAgent:
         pages: dict[str, str],
         backend_files: dict[str, str],
         react_files: dict[str, str],
+        asset_paths: set[str] | None = None,
+        css_files: dict[str, str] | None = None,
     ) -> tuple[dict[str, str], dict[str, str], dict[str, str], dict[str, Any]]:
         """
         Final pre-packaging gate: checks generated project files for build/deployment
@@ -368,17 +416,21 @@ class ReleaseAuditAgent:
             fixes.extend(await self._repair_syntax_issues(backend_files, react_files))
 
         if pages:
-            fixes.extend(self._audit_and_fix_static_pages(pages))
+            fixes.extend(self._audit_and_fix_static_pages(pages, asset_paths=asset_paths))
 
         findings = self._remaining_static_findings(
-            pages=pages, backend_files=backend_files, react_files=react_files
+            pages=pages,
+            backend_files=backend_files,
+            react_files=react_files,
+            asset_paths=asset_paths,
+            css_files=css_files,
         )
         if is_framework and (react_files or not pages):
             if not self._find_key(react_files, "package.json"):
                 findings.append({"severity": "critical", "file": "frontend/package.json", "message": "Frontend application manifest is missing."})
             if not any(path.endswith((".jsx", ".tsx", ".vue", ".ts", ".js")) and "/src/" in "/" + path for path in react_files):
                 findings.append({"severity": "critical", "file": "frontend/src", "message": "Frontend application source is missing."})
-        blockers = [finding for finding in findings if finding["severity"] == "critical"]
+        blockers = [finding for finding in findings if finding["severity"] in {"critical", "high"}]
         summary = (
             f"Release static audit found {len(blockers)} blocking issue(s) and {len(findings) - len(blockers)} warning(s); applied {len(fixes)} fix(es). A production build/deploy was not run."
             if findings

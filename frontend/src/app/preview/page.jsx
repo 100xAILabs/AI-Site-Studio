@@ -2314,7 +2314,7 @@ export default function PreviewPage() {
   // ─────────────────────────────────────────────────────────────────────────
   const [aiInput, setAiInput] = useState("");
   const [selectedAiModel, setSelectedAiModel] = useState("studio-fast");
-  const [aiScope, setAiScope] = useState("all_pages");
+  const [aiScope, setAiScope] = useState("auto");
   const [aiPhase, setAiPhase] = useState("idle");
   const [isAiProcessing, setIsAiProcessing] = useState(false);
   const [aiLogs, setAiLogs] = useState([]);
@@ -2491,6 +2491,21 @@ export default function PreviewPage() {
     setAiPhase("idle");
   };
 
+  const togglePlanGlobalLayoutSync = (planItemId) => {
+    setAiHistory((prev) =>
+      prev.map((m) => {
+        if (m.id !== planItemId || !m.plan) return m;
+        return {
+          ...m,
+          plan: {
+            ...m.plan,
+            sync_layout_globally: !m.plan.sync_layout_globally,
+          },
+        };
+      })
+    );
+  };
+
   const executeAiPrompt = async (customPrompt) => {
     const promptToRun = customPrompt || aiInput;
     if (!promptToRun.trim() || isAiProcessing) return;
@@ -2505,7 +2520,9 @@ export default function PreviewPage() {
     setAiLogs([
       aiScope === "current_page"
         ? `Phase 1: Planning edits for ${activePage || "current page"}...`
-        : `Phase 1: Planning edits across all ${pages?.length || 1} page(s)...`
+        : aiScope === "auto"
+          ? "Phase 1: Detecting target page(s) & drafting edit plan..."
+          : `Phase 1: Planning edits across all ${pages?.length || 1} page(s)...`
     ]);
     await persistBuildMessage("user", promptToRun);
 
@@ -4173,16 +4190,16 @@ export default function PreviewPage() {
                   <div className="flex items-center gap-1 bg-muted/40 p-0.5 rounded-lg border border-border/60">
                     <button
                       type="button"
-                      onClick={() => setAiScope("all_pages")}
+                      onClick={() => setAiScope("auto")}
                       className={cn(
                         "px-2 py-0.5 rounded-md text-[10px] font-bold transition-all cursor-pointer",
-                        aiScope === "all_pages"
+                        aiScope === "auto"
                           ? "bg-[#f94406] text-white shadow-sm"
                           : "text-muted-foreground hover:text-foreground"
                       )}
-                      title="Plan and apply AI edits across all pages in this template"
+                      title="Smart scope: targets the specific page named in your prompt, or all pages for site-wide requests"
                     >
-                      All Pages{pages?.length > 1 ? ` (${pages.length})` : ""}
+                      Smart
                     </button>
                     <button
                       type="button"
@@ -4193,9 +4210,22 @@ export default function PreviewPage() {
                           ? "bg-[#f94406] text-white shadow-sm"
                           : "text-muted-foreground hover:text-foreground"
                       )}
-                      title="Limit AI edits to the active page and shared CSS"
+                      title="Limit AI edits to the active page and its linked CSS"
                     >
-                      Current Page
+                      Current
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAiScope("all_pages")}
+                      className={cn(
+                        "px-2 py-0.5 rounded-md text-[10px] font-bold transition-all cursor-pointer",
+                        aiScope === "all_pages"
+                          ? "bg-[#f94406] text-white shadow-sm"
+                          : "text-muted-foreground hover:text-foreground"
+                      )}
+                      title="Plan and apply AI edits across all pages in this template"
+                    >
+                      All{pages?.length > 1 ? ` (${pages.length})` : ""}
                     </button>
                   </div>
                   <span className="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-muted/60 text-muted-foreground">
@@ -4327,7 +4357,7 @@ export default function PreviewPage() {
                           <div className="space-y-2.5">
                             <div className="flex items-center justify-between gap-2 flex-wrap">
                               <span className="text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full bg-[#f94406]/15 text-[#f94406] border border-[#f94406]/30">
-                                Phase 1 • {item.scope === "current_page" ? "Current Page Plan" : "All-Pages Plan"}
+                                Phase 1 • {(item.scope === "current_page" || (item.plan?.target_pages?.length === 1)) ? "Single-Page Plan" : "All-Pages Plan"}
                               </span>
                               {typeof item.estimatedCost === "number" && (
                                 <span className="text-[10px] font-mono text-muted-foreground">
@@ -4338,6 +4368,18 @@ export default function PreviewPage() {
                             <p className="text-xs font-medium text-foreground leading-relaxed">
                               {item.plan?.summary || item.text}
                             </p>
+                            {Array.isArray(item.plan?.design_audit) && item.plan.design_audit.length > 0 && (
+                              <div className="rounded-lg bg-amber-500/10 border border-amber-500/25 px-2.5 py-1.5 space-y-0.5">
+                                <div className="text-[9px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400">
+                                  Inspected Issues
+                                </div>
+                                {item.plan.design_audit.slice(0, 4).map((finding, fIdx) => (
+                                  <div key={fIdx} className="text-[10px] text-foreground/85 leading-snug">
+                                    • {finding}
+                                  </div>
+                                ))}
+                              </div>
+                            )}
                             {Array.isArray(item.plan?.target_pages) && item.plan.target_pages.length > 0 && (
                               <div className="flex flex-wrap gap-1">
                                 {item.plan.target_pages.map((p, idx) => (
@@ -4353,17 +4395,37 @@ export default function PreviewPage() {
                             {Array.isArray(item.plan?.steps) && item.plan.steps.length > 0 && (
                               <div className="space-y-1.5 pt-1 border-t border-border/50 max-h-48 overflow-y-auto pr-1">
                                 {item.plan.steps.map((step, sIdx) => (
-                                  <div key={sIdx} className="text-[11px] bg-background/60 border border-border/60 rounded-lg p-2 space-y-0.5">
+                                  <div key={sIdx} className="text-[11px] bg-background/60 border border-border/60 rounded-lg p-2 space-y-1">
                                     <div className="flex items-center justify-between gap-1.5">
                                       <span className="font-mono font-bold text-foreground truncate">{step.file}</span>
                                       <span className="text-[9px] uppercase font-bold px-1.5 py-0.5 rounded bg-muted text-muted-foreground shrink-0">
                                         {step.action || "edit"}
                                       </span>
                                     </div>
+                                    {Array.isArray(step.selectors) && step.selectors.length > 0 && (
+                                      <div className="flex flex-wrap gap-1">
+                                        {step.selectors.slice(0, 5).map((sel, selIdx) => (
+                                          <span key={selIdx} className="text-[9px] font-mono px-1 py-0.2 rounded bg-muted/70 text-foreground/80">
+                                            {sel}
+                                          </span>
+                                        ))}
+                                      </div>
+                                    )}
                                     <div className="text-muted-foreground text-[10px] leading-snug">{step.description}</div>
                                   </div>
                                 ))}
                               </div>
+                            )}
+                            {item.planStatus === "pending" && item.plan?.mentions_shared_layout && (pages?.length || 1) > 1 && (
+                              <label className="flex items-center gap-2 text-[11px] text-foreground/90 bg-background/70 border border-border/70 rounded-lg px-2.5 py-1.5 cursor-pointer select-none">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(item.plan?.sync_layout_globally)}
+                                  onChange={() => togglePlanGlobalLayoutSync(item.id)}
+                                  className="accent-[#f94406] rounded cursor-pointer"
+                                />
+                                <span>Also sync updated navbar &amp; footer across all {pages.length} pages</span>
+                              </label>
                             )}
                             <div className="flex items-center gap-2 pt-1">
                               {item.planStatus === "pending" && (
@@ -4376,7 +4438,9 @@ export default function PreviewPage() {
                                   >
                                     <Check className="w-3.5 h-3.5" />
                                     <span>
-                                      {item.scope === "current_page" ? "Approve & Edit Page" : "Approve & Edit All Pages"}
+                                      {(item.scope === "current_page" || (item.plan?.target_pages?.length === 1 && !item.plan?.sync_layout_globally))
+                                        ? "Approve & Edit Page"
+                                        : "Approve & Edit All Pages"}
                                     </span>
                                   </button>
                                   <button

@@ -47,7 +47,10 @@ def package_reference_issues(bundle):
             if url.scheme or url.netloc or not url.path or ref.startswith(("#", "//")):
                 continue
             path = unquote(url.path)
-            target = posixpath.normpath(path.lstrip("/") if path.startswith("/") else posixpath.join(posixpath.dirname(name), path))
+            # Partials (partials/navbar.html, partials/footer.html) are root-injected fragments,
+            # so their relative links resolve against the package root rather than partials/.
+            base_dir = "" if name.startswith("partials/") else posixpath.dirname(name)
+            target = posixpath.normpath(path.lstrip("/") if path.startswith("/") else posixpath.join(base_dir, path))
             if target not in names and posixpath.join(target, "index.html") not in names:
                 findings.append(f"{name}: missing local reference {ref}")
     return sorted(set(findings))

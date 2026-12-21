@@ -271,11 +271,17 @@ DEBUGGING & REPAIR INSTRUCTIONS:
 
         try:
             logger.info(f"🤖 [AI Debugger] Sending {filename} ({len(code)} bytes) for {framework.upper()} automated repair...")
+            raw_agent_providers = str(
+                getattr(settings, "AGENT_CODE_DEBUGGING_AGENT_PROVIDER", "gemini,groq,openrouter,cline")
+                or "gemini,groq,openrouter,cline"
+            )
+            debug_order = [p.strip().lower() for p in raw_agent_providers.split(",") if p.strip()] or ["gemini", "groq", "openrouter", "cline"]
             response = await self.ai_service._generate_content(
                 prompt=prompt,
                 response_mime_type="text/plain",
                 feature_name="code_debugging_agent",
-                preferred_provider=getattr(settings, "AGENT_CODE_DEBUGGING_AGENT_PROVIDER", "gemini")
+                preferred_provider=debug_order[0],
+                provider_order_override=debug_order,
             )
             repaired_code = clean_code_response(response, ext)
 

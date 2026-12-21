@@ -1177,6 +1177,342 @@ async def test_ai_editor_two_phase_plan_and_all_pages_edit(client, db, tmp_path,
         assert "OldCorp" not in page_html.text
 
 
+async def test_single_page_intent_pairs_html_with_css_and_guards_navbar_footer(client, db, tmp_path, monkeypatch):
+    """Named single page stays scoped to 1 page + its linked CSS, keeps CSS paired, and protects navbar/footer styling."""
+    import json
+    from app.services.ai_service import AIService
+    from app.api.v1.routes.preview import (
+        _batch_ai_files,
+        _sync_header_footer_to_sibling_pages,
+        _heal_edited_html_css_integrity,
+    )
+
+    monkeypatch.setattr(local_project_manager, "base_dir", tmp_path / "projects")
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))
+    (tmp_path / "projects").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "tmp").mkdir(parents=True, exist_ok=True)
+
+    seller = User(
+        email="singleintent@example.com",
+        username="singleintent",
+        role="seller",
+        subscription_tier="extreme",
+        ai_credits=50,
+        is_active=True,
+        is_email_verified=True,
+    )
+    cat = Category(name="Agency", slug=f"ag-{uuid.uuid4().hex[:6]}")
+    db.add_all([seller, cat])
+    await db.flush()
+
+    def make_page(fname: str, title: str, css_file: str) -> str:
+        return (
+            f"<!DOCTYPE html><html><head><title>{title}</title>"
+            f'<link rel="stylesheet" href="{css_file}"></head>'
+            f'<body><header class="header"><div class="container"><nav><ul class="nav-menu">'
+            f'<li><a href="index.html" class="nav-link{" active" if fname=="index.html" else ""}">Home</a></li>'
+            f'<li><a href="about.html" class="nav-link{" active" if fname=="about.html" else ""}">About</a></li>'
+            f'<li><a href="careers.html" class="nav-link{" active" if fname=="careers.html" else ""}">Careers</a></li>'
+            f'</ul></nav></div></header><main><h1>{title}</h1></main>'
+            f'<footer class="footer"><p>Fynbosys</p></footer></body></html>'
+        )
+
+    base_css = ".header-inner { display: flex; justify-content: space-between; }\n.nav-menu { display: flex; gap: 1rem; }\n.footer { background: #0f172a; color: #fff; }\n"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("index.html", make_page("index.html", "Home", "assets/css/index.css"))
+        z.writestr("about.html", make_page("about.html", "About", "assets/css/about.css"))
+        z.writestr("careers.html", make_page("careers.html", "Careers", "assets/css/careers.css"))
+        z.writestr("assets/css/index.css", base_css)
+        z.writestr("assets/css/about.css", base_css)
+        z.writestr("assets/css/careers.css", base_css)
+
+    blob = StoredFile(
+        storage_key=f"studio-projects/{uuid.uuid4().hex}.zip",
+        original_filename="single-intent.zip",
+        data=buf.getvalue(),
+        content_type="application/zip",
+        size=len(buf.getvalue()),
+    )
+    db.add(blob)
+    await db.flush()
+
+    tmpl = Template(
+        title="Single Intent Multi CSS",
+        slug=f"si-{uuid.uuid4().hex[:6]}",
+        short_description="Agency",
+        description="Agency",
+        price=10,
+        category_id=cat.id,
+        seller_id=seller.id,
+        framework=TemplateFramework.HTML,
+        thumbnail_url="https://example.com/t.png",
+        status=TemplateStatus.DRAFT,
+        template_origin="custom_draft",
+        is_marketplace=False,
+        download_assets={"zip": f"/api/v1/files/{blob.id}"},
+    )
+    db.add(tmpl)
+    await db.commit()
+
+    # Verify _batch_ai_files keeps HTML paired with its own CSS inside the same batch
+    paired_batches = _batch_ai_files(
+        [
+            ("careers.html", make_page("careers.html", "Careers", "assets/css/careers.css")),
+            ("index.html", make_page("index.html", "Home", "assets/css/index.css")),
+            ("assets/css/index.css", base_css),
+            ("assets/css/careers.css", base_css),
+        ],
+        max_files_per_batch=2,
+    )
+    assert any(
+        {"careers.html", "assets/css/careers.css"}.issubset({n for n, _ in b})
+        for b in paired_batches
+    )
+
+    seen_edit_prompts = []
+
+    async def fake_generate(self, prompt_text, **kwargs):
+        if "creating a concise, concrete execution plan" in prompt_text:
+            # Even if LLM proposes multiple pages, single-page intent detection locks target to careers.html + careers.css
+            return json.dumps({
+                "summary": "Polish careers navbar and button styling.",
+                "scope": "all_pages",
+                "target_pages": ["careers.html", "index.html", "about.html"],
+                "shared_files": ["assets/css/careers.css"],
+                "steps": [
+                    {"file": "careers.html", "action": "edit", "description": "Update careers button"},
+                    {"file": "index.html", "action": "edit", "description": "Unwanted sibling edit"},
+                ],
+            })
+        seen_edit_prompts.append(prompt_text)
+        return json.dumps([
+            {"filename": "careers.html", "find": "<h1>Careers</h1>", "replace": "<h1>Careers Refined</h1>"},
+            {"filename": "assets/css/careers.css", "find": "gap: 1rem;", "replace": "gap: 1.5rem;"},
+        ])
+
+    monkeypatch.setattr(AIService, "_generate_content", fake_generate)
+    headers = {"Authorization": f"Bearer {create_access_token(subject=str(seller.id))}"}
+
+    # Ask specifically about career page (even with scope="all_pages" selected in UI!)
+    plan_res = await client.post(
+        f"/api/v1/preview/live/{tmpl.id}/plan-ai",
+        headers=headers,
+        json={
+            "prompt": "fix career page design and its navbar design fix its button",
+            "active_page": "careers.html",
+            "scope": "all_pages",
+        },
+    )
+    assert plan_res.status_code == 200, plan_res.text
+    plan_data = plan_res.json()["plan"]
+    assert plan_data["scope"] == "current_page"
+    assert plan_data["target_pages"] == ["careers.html"]
+    assert plan_data["mentions_shared_layout"] is True
+    assert plan_data["sync_layout_globally"] is False
+    assert all("index.html" not in s["file"] and "about.html" not in s["file"] for s in plan_data["steps"])
+
+    # Phase 2 executes only on careers.html + assets/css/careers.css (HTML & CSS together in 1 batch)
+    edit_res = await client.post(
+        f"/api/v1/preview/live/{tmpl.id}/edit-ai",
+        headers=headers,
+        json={
+            "prompt": "fix career page design and its navbar design fix its button",
+            "active_page": "careers.html",
+            "scope": plan_data["scope"],
+            "plan": plan_data,
+        },
+    )
+    assert edit_res.status_code == 200, edit_res.text
+    edit_payload = edit_res.json()
+    assert set(edit_payload["updated_files"]) == {"careers.html", "assets/css/careers.css"}
+    assert len(seen_edit_prompts) == 1
+    assert "--- FILE: careers.html ---" in seen_edit_prompts[0]
+    assert "--- FILE: assets/css/careers.css ---" in seen_edit_prompts[0]
+    assert "--- FILE: index.html ---" not in seen_edit_prompts[0]
+
+    # Verify _heal_edited_html_css_integrity restores dropped stylesheet links & guards unstyled nav/footer
+    orig_map = {"careers.html": make_page("careers.html", "Careers", "assets/css/careers.css"), "assets/css/careers.css": "body { color: #111; }"}
+    broken_map = {
+        "careers.html": "<!DOCTYPE html><html><head><title>Careers</title></head><body><header><ul><li><a href='index.html'>Home</a></li></ul></header><footer><p>Foot</p></footer></body></html>",
+        "assets/css/careers.css": "body { color: #111; }",
+    }
+    _heal_edited_html_css_integrity(broken_map, orig_map, {"careers.html"})
+    assert 'assets/css/careers.css' in broken_map["careers.html"]
+    assert 'id="studio-ai-layout-guard"' in broken_map["careers.html"]
+
+    # Verify _sync_header_footer_to_sibling_pages preserves each sibling page's active class
+    sync_map = {
+        "careers.html": make_page("careers.html", "Careers", "assets/css/careers.css").replace("Careers</a>", "Open Roles</a>"),
+        "about.html": make_page("about.html", "About", "assets/css/about.css"),
+        "assets/css/careers.css": base_css,
+        "assets/css/about.css": base_css,
+    }
+    synced = _sync_header_footer_to_sibling_pages("careers.html", sync_map, sync_header=True, sync_footer=False)
+    assert "about.html" in synced
+    assert "Open Roles</a>" in sync_map["about.html"]
+    assert 'href="about.html" class="nav-link active"' in sync_map["about.html"]
+    assert 'href="careers.html" class="nav-link"' in sync_map["about.html"]
+
+    # Verify destination phrase "make it go to contact page" does NOT expand scope to contact.html,
+    # and destructive replace_all HTML stubs (without <head>/</html>) are rejected cleanly.
+    buf2 = io.BytesIO()
+    with zipfile.ZipFile(buf2, "w") as z:
+        z.writestr("index.html", make_page("index.html", "Home", "assets/css/index.css"))
+        z.writestr("contact.html", make_page("contact.html", "Contact", "assets/css/contact.css"))
+        z.writestr("careers.html", make_page("careers.html", "Careers", "assets/css/careers.css"))
+        z.writestr("assets/css/careers.css", base_css)
+        z.writestr("assets/css/contact.css", base_css)
+        z.writestr("assets/js/careers-1.js", "console.log('careers');")
+        z.writestr("studio-plan.json", "{}")
+    blob.data = buf2.getvalue()
+    blob.size = len(blob.data)
+    await db.commit()
+
+    nav_prompt = "update the career page navbar and footer design and check apply now button make it go to contact page"
+    plan_nav = await client.post(
+        f"/api/v1/preview/live/{tmpl.id}/plan-ai",
+        headers=headers,
+        json={"prompt": nav_prompt, "active_page": "careers.html", "scope": "all_pages"},
+    )
+    assert plan_nav.status_code == 200
+    assert plan_nav.json()["plan"]["target_pages"] == ["careers.html"]
+
+    async def fake_destructive_replace(self, prompt_text, **kwargs):
+        return json.dumps([
+            {"filename": "careers.html", "action": "replace_all", "content": "<!-- Updated Careers Page --><nav><a href='contact.html'>Contact</a></nav>"},
+        ])
+
+    monkeypatch.setattr(AIService, "_generate_content", fake_destructive_replace)
+    res_destr = await client.post(
+        f"/api/v1/preview/live/{tmpl.id}/edit-ai",
+        headers=headers,
+        json={"prompt": nav_prompt, "active_page": "careers.html", "scope": "current_page", "plan": plan_nav.json()["plan"]},
+    )
+    assert res_destr.status_code == 200
+    assert res_destr.json()["status"] == "warning"  # Stub rejected -> careers.html preserved!
+    still_intact = await client.get(f"/api/v1/preview/live/{tmpl.id}/careers.html", headers=headers)
+    assert "<head>" in still_intact.text and "assets/css/careers.css" in still_intact.text
+
+
+@pytest.mark.asyncio
+async def test_preview_editor_preserves_media_queries_and_repairs_unwrapped_nav_footer():
+    """Verify preview editor CSS sync keeps @media wrappers and repairs bare mobile-hide rules & dark footer contrast."""
+    import re
+    from app.api.v1.routes.preview import (
+        _heal_edited_html_css_integrity,
+        _repair_unwrapped_responsive_nav_footer_css,
+        _sync_header_footer_to_sibling_pages,
+    )
+
+    healthy_css = """
+:root { --color-primary: #001f3f; --color-accent: #00bcd4; }
+.nav-menu { display: flex; align-items: center; gap: 2rem; }
+.nav-link { color: #111827; }
+.nav-cta { background: var(--color-accent); color: #fff; }
+.mobile-toggle { display: none; }
+footer { background-color: #001224; color: rgba(255,255,255,0.78); }
+.footer-grid { display: grid; grid-template-columns: 2fr 1fr 1fr 1.2fr; gap: 3rem; }
+@media (max-width: 968px) {
+  .nav-menu, .nav-wrapper > .nav-cta { display: none; }
+  .mobile-toggle { display: block; }
+  .footer-grid { grid-template-columns: 1fr 1fr; }
+}
+@media (max-width: 640px) {
+  .footer-grid { grid-template-columns: 1fr; }
+}
+"""
+    # Legacy sibling CSS that had mobile rules flattened onto desktop by old sync
+    legacy_broken_css = """
+.nav-menu { display: flex; align-items: center; gap: 2rem; }
+.mobile-toggle { display: none; }
+.footer-grid { display: grid; grid-template-columns: 2fr 1fr 1fr 1.2fr; }
+.nav-menu, .nav-wrapper > .nav-cta { display: none; }
+.mobile-toggle { display: block; }
+.footer-grid { grid-template-columns: 1fr; }
+"""
+    repaired = _repair_unwrapped_responsive_nav_footer_css(legacy_broken_css)
+    no_media = re.sub(r"@media\b[^{]*\{(?:[^{}]*|\{[^{}]*\})*\}", "", repaired, flags=re.S)
+    assert "display: none" not in no_media.split(".nav-menu, .nav-wrapper > .nav-cta")[-1] if ".nav-menu, .nav-wrapper > .nav-cta" in no_media else True
+    assert "@media (max-width: 968px)" in repaired
+    assert "@media (max-width: 640px)" in repaired
+
+    def _doc(active_file: str, css_file: str, cls_first: bool = False) -> str:
+        if cls_first:
+            links = (
+                '<a class="nav-link active" href="index.html">Home</a>'
+                '<a class="nav-link" href="about.html">About</a>'
+                '<a class="nav-link" href="careers.html">Careers</a>'
+            )
+        else:
+            links = (
+                '<a href="index.html" class="nav-link">Home</a>'
+                '<a href="about.html" class="nav-link">About</a>'
+                '<a href="careers.html" class="nav-link active" aria-current="page">Careers</a>'
+            )
+        return (
+            f"<!DOCTYPE html><html><head><link rel=\"stylesheet\" href=\"{css_file}\"></head>"
+            f"<body><header><div class=\"container nav-wrapper\">"
+            f"<a href=\"index.html\" class=\"brand-logo\">Brand</a>"
+            f"<nav class=\"nav-menu\">{links}</nav>"
+            f"<a href=\"contact.html\" class=\"nav-cta\">Contact</a>"
+            f"</div></header><main><section>Body</section></main>"
+            f"<footer><div class=\"footer-grid\"><p>Footer</p></div></footer></body></html>"
+        )
+
+    files_map = {
+        "careers.html": _doc("careers.html", "assets/css/careers.css"),
+        "about.html": _doc("about.html", "assets/css/about.css", cls_first=True),
+        "assets/css/careers.css": healthy_css,
+        "assets/css/about.css": legacy_broken_css,
+    }
+    synced = _sync_header_footer_to_sibling_pages("careers.html", files_map, sync_header=True, sync_footer=True)
+    assert "about.html" in synced and "assets/css/about.css" in synced
+    # Sibling CSS sync block must wrap mobile hide inside @media rather than hiding desktop nav
+    about_sync = files_map["assets/css/about.css"].split("STUDIO_SHARED_LAYOUT_SYNC_START")[1]
+    assert "@media (max-width: 968px)" in about_sync
+    about_no_media = re.sub(r"@media\b[^{]*\{(?:[^{}]*|\{[^{}]*\})*\}", "", files_map["assets/css/about.css"], flags=re.S)
+    assert not re.search(r"\.nav-menu\b[^{}]*\{\s*display\s*:\s*none", about_no_media)
+    # Active class moves cleanly to about.html even when class precedes href
+    assert 'href="about.html" class="nav-link active" aria-current="page"' in files_map["about.html"]
+    assert 'href="careers.html" class="nav-link"' in files_map["about.html"]
+
+    # Verify _heal_edited_html_css_integrity adds dark footer contrast guard above :where(p) resets
+    palette_css = ":where(p, li, small) { color: rgba(17, 24, 39, 0.72); }"
+    dark_ftr_files = {
+        "careers.html": _doc("careers.html", "assets/css/careers.css").replace(
+            "</head>", '<link rel="stylesheet" href="assets/css/careers-4.css"></head>'
+        ),
+        "assets/css/careers.css": "footer { background-color: #001224; }\n.nav-menu { display: flex; }\n",
+        "assets/css/careers-4.css": palette_css,
+    }
+    _heal_edited_html_css_integrity(dark_ftr_files, dark_ftr_files.copy(), {"careers.html"})
+    assert "footer p, footer li, .footer-bottom p, .footer-bottom-links a" in dark_ftr_files["careers.html"]
+
+    # Verify nested #mobileDrawer (with inner <div class="drawer-header">) syncs intact without truncating drawer links
+    nested_drawer_html = (
+        '<!DOCTYPE html><html><head><link rel="stylesheet" href="assets/css/careers.css"></head>'
+        '<body><header><nav class="nav-menu"><a href="index.html" class="nav-link">Home</a><a href="careers.html" class="nav-link active">Careers</a></nav></header>'
+        '<div id="drawerOverlay" class="drawer-overlay"></div>'
+        '<div id="mobileDrawer" class="mobile-drawer"><div class="drawer-header"><button id="closeDrawer">x</button></div>'
+        '<nav class="drawer-nav"><a href="index.html" class="nav-link">Home</a><a href="careers.html" class="nav-link active">Careers</a></nav></div>'
+        '<footer><p>Footer</p></footer></body></html>'
+    )
+    sib_nested_html = nested_drawer_html.replace("assets/css/careers.css", "assets/css/about.css").replace("Careers</a>", "Careers</a>")
+    drawer_sync_map = {
+        "careers.html": nested_drawer_html,
+        "about.html": sib_nested_html.replace('href="careers.html" class="nav-link active"', 'href="about.html" class="nav-link active"').replace("x</button>", "old</button>"),
+        "assets/css/careers.css": healthy_css,
+        "assets/css/about.css": healthy_css,
+    }
+    _sync_header_footer_to_sibling_pages("careers.html", drawer_sync_map, sync_header=True, sync_footer=False)
+    assert '<nav class="drawer-nav">' in drawer_sync_map["about.html"]
+    assert "x</button>" in drawer_sync_map["about.html"]
+
+
+
+
+
 
 
 

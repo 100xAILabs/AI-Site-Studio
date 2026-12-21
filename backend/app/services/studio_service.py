@@ -51,6 +51,16 @@ from app.services.site_compiler import (
     normalize_multi_page_navigation,
     inject_modern_motion_system,
 )
+from app.services.shared_shell import (
+    SharedShellBundle,
+    build_shared_shell,
+    build_shell_prompt_contract,
+    default_shared_shell_plan,
+    filter_redundant_shell_sections,
+    heal_common_static_html_bugs,
+    inject_shared_shell_into_pages,
+    strip_css_comments,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -67,8 +77,8 @@ AGENTS = {
     "release_audit": "Release Audit & Fix Agent",
     "packaging": "Packaging Agent",
 }
-ANALYSIS_PROVIDER_ORDER = ["groq", "gemini"]
-CODE_PROVIDER_ORDER = ["gemini", "groq", "cline"]
+ANALYSIS_PROVIDER_ORDER = ["groq", "gemini", "openrouter"]
+CODE_PROVIDER_ORDER = ["gemini", "groq", "openrouter", "cline"]
 STUDIO_CLINERULES = """# Studio website code rules
 - Follow the approved brief, plan, owner answers, and UI design system.
 - MODERN AESTHETIC DIRECTIVES (PHASE 9 PREMIUM VISUAL GENERATION):
@@ -356,6 +366,90 @@ def _identity_fidelity_note(prompt: str, answers: dict[str, Any] | None = None) 
     lines.append("- Use the original request and owner answers as the only source for the person's name, role, skills, and bio. Ignore account display names and usernames. If a detail was not supplied, omit it rather than guessing.")
     return "\n".join(lines)
 
+def _extract_explicit_requested_pages(prompt: str) -> list[dict[str, str]]:
+    """Extract page names explicitly requested in the user's prompt so Planning never drops or invents sibling pages."""
+    if not prompt:
+        return []
+    known_pages = {
+        "home": ("Home", "index.html"),
+        "about": ("About", "about.html"),
+        "about us": ("About", "about.html"),
+        "services": ("Services", "services.html"),
+        "products": ("Products", "products.html"),
+        "solutions": ("Solutions", "solutions.html"),
+        "clients": ("Clients", "clients.html"),
+        "careers": ("Careers", "careers.html"),
+        "jobs": ("Careers", "careers.html"),
+        "contact": ("Contact", "contact.html"),
+        "contact us": ("Contact", "contact.html"),
+        "projects": ("Projects", "projects.html"),
+        "work": ("Work", "work.html"),
+        "case studies": ("Case Studies", "case-studies.html"),
+        "portfolio": ("Portfolio", "portfolio.html"),
+        "skills": ("Skills", "skills.html"),
+        "experience": ("Experience", "experience.html"),
+        "pricing": ("Pricing", "pricing.html"),
+        "features": ("Features", "features.html"),
+        "team": ("Team", "team.html"),
+        "blog": ("Blog", "blog.html"),
+        "news": ("News", "news.html"),
+        "faq": ("FAQ", "faq.html"),
+        "shop": ("Shop", "shop.html"),
+        "store": ("Store", "store.html"),
+        "collections": ("Collections", "collections.html"),
+        "menu": ("Menu", "menu.html"),
+        "rooms": ("Rooms", "rooms.html"),
+        "suites": ("Suites", "suites.html"),
+        "dining": ("Dining", "dining.html"),
+        "amenities": ("Amenities", "amenities.html"),
+        "gallery": ("Gallery", "gallery.html"),
+        "courses": ("Courses", "courses.html"),
+        "admissions": ("Admissions", "admissions.html"),
+        "treatments": ("Treatments", "treatments.html"),
+        "listings": ("Listings", "listings.html"),
+        "neighborhoods": ("Neighborhoods", "neighborhoods.html"),
+        "booking": ("Booking", "booking.html"),
+        "reservations": ("Reservations", "reservations.html"),
+        "docs": ("Docs", "docs.html"),
+        "documentation": ("Docs", "docs.html"),
+    }
+    found: list[dict[str, str]] = []
+    seen_files: set[str] = set()
+
+    def _add(name: str, filename: str) -> None:
+        if filename not in seen_files:
+            seen_files.add(filename)
+            found.append({"name": name, "filename": filename})
+
+    # 1. Explicit .html filenames
+    for match in re.finditer(r"\b([a-z0-9][a-z0-9-]{0,30})\.html?\b", prompt.lower()):
+        slug = match.group(1)
+        if slug in known_pages:
+            _add(*known_pages[slug])
+        else:
+            _add(slug.replace("-", " ").title(), f"{slug}.html")
+
+    # 2. Explicit page lists introduced by "pages:", "with Home, About...", etc.
+    clause_patterns = [
+        r"\b(?:pages?|sections?|tabs?|routes?)\s*[:\-]\s*([^\n.!;]+)",
+        r"\bwith\s+([A-Za-z0-9\s,&/-]+?)\s+pages?\b",
+        r"\bwith\s+((?:[A-Z][a-z]+(?:\s+Us|\s+Studies)?\s*,\s*)+(?:and\s+)?[A-Z][a-z]+(?:\s+Us|\s+Studies)?)\b",
+    ]
+    for pat in clause_patterns:
+        for m in re.finditer(pat, prompt):
+            clause = m.group(1)
+            # Split by comma / & / and / slash
+            parts = [p.strip().lower() for p in re.split(r"[,/&]|\band\b", clause, flags=re.IGNORECASE) if p.strip()]
+            matched_in_clause = [known_pages[p] for p in parts if p in known_pages]
+            if len(matched_in_clause) >= 2:
+                for page_name, page_file in matched_in_clause:
+                    _add(page_name, page_file)
+
+    if len(found) >= 2 and "index.html" not in seen_files:
+        found.insert(0, {"name": "Home", "filename": "index.html"})
+    return found
+
+
 def _extract_prompt_details(prompt: str) -> dict[str, str]:
     """Analyze the user's initial prompt and pre-extract key business & personal entities."""
     details: dict[str, str] = {}
@@ -379,15 +473,15 @@ def _extract_prompt_details(prompt: str) -> dict[str, str]:
 
     # 3. Name extraction (Portfolio / Person / Company / Business)
     name_patterns = [
-        r"(?:portfolio|website|resume|cv)\s+for\s+([A-Za-z][A-Za-z'’-]*(?:\s+[A-Za-z][A-Za-z'’-]*){0,2})(?=[,.!\n]|\s+(?:with|who|is|as|and|to|that|a|an)\b|$)",
-        r"(?:my name is|i am|i'm)\s+([A-Za-z][A-Za-z'’-]*(?:\s+[A-Za-z][A-Za-z'’-]*){0,2})(?=[,.!\n]|\s+(?:and|as|who|which|a|an|the|working|based|at|with)\b|$)",
+        r"(?:portfolio|resume|cv|company\s+site|company\s+website|software\s+company\s+site|consulting(?:\s+and\s+\w+)?\s+site|website|site|agency|platform|store|brand|app)\s+(?:for|by)\s+([A-Za-z][A-Za-z0-9'’-]*(?:\s+[A-Za-z][A-Za-z0-9'’-]*){0,2}?)(?=[,.!\n]|\s+(?:in|at|from|based|with|who|is|as|and|to|that|a|an|offering|providing|showcasing)\b|$)",
+        r"(?:my name is|i am|i'm)\s+([A-Za-z][A-Za-z'’-]*(?:\s+[A-Za-z][A-Za-z'’-]*){0,2}?)(?=[,.!\n]|\s+(?:in|at|from|based|and|as|who|which|a|an|the|working|with)\b|$)",
         r'\b([A-Z][a-zA-Z0-9\s]{1,25}\s+(?:Residency|Hotel|Resort|Lodge|Inn|Studio|Agency|Technologies|Solutions|Cafe|Bistro|Restaurant|Clinic|Store|Shop))\b',
     ]
     for np in name_patterns:
         m = re.search(np, prompt, re.IGNORECASE)
         if m:
             candidate = m.group(1).strip()
-            if candidate and len(candidate.split()) <= 4 and not re.match(r"^(?:a|an|the)\s", candidate, re.IGNORECASE) and not re.search(r"\b(?:engineer|developer|designer|architect|manager|founder|student|teacher|photographer|consultant)\b", candidate, re.IGNORECASE):
+            if candidate and len(candidate.split()) <= 4 and not re.match(r"^(?:a|an|the|my|our)\b", candidate, re.IGNORECASE) and not re.search(r"\b(?:engineer|developer|designer|architect|manager|founder|student|teacher|photographer|consultant)\b", candidate, re.IGNORECASE):
                 details["name"] = candidate
                 break
 
@@ -397,9 +491,11 @@ def _extract_prompt_details(prompt: str) -> dict[str, str]:
         details["pricing"] = ", ".join(dict.fromkeys(p.strip() for p in price_matches[:5]))
 
     # 5. Address / Location extraction
-    address_match = re.search(r'(?:address|location)[:\s]*([^\n,]+(?:Road|Rd|Street|St|Nagar|Colony|Layout|Ave|Avenue|Lane|Coimbatore|Chennai|Bangalore|Mumbai|Delhi|London|New York)[^\n.]*)', prompt, re.IGNORECASE)
+    address_match = re.search(r'(?:address|location)[:\s]*([^\n,]+(?:Road|Rd|Street|St|Nagar|Colony|Layout|Ave|Avenue|Lane|Coimbatore|Chennai|Bangalore|Bengaluru|Mumbai|Delhi|Sacramento|London|New York)[^\n.]*)', prompt, re.IGNORECASE)
     if not address_match:
         address_match = re.search(r'\b\d+[\w\s,.-]+(?:Road|Rd|Street|St|Nagar|Colony|Layout|Ave|Avenue|Lane)[,\s\w.-]+(?:Tamil Nadu|Karnataka|Maharashtra|Kerala|Delhi|CA|NY|UK|\d{5,6})\b', prompt, re.IGNORECASE)
+    if not address_match:
+        address_match = re.search(r'(?:based\s+in|located\s+in|\bin)\s+([A-Z][a-zA-Z]{2,20}(?:\s+[A-Z][a-zA-Z]{1,12}|,\s*[A-Z]{2})?)(?=[,.!\n]|\s+(?:email|phone|mobile|with|and|offering)\b|$)', prompt)
     if address_match:
         val = address_match.group(1) if address_match.lastindex else address_match.group(0)
         details["address"] = val.strip()
@@ -953,11 +1049,11 @@ html, body {{
   background-image: none !important;
   color: {text_hex} !important;
 }}
-:where(a) {{ color: inherit; text-decoration: none; transition: opacity 0.2s ease, color 0.2s ease; }}
-:where(a:hover) {{ opacity: 0.85; }}
-:where(p, li, small) {{ color: {muted_hex}; }}
-h1, h2, h3, h4 {{ color: {text_hex}; }}
-:where(input:not([type="checkbox"]):not([type="radio"]), textarea, select) {{
+:where(a):not([data-ss-shell] *) {{ color: inherit; text-decoration: none; transition: opacity 0.2s ease, color 0.2s ease; }}
+:where(a:hover):not([data-ss-shell] *) {{ opacity: 0.85; }}
+:where(p, li, small):not([data-ss-shell] *) {{ color: {muted_hex}; }}
+:where(h1, h2, h3, h4):not([data-ss-shell] *) {{ color: {text_hex}; }}
+:where(input:not([type="checkbox"]):not([type="radio"]), textarea, select):not([data-ss-shell] *) {{
   width: 100%;
   min-height: 44px;
   padding: 0.75rem 1rem;
@@ -967,7 +1063,7 @@ h1, h2, h3, h4 {{ color: {text_hex}; }}
   color: {text_hex};
   font: inherit;
 }}
-:where(button, .btn, .button, [type="submit"]) {{
+:where(button, .btn, .button, [type="submit"]):not([data-ss-shell] *) {{
   min-height: 44px;
   padding: 0.75rem 1.4rem;
   border-radius: 0.65rem;
@@ -978,7 +1074,7 @@ h1, h2, h3, h4 {{ color: {text_hex}; }}
   font-weight: 600;
   cursor: pointer;
 }}
-:where(footer) {{
+:where(footer:not([data-ss-shell])) {{
   border-top: 1px solid {border_col};
   padding: 2.5rem 0;
   margin-top: 4rem;
@@ -1266,7 +1362,7 @@ def _ensure_uploaded_assets_and_owner_copy(
         else:
             missing_gallery.append((asset_path, meta))
 
-    # Inject missing logo image into .brand-logo / header
+    # Inject missing logo image into .brand-logo / .ss-brand / header (skip if already in shell)
     if missing_logos:
         logo_path, logo_meta = missing_logos[0]
         logo_img = (
@@ -1274,9 +1370,9 @@ def _ensure_uploaded_assets_and_owner_copy(
             f'style="height:36px;width:auto;max-width:140px;object-fit:contain;border-radius:6px;">'
         )
         for fname, doc in list(pages.items()):
-            if logo_path in doc:
+            if logo_path in doc or 'data-ss-shell="header"' in doc:
                 continue
-            brand_m = re.search(r'(<a\b[^>]*class=["\'][^"\']*brand-logo[^"\']*["\'][^>]*>)(.*?)(</a>)', doc, flags=re.IGNORECASE | re.DOTALL)
+            brand_m = re.search(r'(<a\b[^>]*class=["\'][^"\']*(?:brand-logo|ss-brand)[^"\']*["\'][^>]*>)(.*?)(</a>)', doc, flags=re.IGNORECASE | re.DOTALL)
             if brand_m:
                 inner = brand_m.group(2)
                 inner_cleaned = re.sub(r"<svg\b[^>]*>.*?</svg\s*>", "", inner, count=1, flags=re.IGNORECASE | re.DOTALL)
@@ -1480,10 +1576,10 @@ def _enforce_multipage_navigation(
         return pages
 
     answers = answers or {}
-    owner_phone = str(answers.get("phone") or answers.get("mobile") or "+1 (555) 839-2000").strip()
-    clean_phone = re.sub(r"[^\d+]", "", owner_phone) or "15558392000"
-    owner_email = str(answers.get("email") or "contact@studio.local").strip()
-    owner_address = str(answers.get("address") or "123 Serenity Avenue, Luxury District").strip()
+    owner_phone = str(answers.get("phone") or answers.get("mobile") or answers.get("contact_phone") or "").strip()
+    clean_phone = re.sub(r"[^\d+]", "", owner_phone)
+    owner_email = str(answers.get("email") or answers.get("contact_email") or "").strip()
+    owner_address = str(answers.get("address") or answers.get("location") or "").strip()
 
     # Build mapping from page stem / keywords / industry synonyms to actual filename
     page_map: dict[str, str] = {}
@@ -1589,23 +1685,51 @@ def _enforce_multipage_navigation(
     header_match = re.search(r'(<header\b[^>]*>.*?</header\s*>)', index_html, flags=re.IGNORECASE | re.DOTALL)
     canonical_header = header_match.group(1) if header_match else None
 
-    drawer_match = re.search(r'(<div\b[^>]*class=[\'"][^\'"]*(?:mobile-drawer|mobile-nav|mobile-menu)[^\'"]*[\'"][^>]*>.*?</div\s*>)', index_html, flags=re.IGNORECASE | re.DOTALL)
+    drawer_match = re.search(r'(<(?:div|aside)\b[^>]*class=[\'"][^\'"]*(?:mobile-drawer|mobile-nav|mobile-menu|ss-drawer)[^\'"]*[\'"][^>]*>.*?</(?:div|aside)\s*>)', index_html, flags=re.IGNORECASE | re.DOTALL)
     canonical_drawer = drawer_match.group(1) if drawer_match else None
 
     footer_match = re.search(r'(<footer\b[^>]*>.*?</footer\s*>)', index_html, flags=re.IGNORECASE | re.DOTALL)
     canonical_footer = footer_match.group(1) if footer_match else None
 
-    # Step 3: Extract navigation & footer styles from index.html
+    # Step 3: Extract navigation & footer styles from index.html while stripping comments and preserving @media wrappers
     nav_css = ""
+    nav_keywords = ("header", "brand", "logo", "nav-", "nav_", "nav ", "nav\t", "menu", "drawer", "hamburger", "toggle", "footer")
+
+    def _extract_matching_css_rules(css_src: str) -> list[str]:
+        clean_src = strip_css_comments(css_src)
+        matched_rules: list[str] = []
+        idx = 0
+        length = len(clean_src)
+        while idx < length:
+            open_pos = clean_src.find("{", idx)
+            if open_pos == -1:
+                break
+            selector_part = clean_src[idx:open_pos].strip()
+            depth = 1
+            pos = open_pos + 1
+            while pos < length and depth > 0:
+                if clean_src[pos] == "{":
+                    depth += 1
+                elif clean_src[pos] == "}":
+                    depth -= 1
+                pos += 1
+            if depth != 0:
+                break
+            inner_block = clean_src[open_pos + 1:pos - 1]
+            idx = pos
+            sel_l = selector_part.lower()
+            if sel_l.startswith("@media"):
+                inner_matched = _extract_matching_css_rules(inner_block)
+                if inner_matched:
+                    matched_rules.append(f"{selector_part} {{\n" + "\n".join(inner_matched) + "\n}")
+            elif not sel_l.startswith("@") and ":where(footer" not in sel_l and any(k in sel_l for k in nav_keywords):
+                matched_rules.append(f"{selector_part} {{{inner_block}}}")
+        return matched_rules
+
     style_matches = re.findall(r'<style\b[^>]*>(.*?)</style\s*>', index_html, flags=re.IGNORECASE | re.DOTALL)
     if style_matches:
         full_index_css = "\n".join(style_matches)
-        css_blocks = re.findall(r'([^{}]+)\{([^{}]+)\}', full_index_css)
-        extracted = []
-        for sel, body in css_blocks:
-            sel_l = sel.lower().strip()
-            if any(k in sel_l for k in ("header", "brand", "logo", "nav-", "nav_", "nav ", "nav\t", "menu", "drawer", "hamburger", "toggle", "footer")):
-                extracted.append(f"{sel.strip()} {{{body}}}")
+        extracted = _extract_matching_css_rules(full_index_css)
         if extracted:
             nav_css = "\n/* Canonical Unified Navigation & Footer Styles */\n" + "\n".join(extracted) + "\n"
 
@@ -1615,14 +1739,18 @@ def _enforce_multipage_navigation(
         # Clean duplicate scripts
         html = re.sub(r'(<script\b[^>]*src=[\'"][^\'"]+[\'"][^>]*></script\s*>)\s*\1', r'\1', html, flags=re.IGNORECASE)
 
-        # Replace unrendered placeholders
-        html = re.sub(r'wa\.me/\{\{\s*PHONE\s*\}\}', f'wa.me/{clean_phone}', html, flags=re.IGNORECASE)
-        html = re.sub(r'sms:\{\{\s*PHONE\s*\}\}', f'sms:{owner_phone}', html, flags=re.IGNORECASE)
-        html = re.sub(r'tel:\{\{\s*PHONE\s*\}\}', f'tel:{owner_phone}', html, flags=re.IGNORECASE)
-        html = re.sub(r'mailto:\{\{\s*EMAIL\s*\}\}', f'mailto:{owner_email}', html, flags=re.IGNORECASE)
-        html = re.sub(r'\{\{\s*PHONE\s*\}\}', owner_phone, html, flags=re.IGNORECASE)
-        html = re.sub(r'\{\{\s*EMAIL\s*\}\}', owner_email, html, flags=re.IGNORECASE)
-        html = re.sub(r'\{\{\s*ADDRESS\s*\}\}', owner_address, html, flags=re.IGNORECASE)
+        # Replace unrendered placeholders only when real owner values exist
+        if clean_phone:
+            html = re.sub(r'wa\.me/\{\{\s*PHONE\s*\}\}', f'wa.me/{clean_phone}', html, flags=re.IGNORECASE)
+        if owner_phone:
+            html = re.sub(r'sms:\{\{\s*PHONE\s*\}\}', f'sms:{owner_phone}', html, flags=re.IGNORECASE)
+            html = re.sub(r'tel:\{\{\s*PHONE\s*\}\}', f'tel:{owner_phone}', html, flags=re.IGNORECASE)
+            html = re.sub(r'\{\{\s*PHONE\s*\}\}', owner_phone, html, flags=re.IGNORECASE)
+        if owner_email:
+            html = re.sub(r'mailto:\{\{\s*EMAIL\s*\}\}', f'mailto:{owner_email}', html, flags=re.IGNORECASE)
+            html = re.sub(r'\{\{\s*EMAIL\s*\}\}', owner_email, html, flags=re.IGNORECASE)
+        if owner_address:
+            html = re.sub(r'\{\{\s*ADDRESS\s*\}\}', owner_address, html, flags=re.IGNORECASE)
 
         # Rewrite remaining anchor links targeting sibling page stems
         def replace_href(m: re.Match) -> str:
@@ -1648,60 +1776,69 @@ def _enforce_multipage_navigation(
         )
 
         if filename != "index.html":
-            # Adapt canonical header for this interior page
-            if canonical_header:
-                adapted_header = canonical_header
-                # Remove active from all links
-                adapted_header = re.sub(r'\s+active\b', '', adapted_header)
-                adapted_header = re.sub(r'\s+aria-current=[\'"]page[\'"]', '', adapted_header)
-                # Add active to this page's link
-                def activate_link(m: re.Match) -> str:
-                    tag_start = m.group(1)
-                    if 'class="' in tag_start or "class='" in tag_start:
-                        tag_start = re.sub(r'class=([\'"])(.*?)\1', r'class=\1\2 active\1', tag_start)
-                    else:
-                        tag_start = f'{tag_start} class="nav-link active"'
-                    return f'{tag_start} aria-current="page" href="{filename}"'
+            def _activate_anchor_safely(block: str, target_file: str, default_cls: str) -> str:
+                def _repl(m: re.Match) -> str:
+                    tag = m.group(0)
+                    # Never turn CTA buttons into nav links
+                    if "data-ss-nav-cta" in tag or re.search(r'\bclass=[\'"][^\'"]*\bbtn\b', tag, re.IGNORECASE):
+                        return tag
+                    href_m = re.search(r'\bhref=([\'"])([^\'"]+)\1', tag, re.IGNORECASE)
+                    is_target = bool(href_m and href_m.group(2).lower() == target_file.lower())
+                    tag = re.sub(r'\s+aria-current=[\'"][^\'"]*[\'"]', '', tag, flags=re.IGNORECASE)
+                    classes: list[str] = []
+                    for _q, cval in re.findall(r'\bclass=([\'"])([^\'"]*)\1', tag, flags=re.IGNORECASE):
+                        for tok in cval.split():
+                            if tok.lower() not in {"active", "is-active"} and tok not in classes:
+                                classes.append(tok)
+                    tag = re.sub(r'\s*\bclass=[\'"][^\'"]*[\'"]', '', tag, flags=re.IGNORECASE)
+                    if is_target:
+                        if not classes:
+                            classes.append(default_cls)
+                        classes.append("active")
+                    if classes:
+                        tag = re.sub(r'^<a\b', f'<a class="{" ".join(classes)}"', tag, count=1, flags=re.IGNORECASE)
+                    if is_target and tag.endswith(">"):
+                        tag = tag[:-1] + ' aria-current="page">'
+                    return tag
 
-                adapted_header = re.sub(rf'(<a\b[^>]*)\bhref=[\'"]{re.escape(filename)}[\'"]', activate_link, adapted_header)
+                return re.sub(r'<a\b[^>]*>', _repl, block, flags=re.IGNORECASE)
 
-                # Replace the interior page's header with the adapted canonical header
+            # Adapt canonical header for this interior page (skip when shared shell is active)
+            if canonical_header and 'data-ss-shell="header"' not in html:
+                adapted_header = _activate_anchor_safely(canonical_header, filename, "nav-link")
                 if re.search(r'<header\b[^>]*>.*?</header\s*>', html, flags=re.IGNORECASE | re.DOTALL):
                     html = re.sub(r'<header\b[^>]*>.*?</header\s*>', adapted_header, html, count=1, flags=re.IGNORECASE | re.DOTALL)
 
-            # Adapt and replace canonical mobile drawer if present
-            if canonical_drawer:
-                adapted_drawer = canonical_drawer
-                adapted_drawer = re.sub(r'\s+active\b', '', adapted_drawer)
-                adapted_drawer = re.sub(r'\s+aria-current=[\'"]page[\'"]', '', adapted_drawer)
-                adapted_drawer = re.sub(
-                    rf'(<a\b[^>]*)\bhref=[\'"]{re.escape(filename)}[\'"]',
-                    lambda m: re.sub(r'class=([\'"])(.*?)\1', r'class=\1\2 active\1', m.group(1)) + f' aria-current="page" href="{filename}"' if ('class="' in m.group(1) or "class='" in m.group(1)) else f'{m.group(1)} class="mobile-nav-link active" aria-current="page" href="{filename}"',
-                    adapted_drawer
-                )
-                if re.search(r'<div\b[^>]*class=[\'"][^\'"]*(?:mobile-drawer|mobile-nav|mobile-menu)[^\'"]*[\'"][^>]*>.*?</div\s*>', html, flags=re.IGNORECASE | re.DOTALL):
-                    html = re.sub(r'<div\b[^>]*class=[\'"][^\'"]*(?:mobile-drawer|mobile-nav|mobile-menu)[^\'"]*[\'"][^>]*>.*?</div\s*>', adapted_drawer, html, count=1, flags=re.IGNORECASE | re.DOTALL)
+            # Adapt and replace canonical mobile drawer if present (both <div> and <aside>)
+            if canonical_drawer and 'data-ss-shell="drawer"' not in html:
+                adapted_drawer = _activate_anchor_safely(canonical_drawer, filename, "mobile-nav-link")
+                drawer_pat = r'<(?:div|aside)\b[^>]*class=[\'"][^\'"]*(?:mobile-drawer|mobile-nav|mobile-menu)[^\'"]*[\'"][^>]*>.*?</(?:div|aside)\s*>'
+                if re.search(drawer_pat, html, flags=re.IGNORECASE | re.DOTALL):
+                    html = re.sub(drawer_pat, adapted_drawer, html, count=1, flags=re.IGNORECASE | re.DOTALL)
 
-            # Replace footer with canonical footer
-            if canonical_footer and re.search(r'<footer\b[^>]*>.*?</footer\s*>', html, flags=re.IGNORECASE | re.DOTALL):
+            # Replace footer with canonical footer (skip when shared shell is active)
+            if canonical_footer and 'data-ss-shell="footer"' not in html and re.search(r'<footer\b[^>]*>.*?</footer\s*>', html, flags=re.IGNORECASE | re.DOTALL):
                 html = re.sub(r'<footer\b[^>]*>.*?</footer\s*>', canonical_footer, html, count=1, flags=re.IGNORECASE | re.DOTALL)
 
-            # Inject navigation CSS into interior page if not already present
-            if nav_css:
+            # Inject navigation CSS into interior page only for legacy non-shell pages
+            if nav_css and 'data-ss-shell="header"' not in html:
                 if re.search(r'<style\b[^>]*>', html, flags=re.IGNORECASE):
                     html = re.sub(r'(<style\b[^>]*>)', rf'\1{nav_css}\n', html, count=1, flags=re.IGNORECASE)
                 elif re.search(r'</head\s*>', html, flags=re.IGNORECASE):
                     html = re.sub(r'</head\s*>', f'<style>{nav_css}</style>\n</head>', html, count=1, flags=re.IGNORECASE)
 
-        # Guarantee working mobile menu toggle script if drawer or hamburger toggle exists
+        # Guarantee working mobile menu toggle script only when page lacks shell.js and its own drawer toggle handler
+        has_shell_js = bool(re.search(r'studio-shared-shell-js|__STUDIO_SHARED_SHELL_INIT__|assets/js/shell\.js', html, flags=re.IGNORECASE))
         has_drawer = re.search(r'class=[\'"][^\'"]*(?:mobile-drawer|mobile-nav|mobile-menu)[^\'"]*[\'"]', html, flags=re.IGNORECASE)
         has_toggle = re.search(r'class=[\'"][^\'"]*(?:mobile-toggle|hamburger|menu-btn)[^\'"]*[\'"]', html, flags=re.IGNORECASE)
-        if (has_drawer or has_toggle) and "mobileNavScriptInitialized" not in html:
+        has_existing_toggle_js = has_shell_js or bool(re.search(r'mobileNavScriptInitialized|toggleDrawer|toggleMenu|mobileMenuBtn', html, flags=re.IGNORECASE))
+        if (has_drawer or has_toggle) and not has_existing_toggle_js:
             toggle_script = """<script>
 /* Mobile Drawer Toggle Auto-Initialization */
 (function() {
-  window.mobileNavScriptInitialized = true;
   document.addEventListener('DOMContentLoaded', function() {
+    if (window.mobileNavScriptInitialized || window.__STUDIO_SHARED_SHELL_INIT__) return;
+    window.mobileNavScriptInitialized = true;
     var toggles = document.querySelectorAll('.mobile-toggle, .hamburger, [data-mobile-menu], .menu-btn, button[aria-label*="menu" i]');
     var drawers = document.querySelectorAll('.mobile-drawer, .mobile-nav, .mobile-menu, [data-drawer]');
     toggles.forEach(function(btn) {
@@ -1854,16 +1991,39 @@ class StudioService:
             else "ARCHITECTURE EVALUATION AFTER PLANNING: Plan the sitemap, pages, and sections first from the user brief. Then evaluate whether the planned website actually needs a full-stack backend (database persistence, user authentication, CRUD dashboard, bookings DB, or e-commerce cart/checkout -> react-fastapi-postgresql) or is best as a fast Static site (HTML5, CSS3, JavaScript -> html-css-js)."
         )
 
-        # Pre-extract all facts and entities already supplied in the user's prompt
+        # Pre-extract all facts and structured capabilities supplied in the user's prompt
         extracted_facts = _extract_prompt_details(prompt)
         extracted_lines = [f"- {k.replace('_', ' ').title()}: {v}" for k, v in extracted_facts.items() if v]
         extracted_summary = "\n".join(extracted_lines) if extracted_lines else "None explicitly extracted; prompt asks for fresh structure."
+        low_prompt = prompt.lower()
+        capability_signals = [
+            label for label, kw_re in (
+                ("User Accounts / Auth", r"\b(?:login|signup|register|account|auth|dashboard|portal|member)\b"),
+                ("Database / CRUD Records", r"\b(?:crud|database|postgres|track|inventory|management|admin|crm|ats|cms)\b"),
+                ("Booking / Scheduling", r"\b(?:book|booking|appointment|reservation|schedule|calendar|slot)\b"),
+                ("Commerce / Pricing / Checkout", r"\b(?:shop|store|cart|checkout|payment|stripe|pricing|plan|tier|menu|order)\b"),
+                ("Lead Capture / Contact Forms", r"\b(?:contact|quote|estimate|inquiry|newsletter|subscribe|apply|career)\b"),
+                ("Portfolio / Visual Showcase", r"\b(?:portfolio|gallery|case stud|projects|work|showcase|photos)\b"),
+            )
+            if re.search(kw_re, low_prompt)
+        ]
+        capabilities_summary = ", ".join(capability_signals) if capability_signals else "Marketing & informational web presence"
+
+        explicit_pages = _extract_explicit_requested_pages(prompt)
+        explicit_pages_block = (
+            "\nEXPLICITLY REQUESTED PAGES FROM BRIEF (MANDATORY 1:1 — KEEP EVERY PAGE LISTED HERE; DO NOT DROP, MERGE, OR ADD EXTRA PAGES):\n"
+            + ", ".join(f"{p['name']} ({p['filename']})" for p in explicit_pages)
+            if explicit_pages else ""
+        )
 
         sitemap_guidance = (
             "SINGLE-PAGE SITE MAP: Return exactly one page named Home with filename index.html. Put every requested topic in a distinct scrolling section on that page. Internal navigation must use #section-id anchors only; do not create or link to about.html, projects.html, contact.html, or any other page file."
-            if page_structure == "single_page" else
-            "DYNAMIC MULTI-CATEGORY SITEMAP INSTRUCTIONS:\n- Tailor the pages directly to the specific industry in the user's prompt (1-8 pages total):\n  * Portfolio / CV / Personal: Home (index.html), About & Bio (about.html), Projects & Case Studies (projects.html), Skills & Tools (skills.html), Contact (contact.html)\n  * SaaS / Tech Product: Home (index.html), Features & Architecture (features.html), Pricing & Tiers (pricing.html), About / Docs (about.html), Contact / Demo (contact.html)\n  * E-Commerce / Store: Home (index.html), Shop Catalog (shop.html), Collections (collections.html), About Our Story (about.html), Contact & Help (contact.html)\n  * Restaurant / Cafe / Dining: Home (index.html), Food & Drink Menu (menu.html), About / Our Chef (about.html), Reservations & Location (contact.html)\n  * Agency / Consulting / Studio: Home (index.html), Services (services.html), Case Studies (work.html), Team (team.html), Contact & Quote (contact.html)\n  * Real Estate / Property: Home (index.html), Featured Listings (listings.html), Neighborhoods (neighborhoods.html), About Agents (about.html), Contact (contact.html)\n  * Healthcare / Medical / Clinic: Home (index.html), Treatments & Care (treatments.html), Specialists & Team (team.html), Book Appointment (contact.html)\n  * Residency / Hotel / Hospitality: Home (index.html), Rooms & Suites (rooms.html), Dining & Restaurant (dining.html), Amenities (amenities.html), Contact & Location (contact.html)\n  * Education / Academy / Courses: Home (index.html), Course Offerings (courses.html), Admissions & Pricing (admissions.html), Contact (contact.html)\n  * Fitness / Gym / Yoga / Studio: Home (index.html), Classes & Programs (classes.html), Membership & Pricing (pricing.html), Trainers (trainers.html), Contact (contact.html)\n- Preserve interior page filenames. For each page provide a page-specific outline and primary action."
-        )
+            if page_structure == "single_page" else (
+                "SITEMAP RULE: Generate Home (index.html) and ONLY the explicitly requested pages listed above, tailored to the brief."
+                if explicit_pages else
+                "DYNAMIC MULTI-CATEGORY SITEMAP INSTRUCTIONS:\n- Tailor the pages directly to the specific industry in the user's prompt (1-8 pages total):\n  * Portfolio / CV / Personal: Home (index.html), About & Bio (about.html), Projects & Case Studies (projects.html), Skills & Tools (skills.html), Contact (contact.html)\n  * SaaS / Tech Product: Home (index.html), Features & Architecture (features.html), Pricing & Tiers (pricing.html), About / Docs (about.html), Contact / Demo (contact.html)\n  * E-Commerce / Store: Home (index.html), Shop Catalog (shop.html), Collections (collections.html), About Our Story (about.html), Contact & Help (contact.html)\n  * Restaurant / Cafe / Dining: Home (index.html), Food & Drink Menu (menu.html), About / Our Chef (about.html), Reservations & Location (contact.html)\n  * Agency / Consulting / Studio: Home (index.html), Services (services.html), Case Studies (work.html), Team (team.html), Contact & Quote (contact.html)\n  * Real Estate / Property: Home (index.html), Featured Listings (listings.html), Neighborhoods (neighborhoods.html), About Agents (about.html), Contact (contact.html)\n  * Healthcare / Medical / Clinic: Home (index.html), Treatments & Care (treatments.html), Specialists & Team (team.html), Book Appointment (contact.html)\n  * Residency / Hotel / Hospitality: Home (index.html), Rooms & Suites (rooms.html), Dining & Restaurant (dining.html), Amenities (amenities.html), Contact & Location (contact.html)\n  * Education / Academy / Courses: Home (index.html), Course Offerings (courses.html), Admissions & Pricing (admissions.html), Contact (contact.html)\n  * Fitness / Gym / Yoga / Studio: Home (index.html), Classes & Programs (classes.html), Membership & Pricing (pricing.html), Trainers (trainers.html), Contact (contact.html)\n- Preserve interior page filenames. For each page provide a page-specific outline and primary action (as a short button label string, e.g. 'Get In Touch')."
+            )
+        ) + explicit_pages_block
 
         request = f"""Create a useful, detailed website plan for this user request.
 The user selected marketplace category: {category}
@@ -1885,7 +2045,16 @@ SOURCE OF TRUTH: Treat the complete user brief as requirements, not background. 
 ALREADY-EXTRACTED FACTS FROM USER PROMPT (CRITICAL — DO NOT ASK FOR THESE):
 {extracted_summary}
 
+DETECTED WORKFLOW & CAPABILITY SIGNALS:
+- {capabilities_summary}
+
 {sitemap_guidance}
+
+SECTION & DESIGN PLANNING STANDARDS:
+- Make each page's `purpose` concrete (what visitor action/story it resolves) and list 4 to 6 specific, domain-authentic `sections` per page (e.g., "Hero with Role Headline & Portfolio CTA", "Consulting Capabilities Matrix", NOT generic placeholders like "Section 1").
+- `primary_action` MUST be a concise CTA button label string (e.g. `"Explore Services"`, `"Get In Touch"`), NEVER an object or dictionary.
+- GROUNDED FACTS ONLY: Never propose sections requiring unverified timelines, founding years, milestones, awards, leadership bios/photos, client logos, or testimonials when none were supplied in the user brief; keep About/Company sections focused on verified mission, approach, and capabilities.
+- Include concrete `design_direction` (layout mood, color strategy, typography hierarchy, card/button interaction feel) AND an initial `design_system` token seed with hex colors fitting the industry (unless overridden later by the user).
 
 CRITICAL QUESTION ATOMICITY & ZERO-REDUNDANCY DIRECTIVES:
 1. NEVER ASK QUESTIONS FOR FACTS ALREADY EXTRACTED FROM THE USER PROMPT:
@@ -1902,28 +2071,47 @@ CRITICAL QUESTION ATOMICITY & ZERO-REDUNDANCY DIRECTIVES:
 DYNAMIC SEPARATE IMAGE UPLOADS:
 Provide 2 to 4 separate, atomic upload slots matching the specific business type (e.g. Profile photo for portfolio; Products for store; Property exterior & rooms for hotel; Signature dishes for restaurant; UI screenshots for SaaS).
 
-Return JSON only with keys: title, summary, architecture_type (single_page or multi_page), needs_fullstack (boolean: true only if database, auth, CRUD, payments, or dynamic server APIs are needed; false for static sites), recommended_stack ("react-fastapi-postgresql" if needs_fullstack is true else "html-css-js"), framework_reasoning (1-2 sentences explaining why Full-Stack or Static is best for this planned site), design_direction, preview ({{headline, subheadline, primary_action}}), pages (array of {{name, filename, purpose, required, sections, primary_action}}), questions (array of {{id, question, input_type, options, required, placeholder}}), image_uploads (array of {{role, label, hint, multiple}}), image_searches (array of {{query, purpose}}), and facts_to_confirm (array of strings)."""
+Return JSON only with keys: title, summary, architecture_type (single_page or multi_page), needs_fullstack (boolean: true only if database, auth, CRUD, payments, or dynamic server APIs are needed; false for static sites), recommended_stack ("react-fastapi-postgresql" if needs_fullstack is true else "html-css-js"), framework_reasoning (1-2 sentences explaining why Full-Stack or Static is best for this planned site), design_direction, design_system ({{primary, accent, surface, background, text, aesthetic_direction, typography}}), preview ({{headline, subheadline, primary_action}}), pages (array of {{name, filename, purpose, required, sections, primary_action}}), questions (array of {{id, question, input_type, options, required, placeholder}}), image_uploads (array of {{role, label, hint, multiple}}), image_searches (array of {{query, purpose}}), and facts_to_confirm (array of strings)."""
 
         raw = await ai_service._generate_content(
             request, response_mime_type="application/json", feature_name="planning_agent",
             preferred_provider="groq", provider_order_override=ANALYSIS_PROVIDER_ORDER,
-            request_timeout_seconds=60.0, max_local_model_attempts=1,
+            request_timeout_seconds=60.0, max_local_model_attempts=2,
         )
         try:
             data = _parse_json(raw)
+            if not isinstance(data.get("pages"), list) or not data.get("pages"):
+                raise ValueError("Planning JSON returned no pages")
         except Exception as e:
             logger.warning("Planning JSON parse failed: %s. Retrying planning with Gemini strict JSON...", e)
             try:
                 raw_retry = await ai_service._generate_content(
                     request, response_mime_type="application/json", feature_name="planning_agent",
-                    preferred_provider="gemini", provider_order_override=["gemini", "anthropic"],
-                    request_timeout_seconds=60.0, max_local_model_attempts=1,
+                    preferred_provider="gemini", provider_order_override=["gemini", "groq", "openrouter", "cline"],
+                    request_timeout_seconds=60.0, max_local_model_attempts=2,
                 )
                 data = _parse_json(raw_retry)
+                if not isinstance(data.get("pages"), list) or not data.get("pages"):
+                    raise ValueError("Gemini planning retry returned no pages")
             except Exception as e2:
                 logger.warning("Gemini planning retry also failed: %s. Generating structured fallback plan...", e2)
                 data = self._build_fallback_plan(prompt, category, genre, page_structure)
         data["extracted_facts"] = extracted_facts
+        data["capability_signals"] = capability_signals
+        if isinstance(data.get("design_system"), dict):
+            cleaned_ds = {}
+            for key in ("primary", "accent", "surface", "background", "text"):
+                val = str(data["design_system"].get(key) or "").strip()
+                if re.match(r"^#[0-9a-fA-F]{3,8}$", val):
+                    cleaned_ds[key] = val
+            for key in ("aesthetic_direction", "typography"):
+                val = str(data["design_system"].get(key) or "").strip()
+                if val:
+                    cleaned_ds[key] = val[:160]
+            if cleaned_ds:
+                data["design_system"] = cleaned_ds
+            else:
+                data.pop("design_system", None)
         pages = data.get("pages") if isinstance(data.get("pages"), list) else []
         normalized = []
         seen = set()
@@ -1935,21 +2123,47 @@ Return JSON only with keys: title, summary, architecture_type (single_page or mu
             if filename in seen:
                 filename = f"{filename[:-5]}-{i + 1}.html"
             seen.add(filename)
+            raw_pa = page.get("primary_action")
+            if isinstance(raw_pa, dict):
+                raw_pa = raw_pa.get("label") or raw_pa.get("text") or raw_pa.get("title") or raw_pa.get("cta") or f"Explore {name}"
             normalized.append({
                 "name": name,
                 "filename": filename,
                 "purpose": str(page.get("purpose") or "")[:500],
                 "required": filename == "index.html" or page.get("required") is True,
                 "sections": [
-                    (x.get("title") or x.get("name") or x.get("label") or x.get("heading") or str(x))[:100]
-                    if isinstance(x, dict) else str(x)[:100]
+                    (x.get("title") or x.get("name") or x.get("label") or x.get("heading") or str(x))[:150]
+                    if isinstance(x, dict) else str(x)[:150]
                     for x in (page.get("sections") or [])[:12]
                 ],
-                "primary_action": str(page.get("primary_action") or "")[:200],
+                "primary_action": str(raw_pa or f"Explore {name}")[:200],
             })
         if not normalized:
             raise ValueError("The Planning Agent could not produce a page plan. Please refine the brief and try again.")
         normalized = _ensure_home_page(normalized, prompt, genre)
+        if explicit_pages and page_structure == "multi_page":
+            # Keep every explicitly requested page 1:1 (prevent dropping or unasked additions)
+            norm_by_file = {p["filename"].lower(): p for p in normalized}
+            reconciled = []
+            for exp in explicit_pages:
+                ef = exp["filename"].lower()
+                if ef in norm_by_file:
+                    reconciled.append(norm_by_file[ef])
+                else:
+                    reconciled.append({
+                        "name": exp["name"],
+                        "filename": exp["filename"],
+                        "purpose": f"Dedicated {exp['name']} page delivering full domain details and structured sections for {data.get('title') or extracted_facts.get('name') or genre}.",
+                        "required": ef == "index.html",
+                        "sections": [
+                            f"{exp['name']} Overview Hero",
+                            f"Core {exp['name']} Showcase Grid",
+                            f"{exp['name']} Highlights & Benefits",
+                            "Call to Action",
+                        ],
+                        "primary_action": "Get In Touch" if ef == "contact.html" else f"Explore {exp['name']}",
+                    })
+            normalized = reconciled[:8]
         if profile == "construction" and page_structure == "multi_page":
             construction_pages = [
                 {"name": "Services", "filename": "services.html", "purpose": "Explain the company's verified construction services, customer types, and project process.", "required": False, "sections": ["Service categories", "Who each service is for", "Project process", "Request an estimate"], "primary_action": "Request an estimate"},
@@ -1986,7 +2200,13 @@ Return JSON only with keys: title, summary, architecture_type (single_page or mu
                 "sections": home_sections[split_at:] or ["Detailed overview", "Key information", "Next steps"],
                 "primary_action": "Continue the main visitor journey",
             })
-        data["pages"] = normalized
+        # Strip redundant header/footer chips from individual page cards because
+        # Navbar & Footer are planned as dedicated shared shell cards and embedded into every page.
+        data["pages"] = [
+            {**p, "sections": filter_redundant_shell_sections(p.get("sections") or [])}
+            for p in normalized
+        ]
+        data["shared_shell"] = default_shared_shell_plan(page_structure=page_structure)
         data["architecture_type"] = page_structure
         normalized_questions = []
         for index, question in enumerate(data.get("questions") if isinstance(data.get("questions"), list) else []):
@@ -2146,9 +2366,17 @@ Return JSON only with keys: title, summary, architecture_type (single_page or mu
             "subheadline": str(preview.get("subheadline") or data["summary"])[:240],
             "primary_action": str(raw_primary_action or "Explore")[:80],
         }
+        compact_plan_for_design = {
+            "title": data["title"],
+            "summary": data["summary"],
+            "architecture_type": data["architecture_type"],
+            "design_direction": data["design_direction"][:800],
+            "design_system_seed": data.get("design_system") or {},
+            "pages": [{"name": p["name"], "filename": p["filename"], "purpose": p["purpose"][:180]} for p in data["pages"]],
+        }
         design_prompt = f"""You are the UI Designer Agent. Create the visual direction the user will preview before approving the build.
-Brief: {prompt[:100000]}
-Plan: {json.dumps(data, ensure_ascii=False)[:9000]}
+Brief: {prompt[:4000]}
+Plan: {json.dumps(compact_plan_for_design, ensure_ascii=False)[:3500]}
 
 AESTHETIC ARCHETYPE DIRECTIVES (PHASE 9 PREMIUM VISUAL GENERATION):
 1. Premium Dark Luxe: Deep obsidian/charcoal canvas (#0B0D13, #0F1117), luminous text (#F8FAFC), controlled radial glow (rgba(99,102,241,0.18)), subtle glass borders (1px solid rgba(255,255,255,0.08)), ambient depth shadows.
@@ -2164,7 +2392,8 @@ Return JSON only: {{\"aesthetic_direction\":\"dark_luxe\" or \"clean_saas\",\"pr
             ))
         except Exception:
             raw_design = {}
-        data["design_system"] = _normalize_design_system(raw_design, category=category, genre=genre, prompt=prompt)
+        merged_design_input = {**(data.get("design_system") or {}), **(raw_design or {})}
+        data["design_system"] = _normalize_design_system(merged_design_input, category=category, genre=genre, prompt=prompt)
         # Choose framework and architecture AFTER planning using the planned pages, sections, and summary
         project_spec = requirement_analyzer.analyze_post_plan(
             prompt=prompt,
@@ -2257,8 +2486,18 @@ Return JSON only: {{\"aesthetic_direction\":\"dark_luxe\" or \"clean_saas\",\"pr
                 raise ValueError("Choose an active marketplace category.")
         await db.commit()  # Release the DB connection while agents work.
         selected_pages = []
+        shell_config = dict(plan.get("shared_shell")) if isinstance(plan.get("shared_shell"), dict) else None
         for page in plan.get("pages", []) if isinstance(plan.get("pages"), list) else []:
-            if not isinstance(page, dict) or (page.get("included") is False and page.get("required") is not True):
+            if not isinstance(page, dict):
+                continue
+            raw_fname = str(page.get("filename") or "").replace("\\", "/").lower().strip()
+            # Route shared Navbar/Footer partial entries into shell_config instead of generating standalone pages
+            if page.get("is_shared_partial") or raw_fname in {"partials/navbar.html", "partials/footer.html", "navbar.html", "footer.html"}:
+                shell_key = "footer" if "footer" in raw_fname or "footer" in str(page.get("name") or "").lower() else "navbar"
+                shell_config = dict(shell_config or default_shared_shell_plan(str(plan.get("architecture_type") or "multi_page")))
+                shell_config[shell_key] = {**page, "is_shared_partial": True}
+                continue
+            if page.get("included") is False and page.get("required") is not True:
                 continue
             selected_sections = page.get("selected_sections")
             normalized_page = dict(page)
@@ -2277,7 +2516,7 @@ Return JSON only: {{\"aesthetic_direction\":\"dark_luxe\" or \"clean_saas\",\"pr
                 section for page in selected_pages for section in page.get("sections", [])
             ))
             selected_pages = [{**home, "name": "Home", "filename": "index.html", "sections": all_sections[:12], "required": True}]
-        plan = {**plan, "pages": selected_pages}
+        plan = {**plan, "pages": selected_pages, "shared_shell": shell_config or default_shared_shell_plan(str(plan.get("architecture_type") or "multi_page"))}
         approved_build_prompt = str(build_prompt or "").strip()[:60000]
         if len(approved_build_prompt) < 100:
             raise ValueError("Review and save the complete build prompt before starting generation.")
@@ -2668,6 +2907,39 @@ Specify exact palette, typography, spacing, layout grid, components, responsive 
             # Generate all planned pages (up to 8) to create a comprehensive, multi-page experience
             page_list = plan.get("pages", [])[:8]
             skip_html_mirror = is_fullstack and bool(react_files)
+            local_package_assets = {asset_path for asset_path, _content in packaged_uploads}
+            shell_bundle: SharedShellBundle | None = None
+            shell_files: dict[str, str] = {}
+            shell_prompt_contract = ""
+            if not skip_html_mirror:
+                static_logo_assets = [
+                    {**item, "path": str(item.get("path") or "").lstrip("/")}
+                    for item in logo_assets
+                ]
+                shell_bundle = build_shared_shell(
+                    brand_name=brand_name,
+                    page_list=page_list,
+                    design_system=user_ds,
+                    answers=answers,
+                    plan=plan,
+                    content_dict=content_dict,
+                    manifest=manifest,
+                    logo_assets=static_logo_assets,
+                    available_assets=local_package_assets,
+                    shell_config=plan.get("shared_shell"),
+                )
+                shell_files = shell_bundle.as_files()
+                shell_prompt_contract = build_shell_prompt_contract(shell_bundle)
+                yield {
+                    "type": "page",
+                    "agent": AGENTS["frontend"],
+                    "status": "completed",
+                    "index": 0,
+                    "total": len(page_list),
+                    "name": "Shared Navbar & Footer",
+                    "filename": "partials/navbar.html",
+                    "detail": "Built shared Navbar & Footer partials (will be embedded into every generated page).",
+                }
             if not skip_html_mirror:
                 for index, page in enumerate(page_list):
                     page_name = str(page.get("name") or f"Page {index + 1}")
@@ -2694,7 +2966,15 @@ Specify exact palette, typography, spacing, layout grid, components, responsive 
                             f"    - <a href=\"{_filename(p.get('filename', ''), i, str(p.get('name') or f'Page {i+1}'))}\"{' class=\"active\" aria-current=\"page\"' if _filename(p.get('filename', ''), i, str(p.get('name') or f'Page {i+1}')) == filename else ''}>{p.get('name')}</a>"
                             for i, p in enumerate(page_list)
                         ])
-                        multipage_nav_mandate = f"""CRITICAL MULTI-PAGE NAVIGATION ARCHITECTURE MANDATE:
+                        if shell_bundle is not None:
+                            multipage_nav_mandate = f"""CRITICAL MULTI-PAGE LINKING MANDATE (SHARED SHELL ACTIVE):
+    - This is a MULTI-PAGE website consisting of {len(page_list)} separate physical HTML files:
+    {nav_links_preview}
+    - NAVBAR & FOOTER ARE ALREADY PROVIDED SEPARATELY: Emit `<!-- SITE_STUDIO_NAVBAR -->` right after `<body>` and `<!-- SITE_STUDIO_FOOTER -->` right before `</body>`. Do NOT hand-code `<header>`, `<aside class="mobile-drawer">`, or `<footer>`.
+    - RELATIVE LINKS ONLY IN PAGE BODY & CTAS: Connect every CTA button, card link, and teaser link inside `<main>` directly to the real sibling `.html` filename (e.g. href="services.html", href="contact.html"). NEVER use href="#services" or href="#" where a dedicated sibling page exists."""
+                            canonical_header_instruction = shell_prompt_contract
+                        else:
+                            multipage_nav_mandate = f"""CRITICAL MULTI-PAGE NAVIGATION ARCHITECTURE MANDATE:
     - This is a MULTI-PAGE website consisting of {len(page_list)} separate physical HTML files.
     - EVERY PAGE (INCLUDING {filename} and ESPECIALLY index.html!) MUST share the EXACT SAME navigation header and footer linking to all pages:
     {nav_links_preview}
@@ -2706,15 +2986,16 @@ Specify exact palette, typography, spacing, layout grid, components, responsive 
     - RESPONSIVE QA: At 320px wide, content and navigation must fit without horizontal scrolling; all menu links must remain visible, readable, and tappable.
     - CONSISTENT BRAND LOGO: Use the exact same brand logo markup and text `<a href="index.html" class="brand-logo">...</a>` across all pages.
     - PRIMARY CTAS: Connect all major CTA buttons (e.g., "Book Your Stay", "Explore Rooms", "Reserve a Table", "Get in Touch") to their corresponding .html page, NEVER an unlinked # anchor."""
-
-                        if index > 0 and "index.html" in pages:
-                            idx_html = pages["index.html"]
-                            h_m = re.search(r'(<header\b[^>]*>.*?</header\s*>)', idx_html, flags=re.IGNORECASE | re.DOTALL)
-                            f_m = re.search(r'(<footer\b[^>]*>.*?</footer\s*>)', idx_html, flags=re.IGNORECASE | re.DOTALL)
-                            if h_m:
-                                canonical_header_instruction += f"\nCANONICAL HEADER TO REUSE EXACTLY (DO NOT INVENT A DIFFERENT NAV STRUCTURE; ONLY ACTIVATE {filename}):\n{h_m.group(1)[:3000]}\n"
-                            if f_m:
-                                canonical_header_instruction += f"\nCANONICAL FOOTER TO REUSE EXACTLY:\n{f_m.group(1)[:3000]}\n"
+                            if index > 0 and "index.html" in pages:
+                                idx_html = pages["index.html"]
+                                h_m = re.search(r'(<header\b[^>]*>.*?</header\s*>)', idx_html, flags=re.IGNORECASE | re.DOTALL)
+                                f_m = re.search(r'(<footer\b[^>]*>.*?</footer\s*>)', idx_html, flags=re.IGNORECASE | re.DOTALL)
+                                if h_m:
+                                    canonical_header_instruction += f"\nCANONICAL HEADER TO REUSE EXACTLY (DO NOT INVENT A DIFFERENT NAV STRUCTURE; ONLY ACTIVATE {filename}):\n{h_m.group(1)[:3000]}\n"
+                                if f_m:
+                                    canonical_header_instruction += f"\nCANONICAL FOOTER TO REUSE EXACTLY:\n{f_m.group(1)[:3000]}\n"
+                    elif shell_bundle is not None:
+                        canonical_header_instruction = shell_prompt_contract
 
                     page_keywords = set(re.split(r"[^a-z0-9]+", f"{page_name} {filename} {' '.join(page.get('sections', []))}".lower()))
                     page_keywords = {w for w in page_keywords if len(w) >= 3 and w not in {"page", "the", "and", "for", "with", "html", "section"}}
@@ -2880,12 +3161,12 @@ Specify exact palette, typography, spacing, layout grid, components, responsive 
       * You MUST make this page 100% responsive and all-device friendly (mobile phones 320px-480px, tablets 768px-1024px, laptops, and wide desktops).
       * Always include `<meta name="viewport" content="width=device-width, initial-scale=1.0">` in the `<head>`.
       * Ensure zero horizontal scrolling (`overflow-x: hidden` on body).
-      * On mobile (@media max-width: 768px), navigation links must collapse into a mobile hamburger menu drawer with a working toggle script.
       * All multi-column grids and card collections must collapse to 1 column on screens under 768px.
       * All touch targets (buttons, links, form inputs) must have a minimum tap height of 44px.
+      * The shared navbar/mobile drawer/footer are injected automatically from `partials/navbar.html`, `partials/footer.html`, `assets/css/shell.css`, and `assets/js/shell.js`. Emit `<!-- SITE_STUDIO_NAVBAR -->` and `<!-- SITE_STUDIO_FOOTER -->` and focus on `<main id="main-content">`.
     {STUDIO_CLINERULES}
     {identity_fidelity_note}
-    Output a full standalone HTML document for {filename}, with semantic markup, page-specific content, responsive inline CSS, and working browser-side interactions. Include complete head, body, style, and script blocks as needed; never return browser-default unstyled HTML. Use the UI Designer system as a concrete specification, and keep the same header, navigation, footer, typography, and design tokens used by the other generated pages. Build a clear visual hierarchy with deliberate whitespace, strong editorial composition, and restrained detail; use varied layouts instead of repeated card grids. Keep the page polished but concise enough to finish as valid HTML. Include SEO title/description, social metadata, clear relative navigation links using the supplied page filenames, descriptive image alt text, visible focus, keyboard access, and prefers-reduced-motion. Implement a cohesive visible motion system: staggered hero text/media entrance, scroll-triggered section reveals, image reveals, and refined hover/focus/active navigation transitions. Prefer CSS keyframes/transitions and a small IntersectionObserver; avoid heavy animation libraries, excessive parallax, or effects that delay reading. All motion must honor prefers-reduced-motion. Make visible controls work in the browser or label them as demo-only; never invent testimonials, stats, credentials, prices, or success states. Forms must say when they are demo-only. Use supplied direct image URLs in relevant visual sections; preserve stock photo credits. Never use a Google search/results URL as an image source. Do not load frameworks, CDNs, tracking, or server APIs. Return HTML only, including the closing </body> and </html> tags."""
+    Output a full standalone HTML document for {filename}, with semantic markup, page-specific `<main id="main-content">` content, responsive inline CSS (never overriding `.ss-*` or global header/footer/h4/p colors), and working browser-side interactions. Include complete head, body, style, and script blocks as needed; never return browser-default unstyled HTML. Build a clear visual hierarchy with deliberate whitespace, strong editorial composition, and restrained detail; use varied layouts instead of repeated card grids. Keep the page polished but concise enough to finish as valid HTML. Include SEO title/description, social metadata, clear relative links using the supplied page filenames, descriptive image alt text, visible focus, keyboard access, and prefers-reduced-motion. Implement a cohesive visible motion system: staggered hero text/media entrance, scroll-triggered section reveals, image reveals, and refined hover/focus transitions. Prefer CSS keyframes/transitions and a small IntersectionObserver; avoid heavy animation libraries, excessive parallax, or effects that delay reading. All motion must honor prefers-reduced-motion. Make visible controls work in the browser or label them as demo-only; never invent testimonials, stats, credentials, prices, or success states; never use `alert(...)` as a fake form handler. Forms must say when they are demo-only. Use supplied direct image URLs in relevant visual sections; preserve stock photo credits. Never use a Google search/results URL as an image source. Do not load frameworks, CDNs, tracking, or server APIs. Return HTML only, including the closing </body> and </html> tags."""
                     recovery_prompt = f"""The previous page response was incomplete. Regenerate a complete, concise standalone HTML document for {filename}; do not explain or continue with fragments.
     Category: {category_name} | Genre: {genre} | Page: {page_name} ({filename})
     {owner_answers_mandate}
@@ -2991,7 +3272,7 @@ Return JSON: {{\"summary\":\"...\",\"repair_pages\":[\"filename\"],\"findings\":
                 for filename in seo_repair_names:
                     issues = [f for f in seo.get("findings", []) if isinstance(f, dict) and f.get("page") == filename]
                     yield {"type": "page", "status": "repairing", "filename": filename, "name": filename[:-5].replace("-", " ").title()}
-                    repair_prompt = f"You are the Frontend Dev Agent applying the SEO & A11y Agent's review. Repair only these issues while preserving ALL user-uploaded <img> assets, exact owner slogan/services/email, and CSS/JS animations. Return the complete corrected HTML document only.\n{owner_answers_global}\n{image_context[:4000]}\nIssues: {json.dumps(issues, ensure_ascii=False)[:3000]}\nHTML:\n{pages[filename][:28000]}"
+                    repair_prompt = f"You are the Frontend Dev Agent applying the SEO & A11y Agent's review. Repair only these issues while preserving ALL user-uploaded <img> assets, exact owner slogan/services/email, shell markers, and CSS/JS animations. Return the complete corrected HTML document only.\n{owner_answers_global}\n{shell_prompt_contract}\n{image_context[:4000]}\nIssues: {json.dumps(issues, ensure_ascii=False)[:3000]}\nHTML:\n{pages[filename][:28000]}"
                     try:
                         repaired = _clean_html(await ai_service._generate_content(
                             repair_prompt + "\n" + STUDIO_CLINERULES, response_mime_type="text/plain",
@@ -3001,6 +3282,8 @@ Return JSON: {{\"summary\":\"...\",\"repair_pages\":[\"filename\"],\"findings\":
                         ))
                         if "</html>" in repaired.lower() and len(repaired) >= max(1200, int(len(pages[filename]) * 0.75)):
                             pages[filename] = repaired
+                        else:
+                            logger.warning("SEO repair for %s returned incomplete output; keeping prior HTML.", filename)
                     except Exception as exc:
                         logger.warning("SEO repair skipped for %s due to AI error: %s", filename, exc)
             else:
@@ -3091,7 +3374,7 @@ Files: {json.dumps({k: (v if len(v) <= 6000 else f"{v[:3800]}\n<!-- ... [interio
                         page_issues.append({"severity": "critical", "finding": "Missing mobile viewport meta tag. Add <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\"> inside <head> so the page supports mobile devices."})
                     if not re.search(r"<style\b|rel=[\"']stylesheet[\"']", pages[filename], re.IGNORECASE):
                         page_issues.append({"severity": "critical", "finding": "The page has no stylesheet. Add a complete, responsive visual design with intentional layout, typography, spacing and component styles."})
-                    repair_prompt = f"You are the Frontend Dev Agent. Repair only the listed audit issues in this complete HTML file while preserving ALL user-uploaded <img> assets, exact owner slogan/services/email, and animations. Return the full corrected HTML document only. Original brief: {prompt[:100000]}.\n{owner_answers_global}\n{image_context[:4000]}\nApproved page plan: {json.dumps(next((p for p in page_list if p.get('filename') == filename), {}), ensure_ascii=False)[:1500]}. Sitemap: {json.dumps(page_list, ensure_ascii=False)[:2500]}. Issues: {json.dumps(page_issues, ensure_ascii=False)[:3000]}\nHTML:\n{pages[filename][:28000]}"
+                    repair_prompt = f"You are the Frontend Dev Agent. Repair only the listed audit issues in this complete HTML file while preserving ALL user-uploaded <img> assets, exact owner slogan/services/email, shell markers, and animations. Return the full corrected HTML document only. Original brief: {prompt[:100000]}.\n{owner_answers_global}\n{shell_prompt_contract}\n{image_context[:4000]}\nApproved page plan: {json.dumps(next((p for p in page_list if p.get('filename') == filename), {}), ensure_ascii=False)[:1500]}. Sitemap: {json.dumps(page_list, ensure_ascii=False)[:2500]}. Issues: {json.dumps(page_issues, ensure_ascii=False)[:3000]}\nHTML:\n{pages[filename][:28000]}"
                     try:
                         repaired = _clean_html(await ai_service._generate_content(
                             repair_prompt + "\n" + STUDIO_CLINERULES, response_mime_type="text/plain",
@@ -3101,6 +3384,8 @@ Files: {json.dumps({k: (v if len(v) <= 6000 else f"{v[:3800]}\n<!-- ... [interio
                         ))
                         if "</html>" in repaired.lower() and len(repaired) >= max(1200, int(len(pages[filename]) * 0.75)):
                             pages[filename] = repaired
+                        else:
+                            logger.warning("Audit repair for %s returned incomplete output; keeping prior HTML.", filename)
                     except Exception as exc:
                         logger.warning("Audit repair skipped for %s due to AI error: %s", filename, exc)
 
@@ -3135,7 +3420,14 @@ Files: {json.dumps({k: (v if len(v) <= 6000 else f"{v[:3800]}\n<!-- ... [interio
                     for asset_url, asset_path in local_asset_paths.items():
                         html = html.replace(asset_url, asset_path)
                     pages[filename] = html
-                pages = _enforce_multipage_navigation(pages, page_list, answers)
+
+                # Inject the canonical separate Navbar, Mobile Drawer, Footer, CSS & JS FIRST
+                if shell_bundle is not None:
+                    pages = inject_shared_shell_into_pages(
+                        pages, shell_bundle, available_assets=local_package_assets
+                    )
+                else:
+                    pages = _enforce_multipage_navigation(pages, page_list, answers)
 
                 # Self-healing deterministic layout, tag, and navigation normalization
                 pages, norm_repairs = normalize_multi_page_navigation(pages)
@@ -3146,21 +3438,21 @@ Files: {json.dumps({k: (v if len(v) <= 6000 else f"{v[:3800]}\n<!-- ... [interio
 
                 # Comprehensive deterministic quality & link audit (auto-persists learnings to agent_memory)
                 planned_fnames = [_filename(p.get("filename", ""), i, str(p.get("name") or f"Page {i+1}")) for i, p in enumerate(page_list)]
-                comp_audit = run_comprehensive_audit(pages, planned_fnames)
+                comp_audit = run_comprehensive_audit(pages, planned_fnames, strict_shell=True)
                 audit["comprehensive_audit"] = comp_audit
                 if comp_audit.get("findings"):
                     audit.setdefault("findings", []).extend([
                         {"severity": f.get("severity", "warning"), "page": f.get("file", "package"), "finding": f.get("message", "")}
                         for f in comp_audit["findings"]
                     ])
-                local_package_assets = {asset_path for asset_path, _content in packaged_uploads}
-                reference_issues = _site_reference_issues(pages, local_package_assets)
+                reference_issues = _site_reference_issues(pages, local_package_assets | set(shell_files))
                 for filename, issues in list(reference_issues.items())[:4]:
                     yield {"type": "page", "status": "repairing", "filename": filename, "name": filename[:-5].replace("-", " ").title()}
-                    reference_repair_prompt = f"""You are the Frontend Dev Agent fixing deterministic package checks. Repair only the listed missing internal files or fragment targets. Preserve the approved design and all working content. Return the complete HTML document only. Do not point to external search results or invent new pages or anchors.
+                    reference_repair_prompt = f"""You are the Frontend Dev Agent fixing deterministic package checks. Repair only the listed missing internal files or fragment targets. Preserve the approved design, shell markers, and all working content. Return the complete HTML document only. Do not point to external search results or invent new pages or anchors.
 Filename: {filename}
-Existing package files: {json.dumps(sorted(set(pages) | local_package_assets), ensure_ascii=False)}
+Existing package files: {json.dumps(sorted(set(pages) | local_package_assets | set(shell_files)), ensure_ascii=False)}
 Issues: {json.dumps(issues, ensure_ascii=False)}
+{shell_prompt_contract}
 HTML:
 {pages[filename][:24000]}
 {STUDIO_CLINERULES}"""
@@ -3183,7 +3475,7 @@ HTML:
                     seo_title = copy_for_page.get("seo_title") or f"{filename.rsplit('.', 1)[0].title()} | {brand_name}"
                     seo_desc = copy_for_page.get("seo_description") or f"Official website of {brand_name}. High quality creative work and responsive digital experiences."
                     pages[filename] = inject_seo_and_social_tags(html, filename, seo_title, seo_desc, brand_name, og_img)
-                pages = _enforce_multipage_navigation(pages, page_list, answers)
+
                 pages = _ensure_uploaded_assets_and_owner_copy(
                     pages=pages,
                     packaged_uploads=packaged_uploads,
@@ -3193,23 +3485,56 @@ HTML:
                     plan=plan,
                     brand_name=brand_name,
                 )
+
+                # Re-apply deterministic shell AFTER all AI repairs & copy passes,
+                # guaranteeing 100% identical navbar/drawer/footer + intact CSS cascade order.
+                if shell_bundle is not None:
+                    pages = inject_shared_shell_into_pages(
+                        pages, shell_bundle, available_assets=local_package_assets
+                    )
+                else:
+                    pages = _enforce_multipage_navigation(pages, page_list, answers)
+                pages = {
+                    fname: heal_common_static_html_bugs(doc, available_assets=local_package_assets)
+                    for fname, doc in pages.items()
+                }
+
                 pages, generated_assets = _split_inline_assets(pages)
-                reference_issues = _site_reference_issues(pages, local_package_assets | set(generated_assets))
+                all_static_assets = local_package_assets | set(generated_assets) | set(shell_files)
+                all_css_files = {
+                    p: c for p, c in {**generated_assets, **shell_files}.items() if p.lower().endswith(".css")
+                }
+                reference_issues = _site_reference_issues(pages, all_static_assets)
                 if reference_issues:
                     audit["deterministic_reference_issues"] = reference_issues
                     logger.warning("Generated site contains minor unresolved internal references: %s. Preserving project files.", reference_issues)
-                final_comp_audit = run_comprehensive_audit(pages, planned_fnames)
+                final_comp_audit = run_comprehensive_audit(
+                    pages,
+                    planned_fnames,
+                    asset_paths=all_static_assets,
+                    css_files=all_css_files,
+                    strict_shell=True,
+                )
                 audit["comprehensive_audit"] = final_comp_audit
-                blocking_findings = [f for f in audit.get("findings", []) if isinstance(f, dict) and f.get("severity") == "critical"]
-                audit["passed"] = final_comp_audit.get("status") == "passed" and not reference_issues and not blocking_findings
+                blocking_findings = [
+                    f for f in audit.get("findings", [])
+                    if isinstance(f, dict) and f.get("severity") in {"critical", "high"}
+                ]
+                audit["passed"] = (
+                    final_comp_audit.get("status") == "passed"
+                    and not reference_issues
+                    and not blocking_findings
+                )
                 audit["summary"] = (
-                    "Final deterministic checks passed after packaging transforms."
+                    "Final deterministic checks passed (shell parity, CSS integrity, links, and assets verified)."
                     if audit["passed"] else
-                    f"Final checks found issues requiring attention (HTML findings: {final_comp_audit.get('total_findings', 0)}, unresolved references: {sum(map(len, reference_issues.values()))}, critical review findings: {len(blocking_findings)})."
+                    f"Final checks found issues requiring attention (HTML/CSS findings: {final_comp_audit.get('total_findings', 0)}, unresolved references: {sum(map(len, reference_issues.values()))}, blocking review findings: {len(blocking_findings)})."
                 )
                 yield status("testing", "completed", str(audit["summary"])[:250])
             else:
                 generated_assets = {}
+                all_static_assets = set()
+                all_css_files = {}
                 yield status("testing", "completed", str(audit.get("summary") or "Full-stack framework audit complete.")[:250])
             site_content = {
                 "title": str(plan.get("title") or genre)[:255],
@@ -3240,6 +3565,8 @@ HTML:
                     pages=pages,
                     backend_files=backend_files,
                     react_files=react_files,
+                    asset_paths=(all_static_assets if pages else None),
+                    css_files=(all_css_files if pages else None),
                 )
                 yield status("release_audit", "completed" if release_report.get("passed") else "failed", release_report.get("summary") or "Pre-package release audit complete.")
             except Exception as exc_ra:
@@ -3255,8 +3582,14 @@ HTML:
                     + json.dumps(findings, ensure_ascii=False)[:1500]
                 )
             if pages:
-                final_pages = run_comprehensive_audit(pages, planned_fnames)
-                final_refs = _site_reference_issues(pages, {p for p, _ in packaged_uploads} | set(generated_assets))
+                final_pages = run_comprehensive_audit(
+                    pages,
+                    planned_fnames,
+                    asset_paths=all_static_assets,
+                    css_files=all_css_files,
+                    strict_shell=True,
+                )
+                final_refs = _site_reference_issues(pages, all_static_assets)
                 if final_pages.get("status") != "passed" or final_refs:
                     validation_warnings.append(
                         "Final page validation found issues; generated source will still be packaged "
@@ -3366,7 +3699,7 @@ Audit: {json.dumps(audit, ensure_ascii=False)[:2000]}"""
             if skip_html_mirror:
                 readme += "\n\n## Source structure\n\n- `frontend/`: Full-stack React/Vue/Angular application with separate CSS stylesheets (`src/index.css`, `src/styles/`).\n- `backend/`: FastAPI + PostgreSQL REST API.\n- `docker-compose.yml`: One-command local full-stack orchestration.\n- `data/site-content.json`: Site title, page lineup, and design direction.\n"
             else:
-                readme += "\n\n## Source structure\n\n- HTML pages live at the package root.\n- Page styles are separated into `assets/css/`.\n- Browser interaction code, when generated, is separated into `assets/js/`.\n- `data/site-content.json` contains the site title, page lineup, and design direction.\n"
+                readme += "\n\n## Source structure\n\n- HTML pages live at the package root.\n- Shared default Navbar & Footer source partials live in `partials/navbar.html` and `partials/footer.html`, styled by `assets/css/shell.css` and driven by `assets/js/shell.js` (deterministically injected into every page so offline `file://` preview and SEO work with zero flash).\n- Page styles are separated into `assets/css/`.\n- Browser interaction code, when generated, is separated into `assets/js/`.\n- `data/site-content.json` contains the site title, page lineup, and design direction.\n"
             readme += "\n\n## Before public launch\n\nReview studio-plan.json test_audit and resolve every validation warning. Configure the production domain and regenerate sitemap.xml/robots.txt, server-side mail credentials and recipient, allowed CORS origins, database persistence/backups, and payment secrets where applicable. Test every approved page and form on desktop and mobile; source verification does not certify deployment configuration. Never expose backend secrets in frontend environment variables.\n"
             generated_clinerules = str(package_data.get("clinerules") or "")[:6000]
             clinerules = f"{STUDIO_CLINERULES}\n\n## Project-specific instructions\n{generated_clinerules}"[:9000]
@@ -3386,6 +3719,8 @@ Audit: {json.dumps(audit, ensure_ascii=False)[:2000]}"""
                     bundle.writestr(filename, packaged_html)
                 for asset_path, content in generated_assets.items():
                     bundle.writestr(asset_path, content)
+                for shell_path, shell_content in shell_files.items():
+                    bundle.writestr(shell_path, shell_content)
                 for asset_path, content in packaged_uploads:
                     bundle.writestr(f"frontend/public/{asset_path}" if react_files else asset_path, content)
                 # Full-stack: pack backend files
@@ -3555,26 +3890,48 @@ Audit: {json.dumps(audit, ensure_ascii=False)[:2000]}"""
 
 
     def _build_fallback_plan(self, prompt: str, category: str, genre: str, page_structure: str) -> dict[str, Any]:
-        """Generate a guaranteed-valid fallback plan if LLM JSON parsing fails."""
-        clean_name = "Navin Bharath" if "navin" in prompt.lower() else (genre or category or "Website")
+        """Generate a guaranteed-valid fallback plan honoring extracted entities and requested pages if LLM JSON fails."""
+        facts = _extract_prompt_details(prompt)
+        clean_name = facts.get("name") or (genre or category or "Studio Brand").title()
+        explicit_pages = _extract_explicit_requested_pages(prompt)
 
-        import re
         is_hospitality = bool(re.search(r"residency|hotel|resort|lodge|inn|motel|stay|hospitality", f"{genre} {category} {prompt}", re.IGNORECASE))
-        if is_hospitality and page_structure == "multi_page":
+        if explicit_pages and page_structure == "multi_page":
             pages = [
-                {"name": "Home", "filename": "index.html", "purpose": f"Grand welcome homepage for {clean_name} showcasing property, amenities, and booking", "required": True, "sections": ["Hero & Welcome", "Featured Rooms Showcase", "Key Amenities", "Guest Reviews", "WhatsApp Direct Booking"], "primary_action": "Book a Room"},
+                {
+                    "name": ep["name"],
+                    "filename": ep["filename"],
+                    "purpose": (
+                        f"Gateway homepage for {clean_name} highlighting core offerings and links to interior pages"
+                        if ep["filename"] == "index.html"
+                        else f"Dedicated {ep['name']} page for {clean_name} tailored to the user brief"
+                    ),
+                    "required": ep["filename"] == "index.html" or ep["filename"] == "contact.html",
+                    "sections": [
+                        f"{ep['name']} Hero Banner",
+                        f"{ep['name']} Core Details & Offerings",
+                        "Key Highlights",
+                        "Call to Action",
+                    ],
+                    "primary_action": "Get In Touch" if ep["filename"] == "contact.html" else f"Explore {ep['name']}",
+                }
+                for ep in explicit_pages[:8]
+            ]
+        elif is_hospitality and page_structure == "multi_page":
+            pages = [
+                {"name": "Home", "filename": "index.html", "purpose": f"Grand welcome homepage for {clean_name} showcasing property, amenities, and booking", "required": True, "sections": ["Hero & Welcome", "Featured Rooms Showcase", "Key Amenities", "WhatsApp Direct Booking"], "primary_action": "Book a Room"},
                 {"name": "Rooms & Suites", "filename": "rooms.html", "purpose": "Complete accommodation catalog with rates, photos, and specs", "required": True, "sections": ["Deluxe Rooms", "Standard Rooms", "Suites", "Room Amenities", "Direct Reservation CTA"], "primary_action": "Reserve Room"},
-                {"name": "Dining & Restaurant", "filename": "dining.html", "purpose": "In-house dining, South & North Indian dishes, breakfast, and refreshments", "required": False, "sections": ["Dining Space & Ambience", "Breakfast & Meals", "Beverages & Snacks", "Room Service Dining"], "primary_action": "View Offerings"},
-                {"name": "Amenities & Facilities", "filename": "amenities.html", "purpose": "Residency services including 24/7 reception, Wi-Fi, and parking", "required": False, "sections": ["24/7 Front Desk", "High-Speed Wi-Fi", "Parking & Security", "Housekeeping"], "primary_action": "Explore Facilities"},
-                {"name": "Contact & Location", "filename": "contact.html", "purpose": "Location map, address, timings, and 1-click WhatsApp/Call reservation", "required": True, "sections": ["Address & Map", "Timings & Policies", "Direct Reach (WhatsApp & Call)", "Reservation Request Form"], "primary_action": "Send Message"},
+                {"name": "Dining & Restaurant", "filename": "dining.html", "purpose": "In-house dining, breakfast, and refreshments", "required": False, "sections": ["Dining Space & Ambience", "Breakfast & Meals", "Beverages & Snacks", "Room Service Dining"], "primary_action": "View Offerings"},
+                {"name": "Amenities & Facilities", "filename": "amenities.html", "purpose": "Property facilities including reception, Wi-Fi, and parking", "required": False, "sections": ["Front Desk", "Wi-Fi", "Parking & Security", "Housekeeping"], "primary_action": "Explore Facilities"},
+                {"name": "Contact & Location", "filename": "contact.html", "purpose": "Location map, address, timings, and 1-click reservation inquiry", "required": True, "sections": ["Address & Map", "Timings & Policies", "Direct Reach", "Reservation Request Form"], "primary_action": "Send Message"},
             ]
         else:
-            pages = [{"name": "Home", "filename": "index.html", "purpose": f"Main homepage for {clean_name}", "required": True, "sections": ["Hero & Introduction", "Key Offerings & Skills", "Featured Experience", "Contact & Connect"], "primary_action": "Contact Me"}]
+            pages = [{"name": "Home", "filename": "index.html", "purpose": f"Main homepage for {clean_name}", "required": True, "sections": ["Hero & Introduction", "Key Offerings", "Featured Work & Overview", "Contact & Next Steps"], "primary_action": "Get In Touch"}]
             if page_structure == "multi_page":
                 pages.extend([
-                    {"name": "About", "filename": "about.html", "purpose": "Background, philosophy, and history", "required": False, "sections": ["Bio", "Background", "Mission"], "primary_action": "Read more"},
-                    {"name": "Services", "filename": "services.html", "purpose": "Services and capabilities", "required": False, "sections": ["Capabilities", "Case studies"], "primary_action": "Inquire"},
-                    {"name": "Contact", "filename": "contact.html", "purpose": "Contact form and reach options", "required": True, "sections": ["Direct reach", "Contact form"], "primary_action": "Send Message"},
+                    {"name": "About", "filename": "about.html", "purpose": f"Overview, mission, and focus areas of {clean_name}", "required": False, "sections": ["Introduction", "Core Focus", "Capabilities"], "primary_action": "Learn More"},
+                    {"name": "Services", "filename": "services.html", "purpose": f"Detailed services and offerings from {clean_name}", "required": False, "sections": ["Capabilities", "Process Overview"], "primary_action": "Get Started"},
+                    {"name": "Contact", "filename": "contact.html", "purpose": "Contact form and direct reach options", "required": True, "sections": ["Direct Reach", "Contact Form"], "primary_action": "Send Message"},
                 ])
 
         questions = [
@@ -3595,7 +3952,11 @@ Audit: {json.dumps(audit, ensure_ascii=False)[:2000]}"""
                 "subheadline": f"Professional {genre or category} experience.",
                 "primary_action": "Get In Touch",
             },
-            "pages": pages,
+            "pages": [
+                {**p, "sections": filter_redundant_shell_sections(p.get("sections") or [])}
+                for p in pages
+            ],
+            "shared_shell": default_shared_shell_plan(page_structure=page_structure),
             "questions": questions,
             "image_uploads": [
                 {"role": "portrait", "label": "Profile / Portrait Photo", "hint": "Upload your portrait photo (saved as assets/profile-photo.png)", "multiple": False},

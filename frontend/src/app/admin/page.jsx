@@ -7,7 +7,7 @@
 export const dynamic = "force-dynamic";
 
 import { useState, useEffect } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import "./Page.css";
 import { useAppAuth } from "@/lib/auth";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -43,8 +43,10 @@ import {
   CheckCircle2,
   XCircle,
   Lock,
+  Terminal,
 } from "lucide-react";
 import Navbar from "@/components/layout/Navbar";
+import SystemLogsPanel from "@/components/admin/SystemLogsPanel";
 import { api } from "@/lib/api";
 import { cn, formatPrice } from "@/lib/utils";
 import "./Page.css";
@@ -375,7 +377,8 @@ function AdminPanel() {
           {/* Admin Tab Controls */}
           <div className="admin-tab-group">
             {[
-              { id: "metrics", label: "Metrics & Logs", icon: TrendingUp },
+              { id: "metrics", label: "Metrics & Health", icon: TrendingUp },
+              { id: "logs", label: "Logs", icon: Terminal },
               { id: "profitability", label: "Profitability & Economics", icon: Activity },
               { id: "payments", label: "Payments & Revenue", icon: CreditCard },
               { id: "users", label: "Users & Usage", icon: Users },
@@ -433,12 +436,20 @@ function AdminPanel() {
                       <h3 className="font-bold text-base mb-1">Platform Infrastructure Health</h3>
                       <p className="text-sm text-muted-foreground">Real-time core services cluster & storage monitor.</p>
                     </div>
-                    <span className={cn(
-                      "px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider",
-                      healthData?.status === "HEALTHY" ? "bg-green-500/10 text-green-400 border border-green-500/20" : "bg-amber-500/10 text-amber-400 border border-amber-500/20"
-                    )}>
-                      {healthData?.status || "HEALTHY"}
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <Link
+                        to="/admin/logs"
+                        className="px-3 py-1.5 rounded-lg text-xs font-semibold border border-border/60 hover:bg-muted/60 inline-flex items-center gap-1.5"
+                      >
+                        <Terminal className="w-3.5 h-3.5" /> View All Logs
+                      </Link>
+                      <span className={cn(
+                        "px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider",
+                        healthData?.status === "HEALTHY" ? "bg-green-500/10 text-green-400 border border-green-500/20" : "bg-amber-500/10 text-amber-400 border border-amber-500/20"
+                      )}>
+                        {healthData?.status || "HEALTHY"}
+                      </span>
+                    </div>
                   </div>
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
                     {[
@@ -457,6 +468,11 @@ function AdminPanel() {
                   </div>
                 </div>
               </div>
+            )}
+
+            {/* SYSTEM LOGS */}
+            {activeTab === "logs" && (
+              <SystemLogsPanel authToken={authToken} />
             )}
 
             {/* PAYMENTS & REVENUE (RAZORPAY MONITOR) */}
