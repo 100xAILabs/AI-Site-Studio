@@ -4,7 +4,7 @@ import re
 from typing import Any, Optional
 
 from .agent_memory import agent_memory
-from .shared_shell import inspect_css_integrity, inspect_html_quality
+from .shared_shell import inspect_css_integrity, inspect_html_quality, inspect_js_quality
 
 logger = logging.getLogger(__name__)
 
@@ -550,17 +550,25 @@ def normalize_multi_page_navigation(
                 "#contact": "contact.html",
             }
 
+            # Collect anchors actually declared on this page so valid same-page links
+            # (e.g. careers.html -> #openings) are NOT rewritten to index.html#openings.
+            local_ids = {
+                aid.lower()
+                for aid in re.findall(r'\b(?:id|name)\s*=\s*[\'"]([^\'"]+)[\'"]', html, flags=re.IGNORECASE)
+            }
+
             def _normalize_nav_link(m: re.Match) -> str:
                 full_tag = m.group(0)
                 href = m.group(1)
+                frag = href.lstrip("#").lower()
 
                 # Check if hash points directly to an existing sibling page
                 target_page = section_to_page.get(href.lower())
                 if target_page and target_page in available_html_pages:
                     return full_tag.replace(href, target_page)
 
-                # On secondary pages, prefix homepage section hashes with index.html
-                if not is_index_page and href.startswith("#"):
+                # Keep valid same-page section anchors intact on secondary pages!
+                if not is_index_page and href.startswith("#") and frag and frag not in local_ids:
                     return full_tag.replace(href, f"index.html{href}")
 
                 return full_tag
@@ -658,6 +666,7 @@ def run_comprehensive_audit(
     *,
     asset_paths: set[str] | None = None,
     css_files: dict[str, str] | None = None,
+    js_files: dict[str, str] | None = None,
     strict_shell: bool = False,
 ) -> dict[str, Any]:
     """
@@ -700,9 +709,25 @@ def run_comprehensive_audit(
                     "message": f"Page '{planned}' has suspiciously low character count ({len(content)} chars).",
                 })
 
-    all_known_files = generated_filenames | {p.lstrip("/").replace("\\", "/") for p in (asset_paths or set())} | {
-        p.lstrip("/").replace("\\", "/") for p in (css_files or {})
-    }
+    all_known_files = (
+        generated_filenames
+        | {p.lstrip("/").replace("\\", "/") for p in (asset_paths or set())}
+        | {p.lstrip("/").replace("\\", "/") for p in (css_files or {})}
+        | {p.lstrip("/").replace("\\", "/") for p in (js_files or {})}
+    )
+
+    # Pre-index element IDs per HTML document for same-page & cross-page anchor validation
+    page_ids: dict[str, set[str]] = {}
+    for _pfname, _phtml in pages.items():
+        if not _pfname.lower().endswith(".html"):
+            continue
+        _stripped = re.sub(r"<!--[\s\S]*?-->", " ", _phtml)
+        _stripped = re.sub(r"<(script|style)\b[^>]*>.*?</\1\s*>", " ", _stripped, flags=re.IGNORECASE | re.DOTALL)
+        page_ids[_pfname] = {
+            m.group(2).strip()
+            for m in re.finditer(r'\bid\s*=\s*(["\'])(.*?)\1', _stripped, flags=re.IGNORECASE)
+            if m.group(2).strip()
+        }
 
     # Check 2: Internal Link Integrity, HTML Quality, Inline CSS & Shell Checks
     for fname, html in pages.items():
@@ -746,27 +771,63 @@ def run_comprehensive_audit(
                         "message": f"Page '{fname}' references missing local file '{ref}'.",
                     })
 
-        # Check for unlinked hash anchors in navigation
-        nav_matches = re.findall(r'<nav\b[^>]*>(.*?)</nav\s*>', html, flags=re.IGNORECASE | re.DOTALL)
-        for nav_content in nav_matches:
-            dead_hashes = re.findall(r'href=[\'"](#(?:about|projects|work|skills|contact|services|pricing|team))[\'"]', nav_content, flags=re.IGNORECASE)
-            if dead_hashes:
-                findings.append({
-                    "severity": "warning",
-                    "file": fname,
-                    "rule": "navigation_hash_anchor",
-                    "message": f"Navigation on '{fname}' contains raw anchor links {dead_hashes} instead of sibling page links.",
-                })
-                agent_memory.record_mistake(
-                    category="navigation",
-                    mistake_trigger="navigation_hash_anchor",
-                    lesson_rule="In multi-page websites, never use bare anchor hashes (#section) on secondary pages. Always prefix with index.html#section or point to the dedicated page.",
-                    file_path=fname,
-                    severity="high",
-                )
+        # Check for unlinked hash anchors in multi-page navigation (single-page sites legitimately use #section)
+        if is_multi_page:
+            nav_matches = re.findall(r'<nav\b[^>]*>(.*?)</nav\s*>', html, flags=re.IGNORECASE | re.DOTALL)
+            for nav_content in nav_matches:
+                dead_hashes = re.findall(r'href=[\'"](#(?:about|projects|work|skills|contact|services|pricing|team))[\'"]', nav_content, flags=re.IGNORECASE)
+                if dead_hashes:
+                    findings.append({
+                        "severity": "warning",
+                        "file": fname,
+                        "rule": "navigation_hash_anchor",
+                        "message": f"Navigation on '{fname}' contains raw anchor links {dead_hashes} instead of sibling page links.",
+                    })
+                    agent_memory.record_mistake(
+                        category="navigation",
+                        mistake_trigger="navigation_hash_anchor",
+                        lesson_rule="In multi-page websites, never use bare anchor hashes (#section) on secondary pages. Always prefix with index.html#section or point to the dedicated page.",
+                        file_path=fname,
+                        severity="high",
+                    )
 
-        # Duplicate attributes, missing aria-controls targets (broken drawer), fake alert(), mailto mismatch, placeholder leaks
-        quality_findings = inspect_html_quality(html, fname)
+        # Check for dead same-page (#missing) and cross-page (page.html#missing) anchor fragments
+        if not fname.startswith("partials/") and fname != "watermark-license.html":
+            local_ids = page_ids.get(fname, set())
+            base_dir = posixpath.dirname(fname)
+            seen_dead_anchors: set[str] = set()
+            for raw_href in re.findall(r'<a\b[^>]*\bhref\s*=\s*[\'"]([^\'"]+)[\'"]', html, flags=re.IGNORECASE):
+                href_s = raw_href.strip()
+                if not href_s or href_s in seen_dead_anchors:
+                    continue
+                if href_s.startswith("#") and len(href_s) > 1:
+                    tid = unquote(href_s[1:]).strip()
+                    if tid and tid.lower() not in ("top", "main-content") and tid not in local_ids:
+                        seen_dead_anchors.add(href_s)
+                        findings.append({
+                            "severity": "warning",
+                            "file": fname,
+                            "rule": "dead_same_page_anchor",
+                            "message": f"Same-page anchor '{href_s}' on '{fname}' has no matching element id='{tid}'.",
+                        })
+                elif ".html#" in href_s.lower() and not re.match(r"^(?:https?:|//|mailto:|tel:|javascript:)", href_s, re.IGNORECASE):
+                    target_part, tid = href_s.split("#", 1)
+                    tid = unquote(tid).strip()
+                    target_key = posixpath.normpath(
+                        target_part.lstrip("/") if target_part.startswith("/") else posixpath.join(base_dir, target_part)
+                    )
+                    if target_key in page_ids and tid and tid.lower() not in ("top", "main-content") and tid not in page_ids[target_key]:
+                        seen_dead_anchors.add(href_s)
+                        findings.append({
+                            "severity": "warning",
+                            "file": fname,
+                            "rule": "dead_cross_page_anchor",
+                            "message": f"Cross-page anchor '{href_s}' on '{fname}' points to missing id='{tid}' in '{target_key}'.",
+                        })
+
+        # Duplicate attributes, missing aria-controls targets (broken drawer), fake alert(), mailto mismatch, placeholder leaks,
+        # invisible white-on-white hero headings, plan-title leaks in brand wordmark, empty <img src="">, generic alt text
+        quality_findings = inspect_html_quality(html, fname, css_files=css_files)
         findings.extend(quality_findings)
 
         # Inline <style> CSS integrity (brace balance + unwrapped @media nav rules)
@@ -826,6 +887,32 @@ def run_comprehensive_audit(
     for css_name, css_body in (css_files or {}).items():
         if css_name.lower().endswith(".css"):
             findings.extend(inspect_css_integrity(css_body, css_name))
+
+    # External JS quality checks (catches blocking alert() left after inline script splitting!)
+    for js_name, js_body in (js_files or {}).items():
+        if js_name.lower().endswith(".js") and isinstance(js_body, str):
+            findings.extend(inspect_js_quality(js_body, js_name))
+
+    # Duplicate H1 check across multi-page sites (prevents interior pages reusing homepage headline)
+    if is_multi_page:
+        h1_map: dict[str, str] = {}
+        for fname, html in pages.items():
+            if not fname.lower().endswith(".html") or fname.startswith("partials/") or fname == "watermark-license.html":
+                continue
+            hm = re.search(r"<h1\b[^>]*>(.*?)</h1\s*>", html, flags=re.IGNORECASE | re.DOTALL)
+            if hm:
+                h1_txt = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", hm.group(1))).strip()
+                if h1_txt:
+                    norm_h1 = h1_txt.lower()
+                    if norm_h1 in h1_map:
+                        findings.append({
+                            "severity": "warning",
+                            "file": fname,
+                            "rule": "duplicate_page_h1",
+                            "message": f"Page '{fname}' duplicates the exact <h1> heading '{h1_txt}' from '{h1_map[norm_h1]}'.",
+                        })
+                    else:
+                        h1_map[norm_h1] = fname
 
     passed = len([f for f in findings if f["severity"] in {"critical", "high"}]) == 0
     return {

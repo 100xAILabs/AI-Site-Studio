@@ -610,6 +610,9 @@ class AIService:
         else:
             timeout_val = max(180.0, float(getattr(settings, "AI_GEMINI_TIMEOUT_SECONDS", 600.0) or 600.0))
         httpx_timeout = httpx.Timeout(timeout_val, connect=min(20.0, timeout_val), read=timeout_val, write=30.0, pool=30.0)
+        # One provider budget covers its model/key fallbacks. Resetting the full
+        # timeout for every model can stall a page for many multiples of its limit.
+        provider_deadline = time.monotonic() + timeout_val
 
         # Skip models whose quota/availability cooldown is still active. Gemini
         # daily quotas are model-specific, so another configured model may work.
@@ -640,7 +643,19 @@ class AIService:
                         try:
                             url = f"https://generativelanguage.googleapis.com/v1beta/models/{try_model}:generateContent"
                             key_headers = {**headers, "x-goog-api-key": api_key}
-                            response = await client.post(url, json=model_payload, headers=key_headers)
+                            remaining = provider_deadline - time.monotonic()
+                            if remaining <= 0:
+                                safe_print("[AI Service] Gemini request budget exhausted; continuing to the next provider.")
+                                return None
+                            try:
+                                response = await _asyncio.wait_for(
+                                    client.post(url, json=model_payload, headers=key_headers),
+                                    timeout=remaining,
+                                )
+                            except TimeoutError:
+                                _gemini_model_cooldowns[try_model] = time.monotonic() + 15.0
+                                safe_print("[AI Service] Gemini request budget exhausted; continuing to the next provider.")
+                                return None
                             if response.status_code == 200:
                                 data = response.json()
                                 try:

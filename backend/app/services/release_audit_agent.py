@@ -11,8 +11,10 @@ from typing import Any
 from app.services.ai_service import ai_service, clean_code_response, repair_truncated_html, repair_truncated_jsx
 from app.services.shared_shell import (
     heal_common_static_html_bugs,
+    heal_common_static_js_bugs,
     inspect_css_integrity,
     inspect_html_quality,
+    inspect_js_quality,
 )
 
 logger = logging.getLogger(__name__)
@@ -230,6 +232,8 @@ class ReleaseAuditAgent:
         self,
         pages: dict[str, str],
         asset_paths: set[str] | None = None,
+        css_files: dict[str, str] | None = None,
+        js_files: dict[str, str] | None = None,
     ) -> list[str]:
         fixes: list[str] = []
         for filename, html in list(pages.items()):
@@ -237,7 +241,7 @@ class ReleaseAuditAgent:
                 continue
             orig = html
             cleaned = repair_truncated_html(html)
-            cleaned = heal_common_static_html_bugs(cleaned, available_assets=asset_paths)
+            cleaned = heal_common_static_html_bugs(cleaned, available_assets=asset_paths, css_files=css_files)
             if "<!doctype html" not in cleaned.lower():
                 cleaned = "<!DOCTYPE html>\n" + cleaned.lstrip()
             if "viewport" not in cleaned.lower() and re.search(r"<head[^>]*>", cleaned, re.IGNORECASE):
@@ -251,6 +255,14 @@ class ReleaseAuditAgent:
             if cleaned != orig:
                 pages[filename] = cleaned
                 fixes.append(f"Repaired HTML structure/attrs/handlers/viewport in {filename}")
+        if js_files:
+            for js_path, js_code in list(js_files.items()):
+                if not isinstance(js_code, str) or not js_path.lower().endswith(".js") or "site-studio-runtime" in js_path.lower():
+                    continue
+                healed_js = heal_common_static_js_bugs(js_code)
+                if healed_js != js_code:
+                    js_files[js_path] = healed_js
+                    fixes.append(f"Repaired blocking alert() / unguarded DOM listener(s) in {js_path}")
         return fixes
 
 
@@ -308,6 +320,7 @@ class ReleaseAuditAgent:
         react_files: dict[str, str],
         asset_paths: set[str] | None = None,
         css_files: dict[str, str] | None = None,
+        js_files: dict[str, str] | None = None,
     ) -> list[dict[str, str]]:
         """Report blockers that remain after repair; checks HTML, CSS, shell controls, and assets."""
         import posixpath
@@ -327,8 +340,9 @@ class ReleaseAuditAgent:
             if not re.search(r'<meta\s+name=["\']viewport["\']', html, re.IGNORECASE):
                 findings.append({"severity": "warning", "file": filename, "message": "Mobile viewport metadata is missing."})
             # Deep structural checks: duplicate attributes, broken drawer aria-controls,
-            # fake alert() handlers, mailto mismatches, CTA nav-link collisions, placeholder leaks.
-            findings.extend(inspect_html_quality(html, filename))
+            # fake alert() handlers, mailto mismatches, CTA nav-link collisions, placeholder leaks,
+            # white-on-white hero headings, plan-title brand leaks, empty img src, generic alt.
+            findings.extend(inspect_html_quality(html, filename, css_files=css_files))
             # Inline CSS brace balance & unwrapped @media nav-hide rules
             for idx_s, style_body in enumerate(re.findall(r"<style\b[^>]*>(.*?)</style\s*>", html, flags=re.IGNORECASE | re.DOTALL), 1):
                 findings.extend(inspect_css_integrity(style_body, f"{filename}:<style #{idx_s}>"))
@@ -348,6 +362,11 @@ class ReleaseAuditAgent:
         for css_path, css_code in (css_files or {}).items():
             if css_path.lower().endswith(".css") and isinstance(css_code, str):
                 findings.extend(inspect_css_integrity(css_code, css_path))
+
+        # External JS files (e.g. split assets/js/*.js)
+        for js_path, js_code in (js_files or {}).items():
+            if js_path.lower().endswith(".js") and isinstance(js_code, str):
+                findings.extend(inspect_js_quality(js_code, js_path))
 
         for path, code in backend_files.items():
             if path.endswith(".py") and isinstance(code, str):
@@ -401,6 +420,7 @@ class ReleaseAuditAgent:
         react_files: dict[str, str],
         asset_paths: set[str] | None = None,
         css_files: dict[str, str] | None = None,
+        js_files: dict[str, str] | None = None,
     ) -> tuple[dict[str, str], dict[str, str], dict[str, str], dict[str, Any]]:
         """
         Final pre-packaging gate: checks generated project files for build/deployment
@@ -416,7 +436,7 @@ class ReleaseAuditAgent:
             fixes.extend(await self._repair_syntax_issues(backend_files, react_files))
 
         if pages:
-            fixes.extend(self._audit_and_fix_static_pages(pages, asset_paths=asset_paths))
+            fixes.extend(self._audit_and_fix_static_pages(pages, asset_paths=asset_paths, css_files=css_files, js_files=js_files))
 
         findings = self._remaining_static_findings(
             pages=pages,
@@ -424,6 +444,7 @@ class ReleaseAuditAgent:
             react_files=react_files,
             asset_paths=asset_paths,
             css_files=css_files,
+            js_files=js_files,
         )
         if is_framework and (react_files or not pages):
             if not self._find_key(react_files, "package.json"):

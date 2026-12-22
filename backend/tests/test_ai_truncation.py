@@ -52,6 +52,42 @@ async def test_gemini_max_tokens_is_not_returned_as_success(monkeypatch):
     assert result is None
 
 
+@pytest.mark.asyncio
+async def test_gemini_fallbacks_share_one_timeout_budget(monkeypatch):
+    import asyncio
+    import importlib
+    from types import SimpleNamespace
+    import httpx
+
+    ai_mod = importlib.import_module("app.services.ai_service")
+    clock = [0.0]
+    budgets = []
+    requests = []
+
+    class SlowClient(_Client):
+        async def post(self, url, **kwargs):
+            requests.append(url)
+            clock[0] += 9.0
+            raise httpx.ReadTimeout("Simulated provider timeout")
+
+    async def record_budget(awaitable, timeout):
+        budgets.append(timeout)
+        return await awaitable
+
+    monkeypatch.setattr(httpx, "AsyncClient", SlowClient)
+    monkeypatch.setattr(asyncio, "wait_for", record_budget)
+    monkeypatch.setattr(ai_mod, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(AIService, "_gemini_api_keys", staticmethod(lambda: ["test-key"]))
+    monkeypatch.setattr(ai_mod, "_GEMINI_FALLBACK_MODELS", ["fallback-one", "fallback-two"])
+    monkeypatch.setattr(ai_mod, "_gemini_model_cooldowns", {})
+    result = await AIService()._call_gemini_api(
+        "prompt", "test-model", "application/json", request_timeout_seconds=10,
+    )
+    assert result is None
+    assert budgets == [10.0, 1.0]
+    assert len(requests) == 2  # No fresh ten-second timeout for a third model.
+
+
 def test_single_page_links_become_matching_section_anchors():
     pages = {
         "index.html": '''<html><body><nav><a href="about.html">About</a>

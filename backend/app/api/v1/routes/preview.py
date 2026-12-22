@@ -320,9 +320,9 @@ def get_studio_live_sync_js() -> str:
 
         // Brand Name
         if (key === 'brandName' || key === 'businessName') {
-          var brandEls = document.querySelectorAll('.brand-logo, .brand-name, .logo, .nav-logo, .navbar-brand, a.brand-logo, [data-bind="brandName"], [data-bind="businessName"], .logo-text, header .brand, .footer-logo');
+          var brandEls = document.querySelectorAll('.ss-brand, .brand-logo, .brand-name, .logo, .nav-logo, .navbar-brand, a.brand-logo, [data-bind="brandName"], [data-bind="businessName"], .logo-text, header .brand, .footer-logo');
           brandEls.forEach(function(el) {
-            var span = el.querySelector('span:not(.pulse), strong');
+            var span = el.querySelector('.ss-brand-text, .brand-text, span:not(.pulse):not(.ss-brand-mark):not(.brand-code):not(.logo-mark), strong');
             if (span) { span.textContent = value; } else { el.textContent = value; }
             highlightEdited(el);
           });
@@ -332,15 +332,13 @@ def get_studio_live_sync_js() -> str:
 
         // Logo Monogram
         if (key === 'logoText') {
-          var logoEls = document.querySelectorAll('.brand-code, .logo-monogram, [data-bind="logoText"], .logo-code, .monogram, .logo-mark, .brand-mark, .navbar-logo, .logo');
+          var logoEls = document.querySelectorAll('.ss-brand-mark, .brand-code, .logo-monogram, [data-bind="logoText"], .logo-code, .monogram, .logo-mark, .brand-mark, .navbar-logo, .logo');
           logoEls.forEach(function(el) {
+            var mark = el.querySelector('.ss-brand-mark, .brand-code, .logo-monogram, .logo-mark, .brand-mark, [data-bind="logoText"]');
+            if (mark) { mark.textContent = value; highlightEdited(mark); return; }
             var textNode = Array.from(el.childNodes).find(function(n) { return n.nodeType === 3 && n.nodeValue.trim(); });
             if (textNode) textNode.nodeValue = textNode.nodeValue.replace(textNode.nodeValue.trim(), value);
             else if (!el.querySelector('span, strong, svg, img, i')) el.textContent = value;
-            else {
-              var mark = el.querySelector('.brand-code, .logo-monogram, .logo-mark, .brand-mark, [data-bind="logoText"]');
-              if (mark) mark.textContent = value;
-            }
             highlightEdited(el);
           });
           return;
@@ -366,9 +364,14 @@ def get_studio_live_sync_js() -> str:
 
         // Primary Button / CTA
         if (key === 'primaryCta' || key === 'ctaText' || key === 'buttonText') {
-          var btn = root.querySelector('.hero-cta, .btn-primary, .cta-button, .primary-btn, [data-bind="primaryCta"], [data-bind="ctaText"], [data-bind="buttonText"], button[type="submit"]');
+          var ssCtas = (sIdClean.indexOf('nav') !== -1 || sIdClean.indexOf('header') !== -1) ? document.querySelectorAll('.ss-cta-btn, [data-ss-nav-cta]') : [];
+          if (ssCtas && ssCtas.length > 0) {
+            ssCtas.forEach(function(cEl) { cEl.textContent = value; highlightEdited(cEl); });
+            return;
+          }
+          var btn = root.querySelector('.ss-cta-btn, [data-ss-nav-cta], .hero-cta, .btn-primary, .cta-button, .primary-btn, [data-bind="primaryCta"], [data-bind="ctaText"], [data-bind="buttonText"], button[type="submit"]');
           if (!btn && secEl) btn = secEl.querySelector('.btn, button, a.btn');
-          if (!btn) btn = document.querySelector('.hero-cta, .btn-primary, .cta-button, .primary-btn');
+          if (!btn) btn = document.querySelector('.ss-cta-btn, .hero-cta, .btn-primary, .cta-button, .primary-btn');
           if (btn) {
             var icon = btn.querySelector('i');
             if (icon) {
@@ -383,7 +386,12 @@ def get_studio_live_sync_js() -> str:
           return;
         }
         if (key === 'primaryCtaLink' || key === 'ctaLink') {
-          var btnL = root.querySelector('.hero-cta, .btn-primary, .cta-button, .primary-btn, [data-bind="primaryCta"], a[href]');
+          var ssCtaLinks = (sIdClean.indexOf('nav') !== -1 || sIdClean.indexOf('header') !== -1) ? document.querySelectorAll('.ss-cta-btn, [data-ss-nav-cta]') : [];
+          if (ssCtaLinks && ssCtaLinks.length > 0) {
+            ssCtaLinks.forEach(function(cEl) { if (cEl.tagName === 'A') cEl.setAttribute('href', value); highlightEdited(cEl); });
+            return;
+          }
+          var btnL = root.querySelector('.ss-cta-btn, [data-ss-nav-cta], .hero-cta, .btn-primary, .cta-button, .primary-btn, [data-bind="primaryCta"], a[href]');
           if (btnL && btnL.tagName === 'A') {
             btnL.setAttribute('href', value);
             highlightEdited(btnL);
@@ -446,6 +454,17 @@ def get_studio_live_sync_js() -> str:
 
         // Nav Links
         if (key === 'navLinks' && Array.isArray(value)) {
+          var deskAnchors = document.querySelectorAll('.ss-header .ss-nav-link');
+          var drawAnchors = document.querySelectorAll('#ssMobileDrawer .ss-drawer-link');
+          var ftrAnchors = document.querySelectorAll('.ss-footer .ss-footer-link');
+          if (deskAnchors.length > 0 || drawAnchors.length > 0) {
+            value.forEach(function(linkText, idx) {
+              if (deskAnchors[idx]) { deskAnchors[idx].textContent = linkText; highlightEdited(deskAnchors[idx]); }
+              if (drawAnchors[idx]) { drawAnchors[idx].textContent = linkText; }
+              if (ftrAnchors[idx]) { ftrAnchors[idx].textContent = linkText; }
+            });
+            return;
+          }
           var navAnchors = document.querySelectorAll('nav a:not(.brand-logo):not(.logo):not(.nav-logo), .nav-links a, .nav-item a, header nav a, header ul li a');
           value.forEach(function(linkText, idx) {
             if (navAnchors[idx]) {
@@ -1867,12 +1886,21 @@ def build_template_pages_list(
         if any(item["id"].lower() == resolved.lower() for item in pages_list):
             continue
         raw_name = os.path.splitext(resolved)[0]
-        display_title = re.sub(r"([a-z])([A-Z])", r"\1 \2", raw_name).replace("-", " ").replace("_", " ").title()
-        icon_emoji = "📄"
-        for k_word, icon_char in PAGE_ICONS.items():
-            if k_word in p_base:
-                icon_emoji = icon_char
-                break
+        is_partial_file = raw_name.lower() in ("navbar", "footer", "header") and any(
+            "/partials/" in f"/{fp.replace(chr(92), '/').lower()}" and os.path.basename(fp).lower() == resolved.lower()
+            for fp in files_to_scan
+        )
+        display_title = (
+            f"{raw_name.replace('-', ' ').replace('_', ' ').title()} (Shared)"
+            if is_partial_file
+            else re.sub(r"([a-z])([A-Z])", r"\1 \2", raw_name).replace("-", " ").replace("_", " ").title()
+        )
+        icon_emoji = "🧩" if is_partial_file else "📄"
+        if not is_partial_file:
+            for k_word, icon_char in PAGE_ICONS.items():
+                if k_word in p_base:
+                    icon_emoji = icon_char
+                    break
 
         pages_list.append({
             "id": resolved,
@@ -1880,7 +1908,8 @@ def build_template_pages_list(
             "icon": icon_emoji,
             "path": resolved,
             "sectionKey": p_base,
-            "is_home": False
+            "is_home": False,
+            **({"is_partial": True} if is_partial_file else {}),
         })
 
     active_page = requested_page if (requested_page and any(p["id"].lower() == os.path.basename(requested_page).lower() for p in pages_list)) else (pages_list[0]["id"] if pages_list else root_file)
@@ -2092,7 +2121,17 @@ async def get_live_preview_extracted_data(
         logger.debug(f"Could not resolve local project dir: {_ce}")
 
     preview_dir = os.path.join(tempfile.gettempdir(), "ai_site_studio", "live_previews", str(template_id))
-    if not os.path.isdir(preview_dir) and template:
+    # Match serve_live_preview directory precedence so extracted-data & live iframe always read the same file
+    is_custom_draft_item = bool(
+        template
+        and (
+            getattr(template, "template_origin", None) == "custom_draft"
+            or getattr(template, "forked_from_template_id", None)
+        )
+    )
+    if not is_custom_draft_item and proj_dir_str and os.path.isdir(proj_dir_str):
+        preview_dir = proj_dir_str
+    elif not os.path.isdir(preview_dir) and template:
         p_by_id = os.path.join(tempfile.gettempdir(), "ai_site_studio", "live_previews", str(template.id))
         if os.path.isdir(p_by_id):
             preview_dir = p_by_id
@@ -2521,23 +2560,47 @@ async def get_live_preview_extracted_data(
                 "pages": pages_list
             }
 
+    from app.services.shared_shell import (
+        extract_shared_shell_header_fields,
+        extract_shared_shell_footer_fields,
+        is_shared_shell_partial_content,
+    )
     soup = BeautifulSoup(content or "", "html.parser")
-    
+    is_navbar_partial = target_page_clean in ("navbar.html", "header.html") and is_shared_shell_partial_content(content or "", target_page_clean)
+    is_footer_partial = target_page_clean == "footer.html" and is_shared_shell_partial_content(content or "", target_page_clean)
+    shell_hdr_fields = extract_shared_shell_header_fields(content or "")
+    shell_ftr_fields = extract_shared_shell_footer_fields(content or "")
+
     # 1. Page Title & Clean Brand
     title_tag = soup.find("title")
     page_title = clean_text(title_tag.string) if title_tag and title_tag.string else title
     clean_brand = page_title.split("—")[0].split("-")[0].split("|")[0].strip() or title
-    
+
     h1_tag = soup.find("h1")
     h1_text = clean_text(h1_tag.get_text()) if h1_tag else ""
     brand_el = soup.find(class_=re.compile(r"\bbrand\b|\blogo\b", re.I)) or soup.find(id=re.compile(r"brand|logo", re.I))
-    if h1_text and 2 < len(h1_text) < 40 and not any(w in h1_text.lower() for w in ["welcome", "hello", "home", "loading", "main"]):
-        brand_name = h1_text
+    if shell_hdr_fields.get("brandName"):
+        brand_name = shell_hdr_fields["brandName"]
+    elif shell_ftr_fields.get("brandName"):
+        brand_name = shell_ftr_fields["brandName"]
     elif brand_el and brand_el.get_text(strip=True):
-        brand_name = clean_text(brand_el.get_text())
+        # Prefer explicit brand text node over page <h1> (interior pages often have short <h1>s like "Who We Are")
+        bt_child = brand_el.select_one(".ss-brand-text, .brand-text, .brand-name, .logo-text")
+        if bt_child and bt_child.get_text(strip=True):
+            brand_name = clean_text(bt_child.get_text())
+        else:
+            mark_child = brand_el.select_one(".ss-brand-mark, .brand-code, .logo-mark, .logo-monogram")
+            raw_b = clean_text(brand_el.get_text(separator=" ", strip=True))
+            if mark_child:
+                mt = clean_text(mark_child.get_text())
+                if mt and raw_b.startswith(mt + " "):
+                    raw_b = raw_b[len(mt) + 1:].strip()
+            brand_name = raw_b or clean_brand
+    elif h1_text and 2 < len(h1_text) < 40 and not any(w in h1_text.lower() for w in ["welcome", "hello", "home", "loading", "main"]):
+        brand_name = h1_text
     else:
         brand_name = clean_brand
-    if len(brand_name) > 40:
+    if len(brand_name) > 80:
         brand_name = clean_brand
 
     # Detect theme color from :root, linked CSS files, or style tags
@@ -2587,7 +2650,7 @@ async def get_live_preview_extracted_data(
             except Exception:
                 saved_section_color_meta = {}
         for rule_line in raw_style_txt.splitlines():
-            rm = re.match(r"^\s*([^{}]+?)\s*\{\s*(color|background-color)\s*:\s*(#[0-9a-fA-F]{3,8})\s*!important;\s*\}", rule_line)
+            rm = re.match(r"^\s*([^{}]+?)\s*\{\s*(color|background-color)\s*:\s*(#[0-9a-fA-F]{3,8})\s*!important;[^}]*\}", rule_line)
             if rm:
                 sel_key = rm.group(1).strip()
                 prop_key = "bgColor" if rm.group(2) == "background-color" else "color"
@@ -2864,38 +2927,53 @@ async def get_live_preview_extracted_data(
             items.append(entry)
         return items
 
-    # 2. Navigation Header
-    nav_el = soup.find("nav") or soup.find("header")
-    if nav_el or "<nav" in content.lower() or "logo" in content.lower():
-        nav_text_container = nav_el if nav_el else soup
-        links = [clean_text(a.get_text()) for a in nav_text_container.find_all("a") if 0 < len(clean_text(a.get_text())) < 25]
-        if links and (links[0].lower() == brand_name.lower() or len(links[0]) > 20):
-            links = links[1:]
-            
-        btn = nav_text_container.find("button") or nav_text_container.find(class_=re.compile(r"btn|cta", re.I))
-        btn_text = clean_text(btn.get_text()) if btn else (links[-1] if len(links) > 4 else "Get Started")
-        
-        # Remove CTA link from nav links if it matches the button text
-        nav_link_list = [lnk for lnk in links if lnk.lower() != (btn_text or "").lower()]
-        if not nav_link_list:
-            nav_link_list = ["Home", "About", "Services", "Contact"]
+    # 2. Navigation Header (skip on standalone footer.html partial)
+    nav_el = soup.find("header") or soup.find("nav")
+    if not is_footer_partial and (nav_el or "<nav" in content.lower() or "logo" in content.lower()):
+        if shell_hdr_fields.get("has_shell_header"):
+            nav_link_list = shell_hdr_fields.get("navLinks") or ["Home", "About", "Services", "Contact"]
+            btn_text = shell_hdr_fields.get("ctaText") or ""
+            btn_href = shell_hdr_fields.get("ctaLink") or ""
+            nav_brand_name = shell_hdr_fields.get("brandName") or brand_name
+            nav_logo_text = shell_hdr_fields.get("logoText") or (re.sub(r"[^A-Z0-9]", "", nav_brand_name.upper())[:7] or "BRAND")
+            nav_sticky = bool(shell_hdr_fields.get("stickyGlass", True))
+        else:
+            nav_text_container = nav_el if nav_el else soup
+            links = [clean_text(a.get_text()) for a in nav_text_container.find_all("a") if 0 < len(clean_text(a.get_text())) < 25]
+            if links and (links[0].lower() == brand_name.lower() or len(links[0]) > 20):
+                links = links[1:]
+            btn = nav_text_container.find("button") or nav_text_container.find(class_=re.compile(r"btn|cta", re.I))
+            btn_text = clean_text(btn.get_text()) if btn else (links[-1] if len(links) > 4 else "Get Started")
+            btn_href = (btn.get("href") or "").strip() if (btn and btn.name == "a") else ""
+            # Remove CTA link from nav links only when it isn't explicitly a [data-ss-nav-link]
+            nav_link_list = [lnk for lnk in links if lnk.lower() != (btn_text or "").lower()]
+            if not nav_link_list:
+                nav_link_list = ["Home", "About", "Services", "Contact"]
+            nav_brand_name = brand_name
+            nav_logo_text = re.sub(r"[^A-Z0-9]", "", brand_name.upper())[:7] or "BRAND"
+            nav_sticky = True
 
         tag_els_nav = _extract_tag_elements(nav_el, "navbar") if nav_el else []
         sections["navbar"] = {
-            "brandName": brand_name,
-            "logoText": re.sub(r"[^A-Z0-9]", "", brand_name.upper())[:7] or "BRAND",
+            "brandName": nav_brand_name,
+            "logoText": nav_logo_text,
             "navLinks": nav_link_list,     # unlimited array, all links from template
-            "ctaText": btn_text or "Get Started",
-            "stickyGlass": True,
+            "ctaText": btn_text,
+            "ctaLink": btn_href,
+            "stickyGlass": nav_sticky,
             "themeColor": primary_color,
             "tagElements": tag_els_nav,
         }
         sections_list.append({
             "id": "navbar",
-            "name": "Navigation Header",
+            "name": "Shared Navigation Header" if is_navbar_partial else "Navigation Header",
             "category": "Header & Nav",
             "icon": "Monitor",
-            "desc": f"Top navigation bar with brand logo, {len(nav_link_list)} menu links, and action button",
+            "desc": (
+                f"Shared navbar partial ({len(nav_link_list)} links) — edits sync across ALL pages"
+                if is_navbar_partial
+                else f"Top navigation bar with brand logo, {len(nav_link_list)} menu links, and action button"
+            ),
             "targetSection": "navbar"
         })
         seen_ids.add("navbar")
@@ -3398,27 +3476,39 @@ async def get_live_preview_extracted_data(
             "targetSection": s_id
         })
 
-    # 4. Footer Section
-    footer_el = soup.find("footer")
-    f_text = clean_text(footer_el.get_text()) if footer_el else ""
-    c_match = re.search(r'(?:©|\(c\)|copyright)\s*\d{4}[^.\n]*', f_text, re.I)
-    copyright_text = c_match.group(0) if c_match else f"© 2026 {brand_name}. All rights reserved."
-    tag_els_footer = _extract_tag_elements(footer_el, "footer") if footer_el else []
-    sections["footer"] = {
-        "brandName": brand_name,
-        "tagline": "All rights reserved.",
-        "copyright": copyright_text,
-        "themeColor": primary_color,
-        "tagElements": tag_els_footer,
-    }
-    sections_list.append({
-        "id": "footer",
-        "name": "Website Footer",
-        "category": "Footer & Record",
-        "icon": "Shield",
-        "desc": "Site footer with brand signature, legal copyright, and navigation links",
-        "targetSection": "footer"
-    })
+    # 4. Footer Section (skip on standalone navbar.html partial)
+    if not is_navbar_partial:
+        footer_el = soup.find("footer")
+        f_text = clean_text(footer_el.get_text()) if footer_el else ""
+        c_match = re.search(r'(?:©|\(c\)|copyright)\s*\d{4}[^.\n]*', f_text, re.I)
+        copyright_text = shell_ftr_fields.get("copyright") or (c_match.group(0) if c_match else f"© 2026 {brand_name}. All rights reserved.")
+        footer_brand = shell_ftr_fields.get("brandName") or brand_name
+        footer_tagline = shell_ftr_fields.get("tagline") or "All rights reserved."
+        tag_els_footer = _extract_tag_elements(footer_el, "footer") if footer_el else []
+        footer_section_data = {
+            "brandName": footer_brand,
+            "tagline": footer_tagline,
+            "copyright": copyright_text,
+            "themeColor": primary_color,
+            "tagElements": tag_els_footer,
+        }
+        if shell_ftr_fields.get("phone"):
+            footer_section_data["phone"] = shell_ftr_fields["phone"]
+        if shell_ftr_fields.get("email"):
+            footer_section_data["email"] = shell_ftr_fields["email"]
+        sections["footer"] = footer_section_data
+        sections_list.append({
+            "id": "footer",
+            "name": "Shared Website Footer" if is_footer_partial else "Website Footer",
+            "category": "Footer & Record",
+            "icon": "Shield",
+            "desc": (
+                "Shared footer partial — edits sync across ALL pages"
+                if is_footer_partial
+                else "Site footer with brand signature, legal copyright, and navigation links"
+            ),
+            "targetSection": "footer"
+        })
 
     if saved_section_color_meta:
         for s_key, s_cols in saved_section_color_meta.items():
@@ -3432,7 +3522,7 @@ async def get_live_preview_extracted_data(
     info_sec = sections.get("info", {})
     brand = {
         "business_name": brand_name,
-        "logo_text": re.sub(r"[^A-Z0-9]", "", brand_name.upper())[:7] or "BRAND",
+        "logo_text": shell_hdr_fields.get("logoText") or re.sub(r"[^A-Z0-9]", "", brand_name.upper())[:7] or "BRAND",
         "tagline": page_title,
         "primary_color": primary_color
     }
@@ -4161,7 +4251,7 @@ async def _edit_live_preview_manual(
 
     target_page_lower = os.path.basename(request.page).lower() if request.page else ""
 
-    def apply_smart_replace(old_val: str, new_val: str) -> bool:
+    def apply_smart_replace(old_val: str, new_val: str, *, replace_all: bool = False) -> bool:
         if not old_val or not new_val or str(old_val).strip() == str(new_val).strip():
             return False
         ov = str(old_val).strip()
@@ -4173,16 +4263,31 @@ async def _edit_live_preview_manual(
         )
         any_replaced = False
         for fname in sorted_fnames:
-            updated_code, replaced = smart_replace_in_code(files_dict[fname], ov, nv)
-            if replaced:
-                files_dict[fname] = updated_code
-                updated_filenames.add(fname)
-                any_replaced = True
+            code = files_dict[fname]
+            if replace_all:
+                # Single-pass safe replacement so "Nova" -> "Nova Tech" never loops infinitely.
+                updated_code, n_hits = re.subn(re.escape(ov), lambda _m: nv, code)
+                if n_hits > 0 and updated_code != code:
+                    files_dict[fname] = updated_code
+                    updated_filenames.add(fname)
+                    any_replaced = True
+                else:
+                    updated_code2, replaced = smart_replace_in_code(code, ov, nv)
+                    if replaced:
+                        files_dict[fname] = updated_code2
+                        updated_filenames.add(fname)
+                        any_replaced = True
+            else:
+                updated_code, replaced = smart_replace_in_code(code, ov, nv)
+                if replaced:
+                    files_dict[fname] = updated_code
+                    updated_filenames.add(fname)
+                    any_replaced = True
         return any_replaced
 
     # 2. Fast, Guaranteed Direct Deterministic Replacements across all files
     try:
-        extracted = await get_live_preview_extracted_data(original_template_id, page=request.page, db=db, current_user=current_user)
+        extracted = await get_live_preview_extracted_data(template_id, page=request.page, db=db, current_user=current_user)
     except Exception as ex_ext:
         logger.warning(f"Could not pre-extract sections for direct replacement: {ex_ext}")
         extracted = {}
@@ -4191,9 +4296,28 @@ async def _edit_live_preview_manual(
     orig_primary_color = extracted.get("brand", {}).get("primary_color")
     orig_sections = extracted.get("sections", {})
 
+    from app.services.shared_shell import (
+        apply_shared_shell_edits_and_sync,
+        is_shared_shell_partial_path,
+    )
+
     def _run_deterministic_replacements() -> None:
-        # (a) Business Name Replacement across all case variations
-        if request.business_name:
+        # (0) Shared-shell DOM editing & deterministic cross-page propagation
+        # Updates partials/navbar.html, partials/footer.html, AND every full HTML page
+        # (keeping per-page active classes strictly on [data-ss-nav-link] and never corrupting CTAs).
+        page_edits_map = request.page_edits if isinstance(request.page_edits, dict) else {}
+        shell_updated, shell_handled = apply_shared_shell_edits_and_sync(
+            files_dict,
+            business_name=request.business_name,
+            navbar_edits=page_edits_map.get("navbar"),
+            footer_edits=page_edits_map.get("footer"),
+            contact_email=request.contact_email,
+            contact_phone=request.contact_phone,
+        )
+        updated_filenames.update(shell_updated)
+
+        # (a) Business Name Replacement across all case variations (skip when shared shell already updated brand cleanly)
+        if request.business_name and "brandName" not in shell_handled:
             new_bname = request.business_name.strip()
             names_to_replace = []
             if orig_brand and orig_brand.strip() and orig_brand.strip() != new_bname:
@@ -4204,12 +4328,11 @@ async def _edit_live_preview_manual(
                     (ob.lower(), new_bname.lower()),
                     (ob.title(), new_bname.title()),
                 ])
-                # Also if original brand was multi-word like "Jerome Pascal", also match "Jerome" or "Pascal" in isolated headers
                 parts = ob.split()
                 if len(parts) > 1:
                     names_to_replace.append((ob.replace(" ", "<br>"), new_bname))
                     names_to_replace.append((ob.upper().replace(" ", "<br>"), new_bname.upper()))
-            if template.title and template.title.strip() != new_bname:
+            if template.title and template.title.strip() != new_bname and "(Customized)" not in template.title and not template.title.startswith("Customized "):
                 tb = template.title.strip()
                 names_to_replace.extend([
                     (tb, new_bname),
@@ -4220,32 +4343,33 @@ async def _edit_live_preview_manual(
 
             for old_str, new_str in names_to_replace:
                 if len(old_str) > 1:
-                    apply_smart_replace(old_str, new_str)
+                    apply_smart_replace(old_str, new_str, replace_all=True)
 
-        # (b) Primary Theme Color Replacement
+        # (b) Primary Theme Color Replacement — update CSS variables only (never blind-replace hex codes used by backgrounds/borders)
         if request.primary_color:
             new_color = request.primary_color.strip()
-            colors_to_replace = set()
-            if orig_primary_color and orig_primary_color.lower() != new_color.lower():
-                colors_to_replace.add(orig_primary_color)
-                colors_to_replace.add(orig_primary_color.lower())
-                colors_to_replace.add(orig_primary_color.upper())
-
-            for c_old in colors_to_replace:
+            if re.fullmatch(r"#[0-9a-fA-F]{3,8}", new_color) and orig_primary_color and orig_primary_color.lower() != new_color.lower():
+                primary_var_re = re.compile(
+                    r"(--(?:c-primary|color-primary|primary|primary-color|theme-color|cta-bg|ss-cta-bg|ss-brand-badge-bg)\s*:\s*)"
+                    + re.escape(orig_primary_color)
+                    + r"(\s*(?:!important)?\s*;)",
+                    flags=re.IGNORECASE,
+                )
                 for fname in files_dict:
-                    if fname.endswith(".css") or fname.endswith(".html") or fname.endswith(".jsx") or fname.endswith(".tsx"):
-                        if c_old in files_dict[fname]:
-                            files_dict[fname] = files_dict[fname].replace(c_old, new_color)
+                    if fname.endswith((".css", ".html")):
+                        replaced_css, n_sub = primary_var_re.subn(rf"\g<1>{new_color}\g<2>", files_dict[fname])
+                        if n_sub > 0:
+                            files_dict[fname] = replaced_css
                             updated_filenames.add(fname)
 
-        # (c) Global Contact Email & Phone
+        # (c) Global Contact Email & Phone (update both mailto:/tel: hrefs and visible text together)
         if request.contact_email:
             new_email = request.contact_email.strip()
             for s_data in orig_sections.values():
                 if isinstance(s_data, dict) and s_data.get("email"):
                     old_email = s_data["email"].strip()
                     if old_email and old_email != new_email:
-                        apply_smart_replace(old_email, new_email)
+                        apply_smart_replace(old_email, new_email, replace_all=True)
 
         if request.contact_phone:
             new_phone = request.contact_phone.strip()
@@ -4253,7 +4377,7 @@ async def _edit_live_preview_manual(
                 if isinstance(s_data, dict) and s_data.get("phone"):
                     old_phone = s_data["phone"].strip()
                     if old_phone and old_phone != new_phone:
-                        apply_smart_replace(old_phone, new_phone)
+                        apply_smart_replace(old_phone, new_phone, replace_all=True)
 
         # (d) Section-by-Section Edits (Titles, Subtitles, Descriptions, CTAs, Cards, Tabs, Filters, Text Items)
         def _replace_with_baseline(new_val: str, *old_candidates: str) -> None:
@@ -4277,20 +4401,22 @@ async def _edit_live_preview_manual(
                 base_s = p_data.get("_baseline") if isinstance(p_data.get("_baseline"), dict) else {}
 
                 # Logo Monogram / Code
-                new_logo = (p_data.get("logoText") or p_data.get("logo_text") or "").strip()
-                _replace_with_baseline(
-                    new_logo,
-                    orig_s.get("logoText") or orig_s.get("logo_text") or extracted.get("brand", {}).get("logo_text") or "",
-                    base_s.get("logoText") or base_s.get("logo_text") or "",
-                )
+                if not (p_name == "navbar" and "logoText" in shell_handled):
+                    new_logo = (p_data.get("logoText") or p_data.get("logo_text") or "").strip()
+                    _replace_with_baseline(
+                        new_logo,
+                        orig_s.get("logoText") or orig_s.get("logo_text") or extracted.get("brand", {}).get("logo_text") or "",
+                        base_s.get("logoText") or base_s.get("logo_text") or "",
+                    )
 
-                # Title / Headline
-                new_title = (p_data.get("title") or p_data.get("headline") or p_data.get("sectionTitle") or p_data.get("brandName") or "").strip()
-                _replace_with_baseline(
-                    new_title,
-                    orig_s.get("title") or orig_s.get("headline") or orig_s.get("brandName") or "",
-                    base_s.get("title") or base_s.get("headline") or base_s.get("sectionTitle") or base_s.get("brandName") or "",
-                )
+                # Title / Headline (skip navbar/footer brand fields already updated via shared-shell DOM)
+                if not ((p_name == "navbar" and "brandName" in shell_handled) or (p_name == "footer" and "footer_brandName" in shell_handled)):
+                    new_title = (p_data.get("title") or p_data.get("headline") or p_data.get("sectionTitle") or p_data.get("brandName") or "").strip()
+                    _replace_with_baseline(
+                        new_title,
+                        orig_s.get("title") or orig_s.get("headline") or orig_s.get("brandName") or "",
+                        base_s.get("title") or base_s.get("headline") or base_s.get("sectionTitle") or base_s.get("brandName") or "",
+                    )
 
                 # Badge Text
                 new_badge = (p_data.get("badgeText") or p_data.get("badge") or "").strip()
@@ -4317,20 +4443,22 @@ async def _edit_live_preview_manual(
                 )
 
                 # CTA Text / Primary CTA / Button Text
-                new_cta = (p_data.get("cta_text") or p_data.get("primaryCta") or p_data.get("buttonText") or "").strip()
-                _replace_with_baseline(
-                    new_cta,
-                    orig_s.get("primaryCta") or orig_s.get("buttonText") or orig_s.get("ctaText") or "",
-                    base_s.get("cta_text") or base_s.get("primaryCta") or base_s.get("buttonText") or base_s.get("ctaText") or "",
-                )
+                if not (p_name == "navbar" and "ctaText" in shell_handled):
+                    new_cta = (p_data.get("cta_text") or p_data.get("primaryCta") or p_data.get("buttonText") or "").strip()
+                    _replace_with_baseline(
+                        new_cta,
+                        orig_s.get("primaryCta") or orig_s.get("buttonText") or orig_s.get("ctaText") or "",
+                        base_s.get("cta_text") or base_s.get("primaryCta") or base_s.get("buttonText") or base_s.get("ctaText") or "",
+                    )
 
                 # CTA Links
-                new_cta_link = (p_data.get("ctaLink") or p_data.get("primaryCtaLink") or "").strip()
-                _replace_with_baseline(
-                    new_cta_link,
-                    orig_s.get("ctaLink") or orig_s.get("primaryCtaLink") or "",
-                    base_s.get("ctaLink") or base_s.get("primaryCtaLink") or "",
-                )
+                if not (p_name == "navbar" and "ctaLink" in shell_handled):
+                    new_cta_link = (p_data.get("ctaLink") or p_data.get("primaryCtaLink") or "").strip()
+                    _replace_with_baseline(
+                        new_cta_link,
+                        orig_s.get("ctaLink") or orig_s.get("primaryCtaLink") or "",
+                        base_s.get("ctaLink") or base_s.get("primaryCtaLink") or "",
+                    )
 
                 # Secondary CTA
                 new_sec_cta = (p_data.get("secondaryCta") or "").strip()
@@ -4348,14 +4476,15 @@ async def _edit_live_preview_manual(
                 )
 
                 # Nav Links
-                new_nav_links = p_data.get("navLinks") or p_data.get("nav_links") or []
-                old_nav_links = orig_s.get("navLinks") or orig_s.get("nav_links") or base_s.get("navLinks") or base_s.get("nav_links") or []
-                base_nav_links = base_s.get("navLinks") or base_s.get("nav_links") or []
-                if isinstance(new_nav_links, list) and isinstance(old_nav_links, list):
-                    for idx_lnk, n_lnk in enumerate(new_nav_links):
-                        o_lnk = old_nav_links[idx_lnk] if idx_lnk < len(old_nav_links) else None
-                        b_lnk = base_nav_links[idx_lnk] if isinstance(base_nav_links, list) and idx_lnk < len(base_nav_links) else None
-                        _replace_with_baseline(n_lnk, o_lnk, b_lnk)
+                if not (p_name == "navbar" and "navLinks" in shell_handled):
+                    new_nav_links = p_data.get("navLinks") or p_data.get("nav_links") or []
+                    old_nav_links = orig_s.get("navLinks") or orig_s.get("nav_links") or base_s.get("navLinks") or base_s.get("nav_links") or []
+                    base_nav_links = base_s.get("navLinks") or base_s.get("nav_links") or []
+                    if isinstance(new_nav_links, list) and isinstance(old_nav_links, list):
+                        for idx_lnk, n_lnk in enumerate(new_nav_links):
+                            o_lnk = old_nav_links[idx_lnk] if idx_lnk < len(old_nav_links) else None
+                            b_lnk = base_nav_links[idx_lnk] if isinstance(base_nav_links, list) and idx_lnk < len(base_nav_links) else None
+                            _replace_with_baseline(n_lnk, o_lnk, b_lnk)
 
                 # Tabs
                 new_tabs = p_data.get("tabs", [])
@@ -4464,11 +4593,30 @@ async def _edit_live_preview_manual(
                         _replace_with_baseline(te.get("text"), te.get("originalText"))
 
                 # Direct top-level fields (e.g. card1_link, card1_title, ctaLink, primaryCtaLink)
+                _shell_skip_keys = set()
+                if p_name == "navbar":
+                    if "brandName" in shell_handled: _shell_skip_keys.add("brandName")
+                    if "logoText" in shell_handled: _shell_skip_keys.update(("logoText", "logo_text"))
+                    if "ctaText" in shell_handled: _shell_skip_keys.update(("ctaText", "cta_text", "primaryCta", "buttonText"))
+                    if "ctaLink" in shell_handled: _shell_skip_keys.update(("ctaLink", "cta_link", "primaryCtaLink"))
+                    if "stickyGlass" in shell_handled: _shell_skip_keys.add("stickyGlass")
+                elif p_name == "footer":
+                    if "footer_brandName" in shell_handled: _shell_skip_keys.add("brandName")
+                    if "footer_tagline" in shell_handled: _shell_skip_keys.add("tagline")
+                    if "footer_copyright" in shell_handled: _shell_skip_keys.add("copyright")
+                    if "footer_phone" in shell_handled: _shell_skip_keys.add("phone")
+                    if "footer_email" in shell_handled: _shell_skip_keys.add("email")
                 for k, val in p_data.items():
+                    if k in _shell_skip_keys or k == "_baseline":
+                        continue
                     if isinstance(val, str) and val.strip():
                         orig_val = orig_s.get(k)
                         if orig_val and isinstance(orig_val, str) and orig_val.strip() and orig_val != val:
-                            apply_smart_replace(orig_val.strip(), val.strip())
+                            apply_smart_replace(
+                                orig_val.strip(),
+                                val.strip(),
+                                replace_all=k.lower() in ("email", "phone", "contact_email", "contact_phone"),
+                            )
 
             # (e) Persist Custom Element Colors into HTML/CSS files (preserving untouched sections on partial auto-save)
             def _is_safe_color(val: Any) -> str:
@@ -4495,9 +4643,12 @@ async def _edit_live_preview_manual(
                 "headlineColor", "titleColor", "sectionTitleColor",
                 "subtitleColor", "subheadlineColor", "sectionSubtitleColor",
                 "storyColor", "descriptionColor",
-                "badgeColor", "tagColor",
+                "badgeColor", "tagColor", "badgeBgColor",
                 "ctaColor", "primaryCtaColor", "buttonColor", "secondaryCtaColor",
-                "brandNameColor", "logoTextColor",
+                "ctaBgColor", "primaryCtaBgColor", "buttonBgColor", "secondaryCtaBgColor",
+                "brandNameColor", "logoTextColor", "logoBgColor",
+                "navLinksColor", "navLinksBgColor",
+                "headerBgColor", "footerBgColor", "sectionBgColor",
                 "taglineColor", "copyrightColor",
                 "phoneColor", "emailColor", "addressColor",
             )
@@ -4535,40 +4686,77 @@ async def _edit_live_preview_manual(
                 if c:
                     sec_rules.append(f"{sec_sel} p, {sec_sel} .hero-sub, {sec_sel} .hero-subtitle, {sec_sel} .subtitle, {sec_sel} .story-content, {sec_sel} .story-text p, {sec_sel} .lead {{ color: {c} !important; }}")
 
-                # Badge / Top Pill / Tag color
+                # Section / Header / Footer Background color
+                c = _is_safe_color(p_data.get("headerBgColor"))
+                if c:
+                    sec_rules.append(f"header, .ss-header, .ss-drawer, .navbar, .site-header {{ background-color: {c} !important; background-image: none !important; }}")
+                c = _is_safe_color(p_data.get("footerBgColor"))
+                if c:
+                    sec_rules.append(f"footer, .ss-footer, .site-footer {{ background-color: {c} !important; background-image: none !important; }}")
+                c = _is_safe_color(p_data.get("sectionBgColor"))
+                if c and safe_sec_key not in ("navbar", "footer"):
+                    sec_rules.append(f"{sec_sel} {{ background-color: {c} !important; background-image: none !important; }}")
+
+                # Badge / Top Pill / Tag color & background
                 c = _is_safe_color(p_data.get("badgeColor") or p_data.get("tagColor"))
                 if c:
                     sec_rules.append(f"{sec_sel} .badge, {sec_sel} .pill, {sec_sel} .hero-badge, {sec_sel} .status-pill, {sec_sel} .section-tag {{ color: {c} !important; border-color: {c}44 !important; }}")
+                c = _is_safe_color(p_data.get("badgeBgColor"))
+                if c:
+                    sec_rules.append(f"{sec_sel} .badge, {sec_sel} .pill, {sec_sel} .hero-badge, {sec_sel} .status-pill, {sec_sel} .section-tag {{ background-color: {c} !important; background-image: none !important; }}")
 
-                # Primary CTA / Button color
+                # Primary CTA / Button text color & background color
                 c = _is_safe_color(p_data.get("ctaColor") or p_data.get("primaryCtaColor") or p_data.get("buttonColor"))
                 if c:
-                    sec_rules.append(f"{sec_sel} .btn-primary, {sec_sel} .hero-cta, {sec_sel} .cta-button, {sec_sel} .primary-btn {{ color: {c} !important; }}")
+                    sec_rules.append(f"{sec_sel} .btn-primary, {sec_sel} .hero-cta, {sec_sel} .cta-button, {sec_sel} .primary-btn, {sec_sel} button[type='submit'], {sec_sel} .ss-cta-btn, {sec_sel} [data-ss-nav-cta] {{ color: {c} !important; }}")
+                c = _is_safe_color(p_data.get("ctaBgColor") or p_data.get("primaryCtaBgColor") or p_data.get("buttonBgColor"))
+                if c:
+                    sec_rules.append(
+                        f"{sec_sel} .btn-primary, {sec_sel} .hero-cta, {sec_sel} .cta-button, {sec_sel} .primary-btn, "
+                        f"{sec_sel} button[type='submit'], {sec_sel} .ss-cta-btn, {sec_sel} [data-ss-nav-cta] "
+                        f"{{ background: {c} !important; background-color: {c} !important; background-image: none !important; border-color: {c} !important; }}"
+                    )
+                    if safe_sec_key == "navbar":
+                        sec_rules.append(f".ss-cta-btn, [data-ss-nav-cta] {{ background: {c} !important; background-color: {c} !important; background-image: none !important; border-color: {c} !important; }}")
 
-                # Secondary CTA color
+                # Secondary CTA text color & background color
                 c = _is_safe_color(p_data.get("secondaryCtaColor"))
                 if c:
                     sec_rules.append(f"{sec_sel} .btn-secondary, {sec_sel} .btn-outline, {sec_sel} .secondary-cta {{ color: {c} !important; }}")
+                c = _is_safe_color(p_data.get("secondaryCtaBgColor"))
+                if c:
+                    sec_rules.append(f"{sec_sel} .btn-secondary, {sec_sel} .btn-outline, {sec_sel} .secondary-cta {{ background: {c} !important; background-color: {c} !important; background-image: none !important; border-color: {c} !important; }}")
 
                 # Brand Name color
                 c = _is_safe_color(p_data.get("brandNameColor"))
                 if c:
-                    sec_rules.append(f".brand-logo, .brand-name, .logo, .navbar-brand, .logo-text, .footer-logo {{ color: {c} !important; }}")
+                    sec_rules.append(f".brand-logo, .brand-name, .logo, .navbar-brand, .logo-text, .footer-logo, .ss-brand, .ss-brand-text {{ color: {c} !important; }}")
 
-                # Logo Code / Monogram color
+                # Logo Code / Monogram color & background
                 c = _is_safe_color(p_data.get("logoTextColor"))
                 if c:
-                    sec_rules.append(f".brand-code, .logo-monogram, .logo-mark {{ color: {c} !important; }}")
+                    sec_rules.append(f".brand-code, .logo-monogram, .logo-mark, .ss-brand-mark {{ color: {c} !important; }}")
+                c = _is_safe_color(p_data.get("logoBgColor"))
+                if c:
+                    sec_rules.append(f".brand-code, .logo-monogram, .logo-mark, .ss-brand-mark {{ background-color: {c} !important; background-image: none !important; }}")
+
+                # Nav Links color & background
+                c = _is_safe_color(p_data.get("navLinksColor"))
+                if c:
+                    sec_rules.append(f"header nav a:not(.brand-logo):not(.ss-cta-btn), .ss-header a.ss-nav-link, .ss-drawer a.ss-drawer-link {{ color: {c} !important; }}")
+                c = _is_safe_color(p_data.get("navLinksBgColor"))
+                if c:
+                    sec_rules.append(f"header nav a:not(.brand-logo):not(.ss-cta-btn), .ss-header a.ss-nav-link, .ss-drawer a.ss-drawer-link {{ background-color: {c} !important; padding: 0.35rem 0.65rem; border-radius: 0.5rem; }}")
 
                 # Tagline color
                 c = _is_safe_color(p_data.get("taglineColor"))
                 if c:
-                    sec_rules.append(f"footer p, footer .tagline {{ color: {c} !important; }}")
+                    sec_rules.append(f"footer p, footer .tagline, .ss-footer-copy {{ color: {c} !important; }}")
 
                 # Copyright color
                 c = _is_safe_color(p_data.get("copyrightColor"))
                 if c:
-                    sec_rules.append(f".copyright, footer small, footer p:last-child {{ color: {c} !important; }}")
+                    sec_rules.append(f".copyright, footer small, footer p:last-child, .ss-footer-meta {{ color: {c} !important; }}")
 
                 # Contact colors
                 for f_key, sel in [("phoneColor", "a[href^='tel:'], .phone, .contact-phone"), ("emailColor", "a[href^='mailto:'], .email, .contact-email"), ("addressColor", ".address, .contact-address, address")]:
@@ -4637,7 +4825,7 @@ async def _edit_live_preview_manual(
                             touched_color_sections.add(safe_sec_key)
                         if should_emit_bg:
                             touched_color_sections.add(safe_sec_key)
-                            sec_rules.append(f"{t_sel} {{ background-color: {t_bg} !important; }}")
+                            sec_rules.append(f"{t_sel} {{ background-color: {t_bg} !important; background-image: none !important; }}")
 
                 if sec_rules:
                     section_color_blocks[safe_sec_key] = sec_rules
@@ -4645,7 +4833,32 @@ async def _edit_live_preview_manual(
                     section_color_meta[safe_sec_key] = sec_meta
 
             if section_color_blocks or touched_color_sections:
-                def _render_merged_style(existing_html: str) -> str:
+                _SHARED_COLOR_SECTIONS = {"navbar", "footer"}
+                _EXCLUDED_COLOR_DOCS = {"watermark-license.html", "commercial-license.html", "license.html"}
+                _active_color_page = (
+                    os.path.basename(str(request.page or "").replace("\\", "/")).lower()
+                    if request.page
+                    else "index.html"
+                )
+                if _active_color_page in ("navbar.html", "footer.html", "header.html"):
+                    _active_color_page = ""
+
+                def _render_merged_style(existing_html: str, *, include_page_sections: bool) -> str:
+                    allowed_blocks = {
+                        k: v for k, v in section_color_blocks.items()
+                        if include_page_sections or k in _SHARED_COLOR_SECTIONS
+                    }
+                    allowed_meta = {
+                        k: v for k, v in section_color_meta.items()
+                        if include_page_sections or k in _SHARED_COLOR_SECTIONS
+                    }
+                    allowed_touched = {
+                        k for k in touched_color_sections
+                        if include_page_sections or k in _SHARED_COLOR_SECTIONS
+                    }
+                    if not allowed_blocks and not allowed_touched:
+                        return existing_html
+
                     style_match = re.search(r'<style id="studio-custom-colors">([\s\S]*?)</style>', existing_html)
                     existing_inner = style_match.group(1) if style_match else ""
                     # Preserve section-marked blocks from untouched sections
@@ -4669,16 +4882,16 @@ async def _edit_live_preview_manual(
                         ]
                         if legacy_lines:
                             preserved["_legacy"] = "\n".join(legacy_lines)
-                    for sec_key in touched_color_sections:
-                        if sec_key in section_color_blocks:
-                            preserved[sec_key] = "\n".join(section_color_blocks[sec_key])
+                    for sec_key in allowed_touched:
+                        if sec_key in allowed_blocks:
+                            preserved[sec_key] = "\n".join(allowed_blocks[sec_key])
                         else:
                             preserved.pop(sec_key, None)
-                        if sec_key in section_color_meta:
-                            preserved_meta[sec_key] = section_color_meta[sec_key]
+                        if sec_key in allowed_meta:
+                            preserved_meta[sec_key] = allowed_meta[sec_key]
                         else:
                             preserved_meta.pop(sec_key, None)
-                    for sec_key, r_list in section_color_blocks.items():
+                    for sec_key, r_list in allowed_blocks.items():
                         preserved[sec_key] = "\n".join(r_list)
                     has_any_rules = any(bool(v.strip()) for v in preserved.values())
                     if not has_any_rules and not preserved_meta:
@@ -4694,20 +4907,23 @@ async def _edit_live_preview_manual(
                     if preserved_meta:
                         parts.append(f"/* [studio-color-meta] {json.dumps(preserved_meta, ensure_ascii=False)} [/studio-color-meta] */")
                     new_block = '<style id="studio-custom-colors">\n' + "\n".join(parts) + "\n</style>"
-                    if style_match:
-                        return existing_html[:style_match.start()] + new_block + existing_html[style_match.end():]
-                    if "</head>" in existing_html:
-                        return existing_html.replace("</head>", f"  {new_block}\n</head>", 1)
-                    if "</body>" in existing_html:
-                        return existing_html.replace("</body>", f"  {new_block}\n</body>", 1)
-                    return existing_html + "\n" + new_block
+                    # Always place studio-custom-colors at the END of <head> so per-element colors win over shell.css & theme styles.
+                    base_html = (existing_html[:style_match.start()] + existing_html[style_match.end():]) if style_match else existing_html
+                    if "</head>" in base_html:
+                        return base_html.replace("</head>", f"  {new_block}\n</head>", 1)
+                    if "</body>" in base_html:
+                        return base_html.replace("</body>", f"  {new_block}\n</body>", 1)
+                    return base_html + "\n" + new_block
 
                 for fname, content in list(files_dict.items()):
-                    if fname.endswith(".html"):
-                        updated_html = _render_merged_style(content)
-                        if updated_html != content:
-                            files_dict[fname] = updated_html
-                            updated_filenames.add(fname)
+                    base_fn = os.path.basename(fname.replace("\\", "/")).lower()
+                    if not fname.endswith(".html") or is_shared_shell_partial_path(fname) or base_fn in _EXCLUDED_COLOR_DOCS:
+                        continue
+                    is_target_page = bool(_active_color_page) and base_fn == _active_color_page
+                    updated_html = _render_merged_style(content, include_page_sections=is_target_page)
+                    if updated_html != content:
+                        files_dict[fname] = updated_html
+                        updated_filenames.add(fname)
 
     await asyncio.to_thread(_run_deterministic_replacements)
 
@@ -5013,7 +5229,16 @@ Here are the codebase files:
         except Exception:
             pass
     
-    return {"status": "success", "template_id": str(template_id), "title": template.title, "thumbnail_url": template.thumbnail_url, "original_template_id": original_template_id, "ai_credits": remaining_tokens}
+    return {
+        "status": "success",
+        "template_id": str(template_id),
+        "title": template.title,
+        "thumbnail_url": template.thumbnail_url,
+        "original_template_id": original_template_id,
+        "ai_credits": remaining_tokens,
+        "updated_files": sorted(updated_filenames),
+        "saved_changes": bool(updated_filenames or title_changed or has_build_dirs),
+    }
 
 
 
@@ -5086,61 +5311,21 @@ async def apply_live_preview_theme_color(
     border_subtle = f"rgba({r}, {g}, {b}, 0.25)"
 
     luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0
-    is_dark_theme = luminance < 0.08
-    btn_bg_color = "#FFFFFF" if is_dark_theme else hex_formatted
-    btn_hover_color = "#E4E4E7" if is_dark_theme else hover_hex
-    btn_text_color = "#09090B" if is_dark_theme else ("#111111" if luminance > 0.72 else "#FFFFFF")
-    btn_grad_css = "#FFFFFF" if is_dark_theme else f"linear-gradient(135deg, {hex_formatted} 0%, {hover_hex} 100%)"
-    btn_grad_rev_css = "#E4E4E7" if is_dark_theme else f"linear-gradient(135deg, {hover_hex} 0%, {hex_formatted} 100%)"
+    # Never hijack the entire website's background into dark mode when picking a dark primary color.
+    # Primary color strictly updates primary buttons, shared CTA, brand mark, and primary accents.
+    btn_bg_color = hex_formatted
+    btn_hover_color = hover_hex
+    btn_text_color = "#0F172A" if luminance > 0.65 else "#FFFFFF"
+    btn_grad_css = f"linear-gradient(135deg, {hex_formatted} 0%, {hover_hex} 100%)"
+    btn_grad_rev_css = f"linear-gradient(135deg, {hover_hex} 0%, {hex_formatted} 100%)"
 
     is_new_clone = original_id != template.id
     updated_files = []
 
-    dark_surface_block = ""
-    dark_extra_css = ""
-    if is_dark_theme:
-        dark_surface_block = (
-            f"  color-scheme: dark;\n"
-            f"  --color-bg-primary: {hex_formatted} !important;\n"
-            f"  --color-bg-secondary: #141417 !important;\n"
-            f"  --color-bg-glass: rgba(9, 9, 11, 0.88) !important;\n"
-            f"  --bg-primary: {hex_formatted} !important;\n"
-            f"  --bg-secondary: #141417 !important;\n"
-            f"  --bg: {hex_formatted} !important;\n"
-            f"  --background: {hex_formatted} !important;\n"
-            f"  --surface: #141417 !important;\n"
-            f"  --color-bg: {hex_formatted} !important;\n"
-            f"  --color-surface: #141417 !important;\n"
-            f"  --color-text-primary: #FFFFFF !important;\n"
-            f"  --color-text-muted: #D4D4D8 !important;\n"
-            f"  --text-primary: #FFFFFF !important;\n"
-            f"  --text-muted: #D4D4D8 !important;\n"
-            f"  --color-border: rgba(255, 255, 255, 0.16) !important;\n"
-        )
-        dark_extra_css = (
-            f"html, body, #root, #app, main, section, footer, .site-footer, "
-            f".bg-white, .bg-gray-50, .bg-slate-50, .bg-neutral-50, .bg-zinc-50 {{\n"
-            f"  background-color: {hex_formatted} !important;\n"
-            f"  color: #FFFFFF !important;\n"
-            f"}}\n"
-            f"header, .site-header, .navbar {{\n"
-            f"  background-color: rgba(9, 9, 11, 0.9) !important;\n"
-            f"  border-color: rgba(255, 255, 255, 0.14) !important;\n"
-            f"}}\n"
-            f".card, .offering-card, .service-card, .feature-card, .showcase-card, .testimonial-card, .contact-card, article {{\n"
-            f"  background-color: #141417 !important;\n"
-            f"  color: #FFFFFF !important;\n"
-            f"  border-color: rgba(255, 255, 255, 0.16) !important;\n"
-            f"}}\n"
-            f"h1, h2, h3, h4, h5, h6, .brand-logo, .section-title {{ color: #FFFFFF !important; }}\n"
-            f"p, .nav-link, .offering-desc, .section-subtitle {{ color: #D4D4D8 !important; }}\n"
-        )
-
-    # Universal override block for both CSS stylesheets and HTML <style> tags
+    # Universal override block scoped strictly to primary/CTA tokens (never overwrites page backgrounds or secondary/outline buttons)
     override_rule = (
         f"/* [STUDIO_APPLIED_THEME_COLOR] */\n"
         f":root, :root[data-theme='light'], :root[data-theme='dark'], html, body {{\n"
-        f"{dark_surface_block}"
         f"  --c-primary: {hex_formatted} !important;\n"
         f"  --c-primary-hover: {hover_hex} !important;\n"
         f"  --color-primary: {hex_formatted} !important;\n"
@@ -5149,64 +5334,44 @@ async def apply_live_preview_theme_color(
         f"  --primary: {hex_formatted} !important;\n"
         f"  --primary-color: {hex_formatted} !important;\n"
         f"  --primary-hover: {hover_hex} !important;\n"
-        f"  --accent: {hex_formatted} !important;\n"
-        f"  --accent-color: {hex_formatted} !important;\n"
-        f"  --accent-primary: {hex_formatted} !important;\n"
-        f"  --accent-hover: {hover_hex} !important;\n"
-        f"  --color-accent: {hex_formatted} !important;\n"
+        f"  --primary-dark: {hover_hex} !important;\n"
         f"  --theme-color: {hex_formatted} !important;\n"
-        f"  --brand: {hex_formatted} !important;\n"
-        f"  --brand-color: {hex_formatted} !important;\n"
         f"  --cta-bg: {hex_formatted} !important;\n"
-        f"  --accent-gold: {hex_formatted} !important;\n"
-        f"  --accent-gold-hover: {hover_hex} !important;\n"
-        f"  --blue: {hex_formatted} !important;\n"
-        f"  --violet: {hover_hex} !important;\n"
-        f"  --cyan: {hex_formatted} !important;\n"
-        f"  --green: {hex_formatted} !important;\n"
-        f"  --red: {hex_formatted} !important;\n"
-        f"  --red-dim: {hover_hex} !important;\n"
-        f"  --grad: {btn_grad_css} !important;\n"
-        f"  --grad-r: {btn_grad_rev_css} !important;\n"
+        f"  --ss-cta-bg: {hex_formatted} !important;\n"
+        f"  --ss-cta-hover-bg: {hover_hex} !important;\n"
+        f"  --ss-cta-fg: {btn_text_color} !important;\n"
+        f"  --ss-cta-hover-fg: {btn_text_color} !important;\n"
+        f"  --ss-brand-badge-bg: {hex_formatted} !important;\n"
+        f"  --ss-brand-badge-fg: {btn_text_color} !important;\n"
+        f"  --ss-header-accent: {hex_formatted} !important;\n"
+        f"  --ss-footer-accent: {hex_formatted} !important;\n"
         f"  --glow-blue: rgba({r}, {g}, {b}, 0.25) !important;\n"
-        f"  --glow-vio: rgba({r_hover}, {g_hover}, {b_hover}, 0.2) !important;\n"
-        f"  --border2: rgba({r}, {g}, {b}, 0.3) !important;\n"
         f"}}\n"
-        f"{dark_extra_css}"
-        f".btn-primary, .nav-cta, .hero-cta, .btn, .button, .primary-btn, .cta-btn, .cta-button, "
+        f".btn-primary, .nav-cta, .hero-cta, .primary-btn, .cta-btn, .cta-button, "
+        f".ss-cta-btn, [data-ss-nav-cta], "
         f"a.btn-primary, button.btn-primary, button[type='submit'], input[type='submit'], "
-        f"[data-theme-color='true'], [class*='btn-primary'], [class*='nav-cta'], "
-        f"a[class*='rounded'][class*='bg-indigo-'], a[class*='rounded'][class*='bg-blue-'], "
-        f"a[class*='rounded'][class*='bg-orange-'], a[class*='rounded'][class*='bg-violet-'], "
-        f"a[class*='rounded'][class*='bg-purple-'], a[class*='rounded'][class*='bg-emerald-'], "
-        f"button[class*='bg-indigo-'], button[class*='bg-blue-'], button[class*='bg-orange-'], "
-        f"button[class*='bg-violet-'], button[class*='bg-purple-'], button[class*='bg-emerald-'] {{\n"
+        f"[data-theme-color='true'], [class*='btn-primary'], [class*='nav-cta'] {{\n"
         f"  background: {btn_grad_css} !important;\n"
         f"  background-color: {btn_bg_color} !important;\n"
         f"  background-image: {btn_grad_css} !important;\n"
         f"  border-color: {btn_bg_color} !important;\n"
         f"  color: {btn_text_color} !important;\n"
-        f"  box-shadow: 0 4px 18px rgba({r}, {g}, {b}, 0.35) !important;\n"
+        f"  box-shadow: 0 4px 18px rgba({r}, {g}, {b}, 0.30) !important;\n"
         f"}}\n"
-        f".btn-primary:hover, .nav-cta:hover, .hero-cta:hover, .primary-btn:hover, .cta-btn:hover {{\n"
+        f".btn-primary:hover, .nav-cta:hover, .hero-cta:hover, .primary-btn:hover, "
+        f".cta-btn:hover, .ss-cta-btn:hover, [data-ss-nav-cta]:hover {{\n"
         f"  background: {btn_grad_rev_css} !important;\n"
         f"  background-color: {btn_hover_color} !important;\n"
         f"  background-image: {btn_grad_rev_css} !important;\n"
         f"  border-color: {btn_hover_color} !important;\n"
         f"  color: {btn_text_color} !important;\n"
         f"}}\n"
-        f".nav-logo, h1 .accent, .accent, .accent-text, [class*='accent-text'], .gradient-text, .text-gradient, a.brand-logo span, .hero-subtitle span {{\n"
-        f"  background: {btn_grad_css} !important;\n"
-        f"  background-clip: text !important;\n"
-        f"  -webkit-background-clip: text !important;\n"
-        f"  -webkit-text-fill-color: {'#FFFFFF' if is_dark_theme else 'transparent'} !important;\n"
-        f"}}\n"
         f".text-primary, [class*='text-primary'], .nav-links a:hover, .brand-text, .gold-text {{\n"
         f"  color: {btn_bg_color} !important;\n"
         f"}}\n"
         f".pulse, .status-dot {{\n"
         f"  background: {hex_formatted} !important;\n"
-        f"  box-shadow: 0 0 0 0 rgba({r}, {g}, {b}, 0.5) !important;\n"
+        f"  box-shadow: 0 0 0 0 rgba({r}, {g}, {b}, 0.45) !important;\n"
         f"}}\n"
         f"#crosshair, .tape-stripe {{ border-color: {hex_formatted} !important; }}\n"
         f"#crosshair::before, #crosshair::after {{ background: {hex_formatted} !important; }}\n"
@@ -5215,42 +5380,28 @@ async def apply_live_preview_theme_color(
     )
 
     def update_css_text(css_text: str) -> str:
-        # 1. Update standard variables across all variants
+        # 1. Update ONLY primary/CTA CSS variables (do NOT clobber --accent, --blue, --cyan, --green, --red, or page backgrounds)
         css_text = re.sub(r'(--c-primary\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', css_text)
         css_text = re.sub(r'(--c-primary-hover\s*:\s*)[^;]+;', rf'\g<1>{hover_hex};', css_text)
-        css_text = re.sub(r'(--c-accent\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', css_text)
         css_text = re.sub(r'(--color-primary\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', css_text)
         css_text = re.sub(r'(--color-primary-dark\s*:\s*)[^;]+;', rf'\g<1>{hover_hex};', css_text)
         css_text = re.sub(r'(--color-primary-hover\s*:\s*)[^;]+;', rf'\g<1>{hover_hex};', css_text)
-        css_text = re.sub(r'(--color-accent\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', css_text)
-        css_text = re.sub(r'(--color-accent-hover\s*:\s*)[^;]+;', rf'\g<1>{hover_hex};', css_text)
         css_text = re.sub(r'(--primary\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', css_text)
         css_text = re.sub(r'(--primary-hover\s*:\s*)[^;]+;', rf'\g<1>{hover_hex};', css_text)
         css_text = re.sub(r'(--primary-dark\s*:\s*)[^;]+;', rf'\g<1>{hover_hex};', css_text)
         css_text = re.sub(r'(--primary-color\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', css_text)
         css_text = re.sub(r'(--theme-color\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', css_text)
-        css_text = re.sub(r'(--accent\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', css_text)
-        css_text = re.sub(r'(--accent-color\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', css_text)
-        css_text = re.sub(r'(--accent-primary\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', css_text)
-        css_text = re.sub(r'(--accent-hover\s*:\s*)[^;]+;', rf'\g<1>{hover_hex};', css_text)
-        css_text = re.sub(r'(--accent-gold\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', css_text)
-        css_text = re.sub(r'(--accent-gold-hover\s*:\s*)[^;]+;', rf'\g<1>{hover_hex};', css_text)
-        css_text = re.sub(r'(--accent-amber\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', css_text)
         css_text = re.sub(r'(--border-subtle\s*:\s*)[^;]+;', rf'\g<1>{border_subtle};', css_text)
         css_text = re.sub(r'(--cta-bg\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', css_text)
-        css_text = re.sub(r'(--brand\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', css_text)
-        css_text = re.sub(r'(--brand-color\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', css_text)
-        css_text = re.sub(r'(--blue\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', css_text)
-        css_text = re.sub(r'(--violet\s*:\s*)[^;]+;', rf'\g<1>{hover_hex};', css_text)
-        css_text = re.sub(r'(--cyan\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', css_text)
-        css_text = re.sub(r'(--green\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', css_text)
-        css_text = re.sub(r'(--red\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', css_text)
-        css_text = re.sub(r'(--red-dim\s*:\s*)[^;]+;', rf'\g<1>{hover_hex};', css_text)
-        css_text = re.sub(r'(--grad\s*:\s*)[^;]+;', rf'\g<1>linear-gradient(135deg, {hex_formatted} 0%, {hover_hex} 100%);', css_text)
-        css_text = re.sub(r'(--grad-r\s*:\s*)[^;]+;', rf'\g<1>linear-gradient(135deg, {hover_hex} 0%, {hex_formatted} 100%);', css_text)
+        css_text = re.sub(r'(--ss-cta-bg\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', css_text)
+        css_text = re.sub(r'(--ss-cta-hover-bg\s*:\s*)[^;]+;', rf'\g<1>{hover_hex};', css_text)
+        css_text = re.sub(r'(--ss-cta-fg\s*:\s*)[^;]+;', rf'\g<1>{btn_text_color};', css_text)
+        css_text = re.sub(r'(--ss-cta-hover-fg\s*:\s*)[^;]+;', rf'\g<1>{btn_text_color};', css_text)
+        css_text = re.sub(r'(--ss-brand-badge-bg\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', css_text)
+        css_text = re.sub(r'(--ss-brand-badge-fg\s*:\s*)[^;]+;', rf'\g<1>{btn_text_color};', css_text)
+        css_text = re.sub(r'(--ss-header-accent\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', css_text)
+        css_text = re.sub(r'(--ss-footer-accent\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', css_text)
         css_text = re.sub(r'(--glow-blue\s*:\s*)[^;]+;', rf'\g<1>rgba({r}, {g}, {b}, 0.25);', css_text)
-        css_text = re.sub(r'(--glow-vio\s*:\s*)[^;]+;', rf'\g<1>rgba({r_hover}, {g_hover}, {b_hover}, 0.2);', css_text)
-        css_text = re.sub(r'(--border2\s*:\s*)[^;]+;', rf'\g<1>rgba({r}, {g}, {b}, 0.3);', css_text)
 
         # 2. Universal override block at top of CSS file to guarantee priority
         if "/* [STUDIO_APPLIED_THEME_COLOR] */" in css_text:
@@ -5292,16 +5443,12 @@ async def apply_live_preview_theme_color(
             content = re.sub(r'(--primary\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', content)
             content = re.sub(r'(--primary-color\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', content)
             content = re.sub(r'(--primary-hover\s*:\s*)[^;]+;', rf'\g<1>{hover_hex};', content)
-            content = re.sub(r'(--accent\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', content)
-            content = re.sub(r'(--accent-color\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', content)
-            content = re.sub(r'(--blue\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', content)
-            content = re.sub(r'(--violet\s*:\s*)[^;]+;', rf'\g<1>{hover_hex};', content)
-            content = re.sub(r'(--cyan\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', content)
-            content = re.sub(r'(--green\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', content)
-            content = re.sub(r'(--red\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', content)
-            content = re.sub(r'(--red-dim\s*:\s*)[^;]+;', rf'\g<1>{hover_hex};', content)
-            content = re.sub(r'(--grad\s*:\s*)[^;]+;', rf'\g<1>linear-gradient(135deg, {hex_formatted} 0%, {hover_hex} 100%);', content)
-            content = re.sub(r'(--grad-r\s*:\s*)[^;]+;', rf'\g<1>linear-gradient(135deg, {hover_hex} 0%, {hex_formatted} 100%);', content)
+            content = re.sub(r'(--ss-cta-bg\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', content)
+            content = re.sub(r'(--ss-cta-hover-bg\s*:\s*)[^;]+;', rf'\g<1>{hover_hex};', content)
+            content = re.sub(r'(--ss-cta-fg\s*:\s*)[^;]+;', rf'\g<1>{btn_text_color};', content)
+            content = re.sub(r'(--ss-cta-hover-fg\s*:\s*)[^;]+;', rf'\g<1>{btn_text_color};', content)
+            content = re.sub(r'(--ss-brand-badge-bg\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', content)
+            content = re.sub(r'(--ss-brand-badge-fg\s*:\s*)[^;]+;', rf'\g<1>{btn_text_color};', content)
             return f"{tag_open}{content}{tag_close}"
 
         html_text = re.sub(r'(<style\b[^>]*>)([\s\S]*?)(</style>)', _replace_style_content, html_text, flags=re.I)
@@ -5332,6 +5479,7 @@ async def apply_live_preview_theme_color(
                 target_dirs.append(p_dir)
 
     def _apply_theme_to_disk_sync() -> None:
+        from app.services.shared_shell import is_shared_shell_partial_path as _is_partial_path
         for t_dir in target_dirs:
             for root, dirs, files in os.walk(t_dir):
                 dirs[:] = [d for d in dirs if d not in ["dist", "build", "node_modules", ".output", ".git", "__MACOSX", ".venv"]]
@@ -5352,6 +5500,8 @@ async def apply_live_preview_theme_color(
                         except Exception as err:
                             logger.warning(f"Failed updating CSS file {rel_path}: {err}")
                     elif f_name.endswith(".html") or f_name.endswith(".htm"):
+                        if _is_partial_path(rel_path) or f_name.lower() in ("watermark-license.html", "commercial-license.html", "license.html"):
+                            continue
                         try:
                             with open(f_path, "r", encoding="utf-8", errors="ignore") as _f:
                                 original = _f.read()
@@ -10308,6 +10458,9 @@ async def serve_live_preview(
                     raise ValueError("No HTML content available to serve")
 
                 html_out = selected_html
+                from app.services.shared_shell import is_shared_shell_partial_content, wrap_shell_partial_for_preview
+                if is_shared_shell_partial_content(html_out, target_html_name or filepath):
+                    html_out = wrap_shell_partial_for_preview(html_out, target_html_name or filepath, index_html_content or "")
                 preloader_failsafe_block = f"""<head>
   <base href="/api/v1/preview/live/{template_id}/" />
   <style id="studio-preloader-failsafe-style">
@@ -11302,7 +11455,19 @@ async def serve_live_preview(
         if mime_type == "text/html":
             try:
                 html_content = content.decode("utf-8", errors="ignore")
-                
+
+                # 0. Wrap standalone shared-shell partial fragments (navbar.html / footer.html) with shell.css/shell.js
+                from app.services.shared_shell import is_shared_shell_partial_content, wrap_shell_partial_for_preview
+                if is_shared_shell_partial_content(html_content, filepath):
+                    _idx_html = ""
+                    try:
+                        _idx_cand = _safe_contained_file(Path(preview_dir).resolve(), "index.html")
+                        if _idx_cand and _idx_cand.is_file():
+                            _idx_html = _idx_cand.read_text(encoding="utf-8", errors="ignore")
+                    except Exception:
+                        pass
+                    html_content = wrap_shell_partial_for_preview(html_content, filepath, _idx_html)
+
                 # 1. Rewrite absolute references to relative on all HTML preview pages
                 html_content = re.sub(r'src="/(?![/])', 'src="./', html_content)
                 html_content = re.sub(r'href="/(?![/])', 'href="./', html_content)
@@ -11339,15 +11504,15 @@ async def serve_live_preview(
                             --primary: {primary_color} !important;
                             --primary-color: {primary_color} !important;
                             --theme-color: {primary_color} !important;
-                            --accent: {primary_color} !important;
-                            --accent-color: {primary_color} !important;
                             --cta-bg: {primary_color} !important;
+                            --ss-cta-bg: {primary_color} !important;
+                            --ss-brand-badge-bg: {primary_color} !important;
                           }}
-                          a, button, .btn-primary, .bg-primary {{
+                          .btn-primary, .cta-btn, .cta-button, .hero-cta, .primary-btn, .ss-cta-btn, [data-ss-nav-cta], .bg-primary {{
                             background-color: {primary_color} !important;
                             border-color: {primary_color} !important;
                           }}
-                          .text-primary, a:hover {{
+                          .text-primary {{
                             color: {primary_color} !important;
                           }}
                         </style>
@@ -11528,63 +11693,45 @@ async def serve_live_preview(
               '--primary-color: ' + color + ' !important;' +
               '--primary-hover: ' + hoverColor + ' !important;' +
               '--primary-dark: ' + hoverColor + ' !important;' +
-              '--accent: ' + color + ' !important;' +
-              '--accent-color: ' + color + ' !important;' +
-              '--accent-primary: ' + color + ' !important;' +
-              '--accent-hover: ' + hoverColor + ' !important;' +
-              '--color-accent: ' + color + ' !important;' +
               '--theme-color: ' + color + ' !important;' +
-              '--brand: ' + color + ' !important;' +
-              '--brand-color: ' + color + ' !important;' +
               '--cta-bg: ' + color + ' !important;' +
-              '--accent-gold: ' + color + ' !important;' +
-              '--accent-gold-hover: ' + hoverColor + ' !important;' +
-              '--accent-amber: ' + color + ' !important;' +
-              '--blue: ' + color + ' !important;' +
-              '--violet: ' + hoverColor + ' !important;' +
-              '--cyan: ' + color + ' !important;' +
-              '--green: ' + color + ' !important;' +
-              '--red: ' + color + ' !important;' +
-              '--red-dim: ' + hoverColor + ' !important;' +
-              '--grad: ' + gradCss + ' !important;' +
-              '--grad-r: ' + gradRevCss + ' !important;' +
+              '--ss-cta-bg: ' + color + ' !important;' +
+              '--ss-cta-hover-bg: ' + hoverColor + ' !important;' +
+              '--ss-cta-fg: ' + ((0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.65 ? '#0F172A' : '#FFFFFF') + ' !important;' +
+              '--ss-cta-hover-fg: ' + ((0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.65 ? '#0F172A' : '#FFFFFF') + ' !important;' +
+              '--ss-brand-badge-bg: ' + color + ' !important;' +
+              '--ss-brand-badge-fg: ' + ((0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.65 ? '#0F172A' : '#FFFFFF') + ' !important;' +
+              '--ss-header-accent: ' + color + ' !important;' +
+              '--ss-footer-accent: ' + color + ' !important;' +
               '--glow-blue: rgba(' + r + ',' + g + ',' + b + ',0.25) !important;' +
-              '--glow-vio: rgba(' + rH + ',' + gH + ',' + bH + ',0.2) !important;' +
-              '--border2: rgba(' + r + ',' + g + ',' + b + ',0.3) !important;' +
               '}}' +
-              '.btn-primary, .nav-cta, .hero-cta, .btn, .button, .primary-btn, a.btn-primary, button.btn-primary, [data-theme-color="true"], [class*="btn-primary"], [class*="nav-cta"] {{' +
+              '.btn-primary, .nav-cta, .hero-cta, .primary-btn, .cta-btn, .cta-button, .ss-cta-btn, [data-ss-nav-cta], a.btn-primary, button.btn-primary, button[type="submit"], input[type="submit"], [data-theme-color="true"], [class*="btn-primary"], [class*="nav-cta"] {{' +
               'background: ' + gradCss + ' !important;' +
               'background-color: ' + color + ' !important;' +
               'background-image: ' + gradCss + ' !important;' +
               'border-color: ' + color + ' !important;' +
-              'color: #ffffff !important;' +
-              'box-shadow: 0 4px 18px rgba(' + r + ',' + g + ',' + b + ',0.35) !important;' +
+              'color: ' + ((0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.65 ? '#0F172A' : '#FFFFFF') + ' !important;' +
+              'box-shadow: 0 4px 18px rgba(' + r + ',' + g + ',' + b + ',0.30) !important;' +
               '}}' +
-              '.btn-primary:hover, .nav-cta:hover, .hero-cta:hover, .primary-btn:hover {{' +
+              '.btn-primary:hover, .nav-cta:hover, .hero-cta:hover, .primary-btn:hover, .cta-btn:hover, .ss-cta-btn:hover, [data-ss-nav-cta]:hover {{' +
               'background: ' + gradRevCss + ' !important;' +
               'background-color: ' + hoverColor + ' !important;' +
               'background-image: ' + gradRevCss + ' !important;' +
               'border-color: ' + hoverColor + ' !important;' +
-              'color: #ffffff !important;' +
-              '}}' +
-              '.nav-logo, h1 .accent, .accent, .accent-text, [class*="accent-text"], .gradient-text, .text-gradient, a.brand-logo span, .hero-subtitle span {{' +
-              'background: ' + gradCss + ' !important;' +
-              'background-clip: text !important;' +
-              '-webkit-background-clip: text !important;' +
-              '-webkit-text-fill-color: transparent !important;' +
+              'color: ' + ((0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.65 ? '#0F172A' : '#FFFFFF') + ' !important;' +
               '}}' +
               '.text-primary, [class*="text-primary"], .nav-links a:hover, .brand-text, .gold-text {{' +
               'color: ' + color + ' !important;' +
               '}}' +
               '.pulse, .status-dot {{' +
               'background: ' + color + ' !important;' +
-              'box-shadow: 0 0 0 0 rgba(' + r + ',' + g + ',' + b + ',0.5) !important;' +
+              'box-shadow: 0 0 0 0 rgba(' + r + ',' + g + ',' + b + ',0.45) !important;' +
               '}}' +
               '#crosshair, .tape-stripe {{ border-color: ' + color + ' !important; }}' +
               '#crosshair::before, #crosshair::after {{ background: ' + color + ' !important; }}' +
-              '::selection {{ background: ' + color + ' !important; color: #ffffff !important; }}';
+              '::selection {{ background: ' + color + ' !important; color: ' + ((0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.65 ? '#0F172A' : '#FFFFFF') + ' !important; }}';
 
-            ['--c-primary', '--color-primary', '--primary', '--theme-color', '--accent', '--blue', '--violet', '--cyan', '--grad'].forEach(function(p) {{
+            ['--c-primary', '--color-primary', '--primary', '--theme-color', '--ss-cta-bg', '--ss-brand-badge-bg'].forEach(function(p) {{
               try {{ document.documentElement.style.setProperty(p, color, 'important'); }} catch(_) {{}}
             }});
           }} catch (e) {{
@@ -11685,69 +11832,130 @@ async def serve_live_preview(
             return;
           }}
 
-          // (C3) Badge / Top Pill / Tag Color
+          // (C3) Badge / Top Pill / Tag Color & Background
           if (key === 'badgeColor' || key === 'tagColor') {{
-            let badge = root.querySelector('.hero-badge, .badge, .pill, .status-pill, .case-badge, [data-bind="badgeText"]');
-            if (!badge) badge = document.querySelector('.hero-badge, .badge, .pill, .status-pill');
-            if (badge) {{
+            const badges = root.querySelectorAll('.hero-badge, .badge, .pill, .status-pill, .case-badge, .section-tag, [data-bind="badgeText"]');
+            badges.forEach(function(badge) {{
               badge.style.color = value || '';
-              if (value) {{
-                badge.style.borderColor = value + '44';
-              }} else {{
-                badge.style.borderColor = '';
-              }}
-            }}
+              badge.style.borderColor = value ? value + '44' : '';
+            }});
+            return;
+          }}
+          if (key === 'badgeBgColor') {{
+            const badges = root.querySelectorAll('.hero-badge, .badge, .pill, .status-pill, .case-badge, .section-tag, [data-bind="badgeText"]');
+            badges.forEach(function(badge) {{
+              badge.style.backgroundColor = value || '';
+              badge.style.backgroundImage = value ? 'none' : '';
+            }});
             return;
           }}
 
-          // (C4) Primary Button / CTA Text Color
+          // (C3b) Header / Footer / Section Background Colors
+          if (key === 'headerBgColor') {{
+            document.querySelectorAll('header, .ss-header, .ss-drawer, .navbar, .site-header').forEach(function(el) {{
+              el.style.backgroundColor = value || '';
+              el.style.backgroundImage = value ? 'none' : '';
+            }});
+            return;
+          }}
+          if (key === 'footerBgColor') {{
+            document.querySelectorAll('footer, .ss-footer, .site-footer').forEach(function(el) {{
+              el.style.backgroundColor = value || '';
+              el.style.backgroundImage = value ? 'none' : '';
+            }});
+            return;
+          }}
+          if (key === 'sectionBgColor' && secEl) {{
+            secEl.style.backgroundColor = value || '';
+            secEl.style.backgroundImage = value ? 'none' : '';
+            return;
+          }}
+
+          // (C4) Primary Button / CTA Text & Background Colors
           if (key === 'ctaColor' || key === 'primaryCtaColor' || key === 'buttonColor' || key === 'buttonTextColor') {{
-            let btn = root.querySelector('.hero-cta, .btn-primary, .cta-button, .primary-btn, [data-bind="primaryCta"], [data-bind="ctaText"], [data-bind="buttonText"], button[type="submit"]');
-            if (!btn && secEl) btn = secEl.querySelector('.btn, button, a.btn');
-            if (!btn) btn = document.querySelector('.hero-cta, .btn-primary, .cta-button, .primary-btn');
-            if (btn) {{
-              btn.style.color = value || '';
-            }}
+            const selector = (sIdClean.includes('nav') || sIdClean.includes('header'))
+              ? '.ss-cta-btn, [data-ss-nav-cta], header .btn-primary, header .nav-cta'
+              : '.hero-cta, .btn-primary, .cta-button, .primary-btn, [data-bind="primaryCta"], [data-bind="ctaText"], [data-bind="buttonText"], button[type="submit"], .ss-cta-btn, [data-ss-nav-cta]';
+            let btns = root.querySelectorAll(selector);
+            if (!btns.length) btns = document.querySelectorAll(selector);
+            btns.forEach(function(btn) {{ btn.style.color = value || ''; }});
+            return;
+          }}
+          if (key === 'ctaBgColor' || key === 'primaryCtaBgColor' || key === 'buttonBgColor') {{
+            const selector = (sIdClean.includes('nav') || sIdClean.includes('header'))
+              ? '.ss-cta-btn, [data-ss-nav-cta], header .btn-primary, header .nav-cta'
+              : '.hero-cta, .btn-primary, .cta-button, .primary-btn, [data-bind="primaryCta"], [data-bind="ctaText"], [data-bind="buttonText"], button[type="submit"], .ss-cta-btn, [data-ss-nav-cta]';
+            let btns = root.querySelectorAll(selector);
+            if (!btns.length) btns = document.querySelectorAll(selector);
+            btns.forEach(function(btn) {{
+              btn.style.backgroundColor = value || '';
+              btn.style.backgroundImage = value ? 'none' : '';
+              btn.style.borderColor = value || '';
+            }});
             return;
           }}
 
-          // (C5) Secondary Button Color
+          // (C5) Secondary Button Text & Background Colors
           if (key === 'secondaryCtaColor') {{
-            let btn = root.querySelector('.btn-secondary, .btn-outline, .secondary-cta, .btn-ghost, [data-bind="secondaryCta"]');
-            if (btn) {{
+            root.querySelectorAll('.btn-secondary, .btn-outline, .secondary-cta, .btn-ghost, [data-bind="secondaryCta"]').forEach(function(btn) {{
               btn.style.color = value || '';
-            }}
+            }});
+            return;
+          }}
+          if (key === 'secondaryCtaBgColor') {{
+            root.querySelectorAll('.btn-secondary, .btn-outline, .secondary-cta, .btn-ghost, [data-bind="secondaryCta"]').forEach(function(btn) {{
+              btn.style.backgroundColor = value || '';
+              btn.style.backgroundImage = value ? 'none' : '';
+              btn.style.borderColor = value || '';
+            }});
             return;
           }}
 
           // (C6) Brand / Header Name Color
           if (key === 'brandNameColor' || key === 'businessNameColor') {{
-            const brandEls = document.querySelectorAll('.brand-logo, .brand-name, .logo, .nav-logo, .navbar-brand, a.brand-logo, [data-bind="brandName"], [data-bind="businessName"], .logo-text, header .brand, .footer-logo');
+            const brandEls = document.querySelectorAll('.ss-brand, .ss-brand-text, .brand-logo, .brand-name, .logo, .nav-logo, .navbar-brand, a.brand-logo, [data-bind="brandName"], [data-bind="businessName"], .logo-text, header .brand, .footer-logo');
             brandEls.forEach(function(el) {{
               el.style.color = value || '';
-              const span = el.querySelector('span:not(.pulse), strong');
+              const span = el.querySelector('.ss-brand-text, span:not(.pulse):not(.ss-brand-mark), strong');
               if (span) span.style.color = value || '';
             }});
             return;
           }}
 
-          // (C7) Logo Monogram / Code Color
+          // (C7) Logo Monogram / Code Color & Background
           if (key === 'logoTextColor') {{
-            const logoEls = document.querySelectorAll('.brand-code, .logo-monogram, [data-bind="logoText"], .logo-code, .monogram, .logo-mark, .brand-mark, .navbar-logo');
+            const logoEls = document.querySelectorAll('.ss-brand-mark, .brand-code, .logo-monogram, [data-bind="logoText"], .logo-code, .monogram, .logo-mark, .brand-mark, .navbar-logo');
             logoEls.forEach(function(el) {{ el.style.color = value || ''; }});
             return;
           }}
+          if (key === 'logoBgColor') {{
+            const logoEls = document.querySelectorAll('.ss-brand-mark, .brand-code, .logo-monogram, [data-bind="logoText"], .logo-code, .monogram, .logo-mark, .brand-mark, .navbar-logo');
+            logoEls.forEach(function(el) {{
+              el.style.backgroundColor = value || '';
+              el.style.backgroundImage = value ? 'none' : '';
+            }});
+            return;
+          }}
 
-          // (C8) Nav Links Color
+          // (C8) Nav Links Color & Background
           if (key === 'navLinksColor') {{
-            const navAnchors = document.querySelectorAll('nav a:not(.brand-logo):not(.logo):not(.nav-logo), .nav-links a, .nav-item a, header nav a, header ul li a');
+            const navAnchors = document.querySelectorAll('.ss-header a.ss-nav-link, .ss-drawer a.ss-drawer-link, nav a:not(.brand-logo):not(.logo):not(.nav-logo):not(.ss-cta-btn), .nav-links a, .nav-item a, header nav a, header ul li a');
             navAnchors.forEach(function(a) {{ a.style.color = value || ''; }});
+            return;
+          }}
+          if (key === 'navLinksBgColor') {{
+            const navAnchors = document.querySelectorAll('.ss-header a.ss-nav-link, .ss-drawer a.ss-drawer-link, nav a:not(.brand-logo):not(.logo):not(.nav-logo):not(.ss-cta-btn), .nav-links a, .nav-item a, header nav a, header ul li a');
+            navAnchors.forEach(function(a) {{
+              a.style.backgroundColor = value || '';
+              a.style.padding = value ? '0.35rem 0.65rem' : '';
+              a.style.borderRadius = value ? '0.5rem' : '';
+            }});
             return;
           }}
 
           // (C9) Footer Copyright Color
           if (key === 'copyrightColor') {{
-            const cpEls = document.querySelectorAll('.copyright, footer small, footer p:last-child, [data-bind="copyright"]');
+            const cpEls = document.querySelectorAll('.ss-footer-meta, .copyright, footer small, footer p:last-child, [data-bind="copyright"]');
             cpEls.forEach(function(el) {{ el.style.color = value || ''; }});
             return;
           }}
@@ -11768,9 +11976,9 @@ async def serve_live_preview(
 
           // (1) Brand / Business Name across headers, navbars, and signatures
           if (key === 'brandName' || key === 'businessName') {{
-            const brandEls = document.querySelectorAll('.brand-logo, .brand-name, .logo, .nav-logo, .navbar-brand, a.brand-logo, [data-bind="brandName"], [data-bind="businessName"], .logo-text, header .brand, .footer-logo');
+            const brandEls = document.querySelectorAll('.ss-brand, .brand-logo, .brand-name, .logo, .nav-logo, .navbar-brand, a.brand-logo, [data-bind="brandName"], [data-bind="businessName"], .logo-text, header .brand, .footer-logo');
             brandEls.forEach(function(el) {{
-              const span = el.querySelector('span:not(.pulse), strong');
+              const span = el.querySelector('.ss-brand-text, .brand-text, span:not(.pulse):not(.ss-brand-mark):not(.brand-code):not(.logo-mark), strong');
               if (span) {{ span.textContent = value; }} else {{ el.textContent = value; }}
             }});
             document.title = value + ' – Live Preview';
@@ -11779,16 +11987,14 @@ async def serve_live_preview(
 
           // (2) Logo Monogram / Code
           if (key === 'logoText') {{
-            const logoEls = document.querySelectorAll('.brand-code, .logo-monogram, [data-bind="logoText"], .logo-code, .monogram, .logo-mark, .brand-mark, .navbar-logo, .logo');
+            const logoEls = document.querySelectorAll('.ss-brand-mark, .brand-code, .logo-monogram, [data-bind="logoText"], .logo-code, .monogram, .logo-mark, .brand-mark, .navbar-logo, .logo');
             logoEls.forEach(function(el) {{
+              const mark = el.querySelector('.ss-brand-mark, .brand-code, .logo-monogram, .logo-mark, .brand-mark, [data-bind="logoText"]');
+              if (mark) {{ mark.textContent = value; return; }}
               // Preserve a neighboring brand name or decorative icon within combined logo links.
               const textNode = Array.from(el.childNodes).find(function(n) {{ return n.nodeType === Node.TEXT_NODE && n.nodeValue.trim(); }});
               if (textNode) textNode.nodeValue = textNode.nodeValue.replace(textNode.nodeValue.trim(), value);
               else if (!el.querySelector('span, strong, svg, img, i')) el.textContent = value;
-              else {{
-                const mark = el.querySelector('.brand-code, .logo-monogram, .logo-mark, .brand-mark, [data-bind="logoText"]');
-                if (mark) mark.textContent = value;
-              }}
             }});
             return;
           }}
@@ -11813,9 +12019,17 @@ async def serve_live_preview(
             return;
           }}
 
-          // (4) Subtitle / Story / Bio / Narrative Description
-          if (key === 'subheadline' || key === 'subtitle' || key === 'story' || key === 'description') {{
-            let p = root.querySelector('.hero-sub, .hero-subtitle, .subtitle, [data-bind="subheadline"], [data-bind="subtitle"], [data-bind="story"], [data-bind="description"], .hero-description, .about-text, .lead, p.lead, header p, .story-content');
+          // (4) Subtitle / Story / Bio / Narrative Description / Footer Tagline & Copyright
+          if (key === 'tagline') {{
+            const tgEl = document.querySelector('.ss-footer-copy, footer .tagline');
+            if (tgEl) {{ tgEl.textContent = value; return; }}
+          }}
+          if (key === 'copyright') {{
+            const cpEl = document.querySelector('.ss-footer-bottom .ss-footer-meta, .copyright, footer small');
+            if (cpEl) {{ cpEl.textContent = value; return; }}
+          }}
+          if (key === 'subheadline' || key === 'subtitle' || key === 'story' || key === 'description' || key === 'tagline') {{
+            let p = root.querySelector('.ss-footer-copy, .hero-sub, .hero-subtitle, .subtitle, [data-bind="subheadline"], [data-bind="subtitle"], [data-bind="story"], [data-bind="description"], .hero-description, .about-text, .lead, p.lead, header p, .story-content');
             if (!p && secEl) p = secEl.querySelector('p');
             if (!p) p = document.querySelector('.hero-sub, .hero-subtitle, p.lead, header p');
             if (p) {{
@@ -11843,9 +12057,16 @@ async def serve_live_preview(
 
           // (6) Primary Button / CTA Text & Link
           if (key === 'primaryCta' || key === 'ctaText' || key === 'buttonText') {{
-            let btn = root.querySelector('.hero-cta, .btn-primary, .cta-button, .primary-btn, [data-bind="primaryCta"], [data-bind="ctaText"], [data-bind="buttonText"], button[type="submit"]');
+            if (sIdClean.includes('nav') || sIdClean.includes('header')) {{
+              const ssCtas = document.querySelectorAll('.ss-cta-btn, [data-ss-nav-cta]');
+              if (ssCtas.length > 0) {{
+                ssCtas.forEach(function(cEl) {{ cEl.textContent = value; }});
+                return;
+              }}
+            }}
+            let btn = root.querySelector('.ss-cta-btn, [data-ss-nav-cta], .hero-cta, .btn-primary, .cta-button, .primary-btn, [data-bind="primaryCta"], [data-bind="ctaText"], [data-bind="buttonText"], button[type="submit"]');
             if (!btn && secEl) btn = secEl.querySelector('.btn, button, a.btn');
-            if (!btn) btn = document.querySelector('.hero-cta, .btn-primary, .cta-button, .primary-btn');
+            if (!btn) btn = document.querySelector('.ss-cta-btn, .hero-cta, .btn-primary, .cta-button, .primary-btn');
             if (btn) {{
               const icon = btn.querySelector('i');
               if (icon) {{
@@ -11859,7 +12080,14 @@ async def serve_live_preview(
             return;
           }}
           if (key === 'primaryCtaLink' || key === 'ctaLink') {{
-            let btn = root.querySelector('.hero-cta, .btn-primary, .cta-button, .primary-btn, [data-bind="primaryCta"], a[href]');
+            if (sIdClean.includes('nav') || sIdClean.includes('header')) {{
+              const ssCtaLinks = document.querySelectorAll('.ss-cta-btn, [data-ss-nav-cta]');
+              if (ssCtaLinks.length > 0) {{
+                ssCtaLinks.forEach(function(cEl) {{ if (cEl.tagName === 'A') cEl.setAttribute('href', value); }});
+                return;
+              }}
+            }}
+            let btn = root.querySelector('.ss-cta-btn, [data-ss-nav-cta], .hero-cta, .btn-primary, .cta-button, .primary-btn, [data-bind="primaryCta"], a[href]');
             if (btn && btn.tagName === 'A') btn.setAttribute('href', value);
             return;
           }}
@@ -11910,6 +12138,17 @@ async def serve_live_preview(
 
           // (9) Navigation Links Array
           if (key === 'navLinks' && Array.isArray(value)) {{
+            const deskAnchors = document.querySelectorAll('.ss-header .ss-nav-link');
+            const drawAnchors = document.querySelectorAll('#ssMobileDrawer .ss-drawer-link');
+            const ftrAnchors = document.querySelectorAll('.ss-footer .ss-footer-link');
+            if (deskAnchors.length > 0 || drawAnchors.length > 0) {{
+              value.forEach(function(linkText, idx) {{
+                if (deskAnchors[idx]) deskAnchors[idx].textContent = linkText;
+                if (drawAnchors[idx]) drawAnchors[idx].textContent = linkText;
+                if (ftrAnchors[idx]) ftrAnchors[idx].textContent = linkText;
+              }});
+              return;
+            }}
             const navAnchors = document.querySelectorAll('nav a:not(.brand-logo):not(.logo):not(.nav-logo), .nav-links a, .nav-item a, header nav a, header ul li a');
             value.forEach(function(linkText, idx) {{
               if (navAnchors[idx]) navAnchors[idx].textContent = linkText;
@@ -12149,7 +12388,7 @@ async def serve_live_preview(
                 if (window.__studioTagColors[sel]) cssLines.push(sel + ' {{ color: ' + window.__studioTagColors[sel] + ' !important; }}');
               }});
               Object.keys(window.__studioTagBgColors).forEach(function(sel) {{
-                if (window.__studioTagBgColors[sel]) cssLines.push(sel + ' {{ background-color: ' + window.__studioTagBgColors[sel] + ' !important; }}');
+                if (window.__studioTagBgColors[sel]) cssLines.push(sel + ' {{ background-color: ' + window.__studioTagBgColors[sel] + ' !important; background-image: none !important; }}');
               }});
               tagStyle.textContent = cssLines.join('\\n');
             }} catch (_) {{}}

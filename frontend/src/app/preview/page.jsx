@@ -162,9 +162,14 @@ function extractTemplateFromHtml(htmlString) {
     let brandName = title.split(/[—–\-|]/)[0]?.trim() || "Website Studio";
     let logoText = brandName.replace(/[^a-zA-Z0-9]/g, "").slice(0, 8).toUpperCase() || "SITE";
 
-    const navBrand = doc.querySelector("nav a, nav .brand, nav .logo, header .brand, header .logo, .navbar-brand");
+    const ssBrandText = doc.querySelector(".ss-header .ss-brand-text, .ss-footer .ss-brand-text");
+    const ssBrandMark = doc.querySelector(".ss-header .ss-brand-mark, .ss-footer .ss-brand-mark");
+    const navBrand = ssBrandText || doc.querySelector("header .brand, header .logo, .navbar-brand, nav .brand, nav .logo, nav a");
     if (navBrand && navBrand.textContent.trim().length > 1) {
       brandName = navBrand.textContent.trim();
+    }
+    if (ssBrandMark && ssBrandMark.textContent.trim()) {
+      logoText = ssBrandMark.textContent.trim();
     }
 
     let primaryColor = "#b5804f";
@@ -181,20 +186,25 @@ function extractTemplateFromHtml(htmlString) {
     const sections_list = [];
 
     // 1. Navigation
-    const navEl = doc.querySelector("nav, header");
+    const navEl = doc.querySelector("header.ss-header, header, nav");
     if (navEl) {
-      const links = Array.from(navEl.querySelectorAll("a, button"))
+      const ssLinks = Array.from(navEl.querySelectorAll(".ss-nav-link, [data-ss-nav-link]"))
         .map((a) => a.textContent.trim())
-        .filter((t) => t.length > 0 && t.length < 30);
-      const navCta = navEl.querySelector("button, .btn, a[class*='btn'], a[class*='cta']")?.textContent?.trim();
+        .filter((t) => t.length > 0 && t.length < 40);
+      const links = ssLinks.length > 0
+        ? ssLinks
+        : Array.from(navEl.querySelectorAll("a, button"))
+            .map((a) => a.textContent.trim())
+            .filter((t) => t.length > 0 && t.length < 30);
+      const navCtaEl = navEl.querySelector("[data-ss-nav-cta], .ss-cta-btn, button, .btn, a[class*='btn'], a[class*='cta']");
+      const navCta = navCtaEl?.textContent?.trim();
+      const navCtaLink = navCtaEl?.getAttribute("href") || "";
       sections.navbar = {
         brandName,
         logoText,
-        link1: links[0] || "Home",
-        link2: links[1] || "About",
-        link3: links[2] || "Services",
-        link4: links[3] || "Contact",
+        navLinks: links.length > 0 ? links : ["Home", "About", "Services", "Contact"],
         ctaText: navCta || "Get Started",
+        ctaLink: navCtaLink,
         themeColor: primaryColor,
         stickyGlass: true
       };
@@ -468,10 +478,11 @@ export const dispatchLiveIframeColor = (cleanHex) => {
     const hoverColor = '#' + [rH, gH, bH].map((x) => x.toString(16).padStart(2, '0')).join('');
     const fullHex = `#${hex.toUpperCase()}`;
     const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-    const isDarkTheme = luminance < 0.08;
-    const btnTextColor = isDarkTheme ? '#09090B' : (luminance > 0.72 ? '#111111' : '#FFFFFF');
-    const gradCss = isDarkTheme ? '#FFFFFF' : `linear-gradient(135deg, ${fullHex} 0%, ${hoverColor} 100%)`;
-    const gradRevCss = isDarkTheme ? '#E4E4E7' : `linear-gradient(135deg, ${hoverColor} 0%, ${fullHex} 100%)`;
+    // Never flip the entire website background to pitch-black dark mode when choosing a dark primary color.
+    // Primary color strictly controls primary buttons, shared CTA, brand badge, and primary text accents.
+    const btnTextColor = luminance > 0.65 ? '#0F172A' : '#FFFFFF';
+    const gradCss = `linear-gradient(135deg, ${fullHex} 0%, ${hoverColor} 100%)`;
+    const gradRevCss = `linear-gradient(135deg, ${hoverColor} 0%, ${fullHex} 100%)`;
 
     const iframes = document.querySelectorAll("iframe");
     iframes.forEach((frame) => {
@@ -495,20 +506,6 @@ export const dispatchLiveIframeColor = (cleanHex) => {
           }
           styleTag.textContent = `
             :root, :root[data-theme="light"], :root[data-theme="dark"], html, body {
-              ${isDarkTheme ? `
-              --color-bg-primary: #09090B !important;
-              --color-bg-secondary: #141417 !important;
-              --color-bg-glass: rgba(9, 9, 11, 0.88) !important;
-              --bg-primary: #09090B !important;
-              --bg-secondary: #141417 !important;
-              --background: #09090B !important;
-              --surface: #141417 !important;
-              --color-text-primary: #FFFFFF !important;
-              --color-text-muted: #D4D4D8 !important;
-              --text-primary: #FFFFFF !important;
-              --text-muted: #D4D4D8 !important;
-              --color-border: rgba(255, 255, 255, 0.16) !important;
-              ` : ""}
               --c-primary: ${fullHex} !important;
               --c-primary-hover: ${hoverColor} !important;
               --color-primary: ${fullHex} !important;
@@ -518,81 +515,49 @@ export const dispatchLiveIframeColor = (cleanHex) => {
               --primary-color: ${fullHex} !important;
               --primary-hover: ${hoverColor} !important;
               --primary-dark: ${hoverColor} !important;
-              --accent: ${fullHex} !important;
-              --accent-color: ${fullHex} !important;
-              --accent-primary: ${fullHex} !important;
-              --accent-hover: ${hoverColor} !important;
-              --color-accent: ${fullHex} !important;
               --theme-color: ${fullHex} !important;
-              --brand: ${fullHex} !important;
-              --brand-color: ${fullHex} !important;
               --cta-bg: ${fullHex} !important;
-              --accent-gold: ${fullHex} !important;
-              --accent-gold-hover: ${hoverColor} !important;
-              --accent-amber: ${fullHex} !important;
-              --blue: ${fullHex} !important;
-              --violet: ${hoverColor} !important;
-              --cyan: ${fullHex} !important;
-              --green: ${fullHex} !important;
-              --red: ${fullHex} !important;
-              --red-dim: ${hoverColor} !important;
-              --grad: ${gradCss} !important;
-              --grad-r: ${gradRevCss} !important;
+              --ss-cta-bg: ${fullHex} !important;
+              --ss-cta-hover-bg: ${hoverColor} !important;
+              --ss-cta-fg: ${btnTextColor} !important;
+              --ss-cta-hover-fg: ${btnTextColor} !important;
+              --ss-brand-badge-bg: ${fullHex} !important;
+              --ss-brand-badge-fg: ${btnTextColor} !important;
+              --ss-header-accent: ${fullHex} !important;
+              --ss-footer-accent: ${fullHex} !important;
               --glow-blue: rgba(${r}, ${g}, ${b}, 0.25) !important;
-              --glow-vio: rgba(${rH}, ${gH}, ${bH}, 0.2) !important;
-              --border2: rgba(${r}, ${g}, ${b}, 0.3) !important;
             }
-            ${isDarkTheme ? `
-            html, body, section, main, footer, .site-footer {
-              background-color: #09090B !important;
-              color: #FFFFFF !important;
-            }
-            header, .site-header, .navbar {
-              background-color: rgba(9, 9, 11, 0.9) !important;
-              border-color: rgba(255, 255, 255, 0.14) !important;
-            }
-            .card, .offering-card, .service-card, .feature-card, .showcase-card, .testimonial-card, .contact-card, article {
-              background-color: #141417 !important;
-              color: #FFFFFF !important;
-              border-color: rgba(255, 255, 255, 0.16) !important;
-            }
-            h1, h2, h3, h4, h5, h6, .brand-logo, .section-title { color: #FFFFFF !important; }
-            p, .nav-link, .offering-desc, .section-subtitle { color: #D4D4D8 !important; }
-            .btn-secondary { background: transparent !important; color: #FFFFFF !important; border-color: rgba(255, 255, 255, 0.35) !important; }
-            ` : ""}
-            .btn-primary, .nav-cta, .hero-cta, .btn, .button, .primary-btn, a.btn-primary, button.btn-primary, [data-theme-color="true"], [class*="btn-primary"], [class*="nav-cta"] {
+            .btn-primary, .nav-cta, .hero-cta, .primary-btn, .cta-btn, .cta-button,
+            .ss-cta-btn, [data-ss-nav-cta],
+            a.btn-primary, button.btn-primary, button[type="submit"], input[type="submit"],
+            [data-theme-color="true"], [class*="btn-primary"], [class*="nav-cta"] {
               background: ${gradCss} !important;
-              background-color: ${isDarkTheme ? "#FFFFFF" : fullHex} !important;
+              background-color: ${fullHex} !important;
               background-image: ${gradCss} !important;
-              border-color: ${isDarkTheme ? "#FFFFFF" : fullHex} !important;
+              border-color: ${fullHex} !important;
               color: ${btnTextColor} !important;
-              box-shadow: 0 4px 18px rgba(${r}, ${g}, ${b}, 0.35) !important;
+              box-shadow: 0 4px 18px rgba(${r}, ${g}, ${b}, 0.30) !important;
             }
-            .btn-primary:hover, .nav-cta:hover, .hero-cta:hover, .primary-btn:hover {
+            .btn-primary:hover, .nav-cta:hover, .hero-cta:hover, .primary-btn:hover,
+            .cta-btn:hover, .ss-cta-btn:hover, [data-ss-nav-cta]:hover {
               background: ${gradRevCss} !important;
-              background-color: ${isDarkTheme ? "#E4E4E7" : hoverColor} !important;
+              background-color: ${hoverColor} !important;
               background-image: ${gradRevCss} !important;
-              border-color: ${isDarkTheme ? "#E4E4E7" : hoverColor} !important;
+              border-color: ${hoverColor} !important;
               color: ${btnTextColor} !important;
-            }
-            .nav-logo, h1 .accent, .accent, .accent-text, [class*="accent-text"], .gradient-text, .text-gradient, a.brand-logo span, .hero-subtitle span {
-              background: ${gradCss} !important;
-              background-clip: text !important;
-              -webkit-background-clip: text !important;
-              -webkit-text-fill-color: ${isDarkTheme ? "#FFFFFF" : "transparent"} !important;
             }
             .text-primary, [class*="text-primary"], .nav-links a:hover, .brand-text, .gold-text {
               color: ${fullHex} !important;
             }
             .pulse, .status-dot {
               background: ${fullHex} !important;
-              box-shadow: 0 0 0 0 rgba(${r}, ${g}, ${b}, 0.5) !important;
+              box-shadow: 0 0 0 0 rgba(${r}, ${g}, ${b}, 0.45) !important;
             }
             #crosshair, .tape-stripe { border-color: ${fullHex} !important; }
             #crosshair::before, #crosshair::after { background: ${fullHex} !important; }
-            ::selection { background: ${fullHex} !important; color: #ffffff !important; }
+            ::selection { background: ${fullHex} !important; color: ${btnTextColor} !important; }
           `;
-          ['--c-primary', '--color-primary', '--primary', '--theme-color', '--accent', '--blue', '--violet', '--cyan', '--grad'].forEach((p) => {
+          ['--c-primary', '--color-primary', '--primary', '--theme-color', '--ss-cta-bg', '--ss-brand-badge-bg'].forEach((p) => {
             try { doc.documentElement.style.setProperty(p, fullHex, 'important'); } catch(_) {}
           });
         }
@@ -1088,14 +1053,14 @@ export default function PreviewPage() {
           const extRes = await api.get(`/preview/live/${targetId}/extracted-data?page=${encodeURIComponent(page.id)}`, effectiveToken);
           if (selection !== pageSelectionRef.current) return;
           if (extRes && extRes.status === "success" && extRes.sections) {
-            setSectionProps((prev) => ({
-              ...prev,
-              ...extRes.sections
-            }));
-            initialSectionPropsRef.current = {
-              ...initialSectionPropsRef.current,
-              ...extRes.sections
-            };
+            setSectionProps(extRes.sections);
+            initialSectionPropsRef.current = JSON.parse(JSON.stringify(extRes.sections));
+            dirtySectionsRef.current.clear();
+            dirtyFieldsRef.current.clear();
+            setHasUnfinalizedChanges(false);
+            if (extRes.brand && typeof extRes.brand === "object") {
+              setBrand((prev) => ({ ...prev, ...extRes.brand }));
+            }
             if (extRes.sections_list && extRes.sections_list.length > 0) {
               const realDetected = extRes.sections_list.map((s) => ({
                 ...s,
@@ -2058,7 +2023,8 @@ export default function PreviewPage() {
           };
         });
 
-        if (sectionProps.navbar && (!isAutoSave || dirtySnapshot.has("navbar"))) {
+        const hasNavbarSection = sections.some((sec) => sec.id === "navbar");
+        if (hasNavbarSection && sectionProps.navbar && (!isAutoSave || dirtySnapshot.has("navbar"))) {
           page_edits["navbar"] = {
             ...sectionProps.navbar,
             ...(page_edits["navbar"] || {}),
@@ -2073,13 +2039,19 @@ export default function PreviewPage() {
         const effectiveToken = authToken || useAuthStore.getState()?.token;
         const changedFields = new Set([...dirtySnapshot.keys()].flatMap((id) => [...(dirtyFieldsRef.current.get(id) || [])]));
         const themeSection = [...dirtySnapshot.keys()].reverse().find((id) => dirtyFieldsRef.current.get(id)?.has("themeColor"));
+        const navbarBrandChanged =
+          hasNavbarSection &&
+          (dirtyFieldsRef.current.get("navbar")?.has("brandName") ||
+            (sectionProps.navbar?.brandName &&
+              initialSectionPropsRef.current?.navbar?.brandName &&
+              sectionProps.navbar.brandName !== initialSectionPropsRef.current.navbar.brandName));
         const res = await api.post(`/preview/live/${targetId}/edit-manual`, {
-          business_name: !isAutoSave || changedFields.has("brandName") ? sectionProps.navbar?.brandName || brand.business_name : undefined,
-          about: !isAutoSave ? sectionProps.about?.story || sectionProps.about?.description || sectionProps.hero?.subheadline || brand.tagline : undefined,
-          primary_color: !isAutoSave || themeSection ? sectionProps[themeSection || currentSection?.id]?.themeColor || sectionProps.navbar?.themeColor || sectionProps.hero?.themeColor || brand.primary_color : undefined,
-          secondary_color: !isAutoSave ? brand.secondary_color : undefined,
-          contact_email: !isAutoSave || changedFields.has("email") ? sectionProps.contact?.email || brand.contact_email : undefined,
-          contact_phone: !isAutoSave || changedFields.has("phone") ? sectionProps.contact?.phone || brand.contact_phone : undefined,
+          business_name: navbarBrandChanged ? sectionProps.navbar?.brandName || brand.business_name : undefined,
+          about: !isAutoSave && sections.some((sec) => sec.id === "about" || sec.id === "hero") ? sectionProps.about?.story || sectionProps.about?.description || sectionProps.hero?.subheadline || undefined : undefined,
+          primary_color: themeSection ? sectionProps[themeSection]?.themeColor || brand.primary_color : undefined,
+          secondary_color: undefined,
+          contact_email: changedFields.has("email") ? sectionProps.contact?.email || sectionProps.footer?.email || brand.contact_email : undefined,
+          contact_phone: changedFields.has("phone") ? sectionProps.contact?.phone || sectionProps.footer?.phone || brand.contact_phone : undefined,
           page: activePage,
           page_edits,
           use_ai: !!useAi,
@@ -2087,11 +2059,14 @@ export default function PreviewPage() {
         }, effectiveToken, { timeoutMs: useAi ? 240000 : 30000 });
         const newDraftId = res?.template_id || res?.data?.template_id;
         if (!newDraftId) throw new Error("The save endpoint did not return a draft ID.");
+        const savedChanges = res?.saved_changes !== false;
         savedDraftIdRef.current = newDraftId;
-        for (const [id, version] of dirtySnapshot) {
-          if (dirtySectionsRef.current.get(id) === version) {
-            dirtySectionsRef.current.delete(id);
-            dirtyFieldsRef.current.delete(id);
+        if (savedChanges || isAutoSave) {
+          for (const [id, version] of dirtySnapshot) {
+            if (dirtySectionsRef.current.get(id) === version) {
+              dirtySectionsRef.current.delete(id);
+              dirtyFieldsRef.current.delete(id);
+            }
           }
         }
         if (typeof res?.ai_credits === "number") {
@@ -2100,7 +2075,7 @@ export default function PreviewPage() {
         if (newDraftId !== customDraftId) {
           setCustomDraftId(newDraftId);
         }
-        if (initialSectionPropsRef) {
+        if (savedChanges && initialSectionPropsRef) {
           initialSectionPropsRef.current = JSON.parse(JSON.stringify(sectionProps));
         }
         if (dirtySectionsRef.current.size === 0) setHasUnfinalizedChanges(false);
@@ -2118,9 +2093,30 @@ export default function PreviewPage() {
           }
           setViewMode("live");
           setIframeKey((prev) => prev + 1);
-          setShowSaveSuccess(true);
-          if (useAi) {
-            setNotice("✓ Save complete: Entire codebase verified & saved to your private draft!");
+          setShowSaveSuccess(savedChanges);
+          // Re-sync editor panel fields straight from the saved file so UI & live preview stay 100% matched.
+          if (savedChanges && activePage && !String(activePage).startsWith("#")) {
+            try {
+              const savedExt = await api.get(
+                `/preview/live/${newDraftId}/extracted-data?page=${encodeURIComponent(activePage)}`,
+                effectiveToken
+              );
+              if (savedExt && savedExt.status === "success" && savedExt.sections) {
+                setSectionProps(savedExt.sections);
+                initialSectionPropsRef.current = JSON.parse(JSON.stringify(savedExt.sections));
+                if (savedExt.brand && typeof savedExt.brand === "object") {
+                  setBrand((prev) => ({ ...prev, ...savedExt.brand }));
+                }
+              }
+            } catch (_) {}
+          }
+          const updatedCount = Array.isArray(res?.updated_files) ? res.updated_files.length : 0;
+          if (!savedChanges) {
+            setNotice("No matching source changes were detected to save.");
+          } else if (useAi) {
+            setNotice(`✓ Save complete: Verified & updated ${updatedCount} file(s) in your private draft!`);
+          } else if (updatedCount > 1) {
+            setNotice(`✓ Saved & synced across ${updatedCount} files in your project draft!`);
           } else {
             setNotice("✓ Saved directly to your private project draft!");
           }
@@ -5858,20 +5854,41 @@ function InlineColorPicker({
   );
 }
 
-function FieldLabelWithColor({ label, color, onColorChange, colorLabel, icon: Icon, extraAction = null }) {
+function FieldLabelWithColor({
+  label,
+  color,
+  onColorChange,
+  colorLabel,
+  bgColor,
+  onBgColorChange,
+  bgLabel,
+  icon: Icon,
+  extraAction = null
+}) {
   return (
-    <div className="flex items-center justify-between mb-1">
-      <label className="sb-control-label mb-0 flex items-center gap-1.5">
-        {Icon && <Icon className="w-3 h-3 text-pink-400" />}
-        <span>{label}</span>
+    <div className="flex items-center justify-between mb-1 gap-1.5">
+      <label className="sb-control-label mb-0 flex items-center gap-1.5 min-w-0 truncate">
+        {Icon && <Icon className="w-3 h-3 text-pink-400 shrink-0" />}
+        <span className="truncate">{label}</span>
       </label>
-      <div className="flex items-center gap-1.5">
+      <div className="flex items-center gap-1 shrink-0">
         {extraAction}
-        <InlineColorPicker
-          value={color}
-          onChange={onColorChange}
-          label={colorLabel || `${label} Color`}
-        />
+        {onColorChange && (
+          <InlineColorPicker
+            value={color}
+            onChange={onColorChange}
+            label={colorLabel || `${label} Text Color`}
+            placeholder="Text"
+          />
+        )}
+        {onBgColorChange && (
+          <InlineColorPicker
+            value={bgColor}
+            onChange={onBgColorChange}
+            label={bgLabel || `${label} Background Color`}
+            placeholder="BG"
+          />
+        )}
       </div>
     </div>
   );
@@ -5914,7 +5931,7 @@ function SectionTagClassInspector({ sectionId, tagElements, onUpdateTagElements 
         <div className="flex items-center gap-2">
           <Code className="w-3.5 h-3.5 text-amber-400 shrink-0" />
           <span className="text-[11px] font-bold tracking-wide uppercase text-foreground">
-            Tags &amp; Classes ({items.length})
+            All Text &amp; Button Colors ({items.length})
           </span>
         </div>
         <ChevronDown className={cn("w-3.5 h-3.5 text-muted-foreground transition-transform", isOpen && "rotate-180")} />
@@ -5962,44 +5979,39 @@ function SectionTagClassInspector({ sectionId, tagElements, onUpdateTagElements 
                     </span>
                   </div>
 
-                  {(elItem.hasColor || elItem.color || elItem.hasBgColor || elItem.bgColor) && (
-                    <div className="flex items-center gap-1 shrink-0">
-                      {(elItem.hasColor || elItem.color) && (
-                        <InlineColorPicker
-                          value={elItem.color}
-                          defaultColor={elItem.origColor || ""}
-                          onChange={(c) => {
-                            const nextCol = c || elItem.origColor || "";
-                            const changed = Boolean(c && c.toLowerCase() !== (elItem.origColor || "").toLowerCase());
-                            updateAtIndex(
-                              elItem,
-                              { color: nextCol, colorDirty: true, colorSaved: changed },
-                              { key: "tagElementColor", value: { selector: elItem.selector, color: c || elItem.origColor || "" } }
-                            );
-                          }}
-                          label={`${elItem.classes?.[0] ? `.${elItem.classes[0]}` : `<${elItem.tag}>`} Text Color`}
-                          placeholder="Text"
-                        />
-                      )}
-                      {(elItem.hasBgColor || elItem.bgColor) && (
-                        <InlineColorPicker
-                          value={elItem.bgColor}
-                          defaultColor={elItem.origBgColor || ""}
-                          onChange={(c) => {
-                            const nextBg = c || elItem.origBgColor || "";
-                            const changed = Boolean(c && c.toLowerCase() !== (elItem.origBgColor || "").toLowerCase());
-                            updateAtIndex(
-                              elItem,
-                              { bgColor: nextBg, bgDirty: true, bgSaved: changed },
-                              { key: "tagElementBgColor", value: { selector: elItem.selector, color: c || elItem.origBgColor || "" } }
-                            );
-                          }}
-                          label={`${elItem.classes?.[0] ? `.${elItem.classes[0]}` : `<${elItem.tag}>`} Background Color`}
-                          placeholder="BG"
-                        />
-                      )}
-                    </div>
-                  )}
+                  {/* Always expose BOTH Text & Background color pickers for every text/button/tag element */}
+                  <div className="flex items-center gap-1 shrink-0">
+                    <InlineColorPicker
+                      value={elItem.color}
+                      defaultColor={elItem.origColor || ""}
+                      onChange={(c) => {
+                        const nextCol = c || "";
+                        const changed = Boolean(nextCol && nextCol.toLowerCase() !== (elItem.origColor || "").toLowerCase());
+                        updateAtIndex(
+                          elItem,
+                          { color: nextCol, colorDirty: true, colorSaved: changed },
+                          { key: "tagElementColor", value: { selector: elItem.selector, color: nextCol } }
+                        );
+                      }}
+                      label={`${elItem.classes?.[0] ? `.${elItem.classes[0]}` : `<${elItem.tag}>`} Text Color`}
+                      placeholder="Text"
+                    />
+                    <InlineColorPicker
+                      value={elItem.bgColor}
+                      defaultColor={elItem.origBgColor || ""}
+                      onChange={(c) => {
+                        const nextBg = c || "";
+                        const changed = Boolean(nextBg && nextBg.toLowerCase() !== (elItem.origBgColor || "").toLowerCase());
+                        updateAtIndex(
+                          elItem,
+                          { bgColor: nextBg, bgDirty: true, bgSaved: changed },
+                          { key: "tagElementBgColor", value: { selector: elItem.selector, color: nextBg } }
+                        );
+                      }}
+                      label={`${elItem.classes?.[0] ? `.${elItem.classes[0]}` : `<${elItem.tag}>`} Background Color`}
+                      placeholder="BG"
+                    />
+                  </div>
                 </div>
 
                 {elItem.originalText ? (
@@ -6079,6 +6091,15 @@ function renderFriendlyFields(sectionId, props, onChange, templateId = null, onA
 
     return (
       <div className="space-y-3.5">
+        <div className="flex items-center justify-between p-2.5 rounded-lg border border-border/60 bg-muted/30">
+          <span className="text-[11px] font-bold text-foreground">Header Background</span>
+          <InlineColorPicker
+            value={props.headerBgColor}
+            onChange={(c) => onChange("headerBgColor", c)}
+            label="Header Background Color"
+            placeholder="BG"
+          />
+        </div>
         <div>
           <FieldLabelWithColor
             label="Brand / Header Title"
@@ -6098,6 +6119,9 @@ function renderFriendlyFields(sectionId, props, onChange, templateId = null, onA
             label="Logo Monogram / Code"
             color={props.logoTextColor}
             onColorChange={(c) => onChange("logoTextColor", c)}
+            bgColor={props.logoBgColor}
+            onBgColorChange={(c) => onChange("logoBgColor", c)}
+            bgLabel="Logo Mark Background"
           />
           <input
             type="text"
@@ -6116,7 +6140,14 @@ function renderFriendlyFields(sectionId, props, onChange, templateId = null, onA
               <InlineColorPicker
                 value={props.navLinksColor}
                 onChange={(c) => onChange("navLinksColor", c)}
-                label="Nav Links Color"
+                label="Nav Links Text Color"
+                placeholder="Text"
+              />
+              <InlineColorPicker
+                value={props.navLinksBgColor}
+                onChange={(c) => onChange("navLinksBgColor", c)}
+                label="Nav Links Background Color"
+                placeholder="BG"
               />
               <button
                 type="button"
@@ -6157,6 +6188,9 @@ function renderFriendlyFields(sectionId, props, onChange, templateId = null, onA
             label="Header Action / CTA Text"
             color={props.ctaColor}
             onColorChange={(c) => onChange("ctaColor", c)}
+            bgColor={props.ctaBgColor}
+            onBgColorChange={(c) => onChange("ctaBgColor", c)}
+            bgLabel="Header CTA Background"
           />
           <input
             type="text"
@@ -6203,6 +6237,15 @@ function renderFriendlyFields(sectionId, props, onChange, templateId = null, onA
   if (sid === "footer" || sid.includes("foot")) {
     return (
       <div className="space-y-3.5">
+        <div className="flex items-center justify-between p-2.5 rounded-lg border border-border/60 bg-muted/30">
+          <span className="text-[11px] font-bold text-foreground">Footer Background</span>
+          <InlineColorPicker
+            value={props.footerBgColor}
+            onChange={(c) => onChange("footerBgColor", c)}
+            label="Footer Background Color"
+            placeholder="BG"
+          />
+        </div>
         <div>
           <FieldLabelWithColor
             label="Footer Brand Name"
@@ -6476,6 +6519,9 @@ function renderFriendlyFields(sectionId, props, onChange, templateId = null, onA
             label="Submit Button Text"
             color={props.buttonColor}
             onColorChange={(c) => onChange("buttonColor", c)}
+            bgColor={props.buttonBgColor}
+            onBgColorChange={(c) => onChange("buttonBgColor", c)}
+            bgLabel="Submit Button Background"
           />
           <input
             type="text"
@@ -7072,11 +7118,23 @@ function renderFriendlyFields(sectionId, props, onChange, templateId = null, onA
   if (isHero) {
     return (
       <div className="space-y-3.5">
+        <div className="flex items-center justify-between p-2.5 rounded-lg border border-border/60 bg-muted/30">
+          <span className="text-[11px] font-bold text-foreground">Section Background</span>
+          <InlineColorPicker
+            value={props.sectionBgColor}
+            onChange={(c) => onChange("sectionBgColor", c)}
+            label="Hero Section Background Color"
+            placeholder="BG"
+          />
+        </div>
         <div>
           <FieldLabelWithColor
             label="Top Pill Badge Text"
             color={props.badgeColor}
             onColorChange={(c) => onChange("badgeColor", c)}
+            bgColor={props.badgeBgColor}
+            onBgColorChange={(c) => onChange("badgeBgColor", c)}
+            bgLabel="Badge Background"
           />
           <input
             type="text"
@@ -7184,6 +7242,12 @@ function renderFriendlyFields(sectionId, props, onChange, templateId = null, onA
                 onChange("ctaColor", c);
                 onChange("primaryCtaColor", c);
               }}
+              bgColor={props.ctaBgColor || props.primaryCtaBgColor}
+              onBgColorChange={(c) => {
+                onChange("ctaBgColor", c);
+                onChange("primaryCtaBgColor", c);
+              }}
+              bgLabel="Primary Button Background"
             />
             <input
               type="text"
@@ -7201,6 +7265,9 @@ function renderFriendlyFields(sectionId, props, onChange, templateId = null, onA
               label="Secondary Button"
               color={props.secondaryCtaColor}
               onColorChange={(c) => onChange("secondaryCtaColor", c)}
+              bgColor={props.secondaryCtaBgColor}
+              onBgColorChange={(c) => onChange("secondaryCtaBgColor", c)}
+              bgLabel="Secondary Button Background"
             />
             <input
               type="text"
@@ -7307,11 +7374,23 @@ function renderFriendlyFields(sectionId, props, onChange, templateId = null, onA
   // 📄 6. GENERAL CONTENT / ABOUT / STORY CONTROLS
   return (
     <div className="space-y-3.5">
+      <div className="flex items-center justify-between p-2.5 rounded-lg border border-border/60 bg-muted/30">
+        <span className="text-[11px] font-bold text-foreground">Section Background</span>
+        <InlineColorPicker
+          value={props.sectionBgColor}
+          onChange={(c) => onChange("sectionBgColor", c)}
+          label="Section Background Color"
+          placeholder="BG"
+        />
+      </div>
       <div>
         <FieldLabelWithColor
           label="Badge Text"
           color={props.badgeColor}
           onColorChange={(c) => onChange("badgeColor", c)}
+          bgColor={props.badgeBgColor}
+          onBgColorChange={(c) => onChange("badgeBgColor", c)}
+          bgLabel="Badge Background"
         />
         <input
           type="text"
@@ -7416,6 +7495,9 @@ function renderFriendlyFields(sectionId, props, onChange, templateId = null, onA
               label="Button CTA"
               color={props.ctaColor}
               onColorChange={(c) => onChange("ctaColor", c)}
+              bgColor={props.ctaBgColor}
+              onBgColorChange={(c) => onChange("ctaBgColor", c)}
+              bgLabel="Button Background"
             />
             <input
               type="text"

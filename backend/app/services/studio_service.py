@@ -58,7 +58,9 @@ from app.services.shared_shell import (
     default_shared_shell_plan,
     filter_redundant_shell_sections,
     heal_common_static_html_bugs,
+    heal_common_static_js_bugs,
     inject_shared_shell_into_pages,
+    sanitize_brand_name,
     strip_css_comments,
 )
 
@@ -485,20 +487,45 @@ def _extract_prompt_details(prompt: str) -> dict[str, str]:
                 details["name"] = candidate
                 break
 
-    # 4. Pricing / Rates extraction
-    price_matches = re.findall(r'(?:₹|Rs\.?|INR|\$|USD|€|EUR|£|GBP)\s*[\d,]+(?:\s*[-–to/]+\s*(?:₹|Rs\.?|INR|\$|USD|€|EUR|£|GBP)?\s*[\d,]+)?(?:\s*(?:per\s+(?:night|month|piece|item|year|hr|hour)|/-))?', prompt, re.IGNORECASE)
+    # 4. Pricing / Rates extraction (word-boundary currency codes + horizontal whitespace only
+    #    so text like "careers\n7." can never match as "rs\n7".)
+    price_matches = re.findall(
+        r'(?:(?:₹|\$|€|£)|\b(?:Rs\.?|INR|USD|EUR|GBP))[ \t]*[\d,]+(?:[ \t]*[-–to/]+[ \t]*(?:₹|\$|€|£|\b(?:Rs\.?|INR|USD|EUR|GBP))?[ \t]*[\d,]+)?(?:[ \t]*(?:per[ \t]+(?:night|month|piece|item|year|hr|hour)|/-))?',
+        prompt,
+        re.IGNORECASE,
+    )
     if price_matches:
         details["pricing"] = ", ".join(dict.fromkeys(p.strip() for p in price_matches[:5]))
 
-    # 5. Address / Location extraction
-    address_match = re.search(r'(?:address|location)[:\s]*([^\n,]+(?:Road|Rd|Street|St|Nagar|Colony|Layout|Ave|Avenue|Lane|Coimbatore|Chennai|Bangalore|Bengaluru|Mumbai|Delhi|Sacramento|London|New York)[^\n.]*)', prompt, re.IGNORECASE)
+    # 5. Address / Location extraction (require explicit label separator `:`/`is` or real street format
+    #    so prose like "address the evolving needs" never captures a section heading.)
+    address_match = re.search(
+        r'\b(?:address|location|headquarters|hq)[ \t]*(?::|is)[ \t]*([^\n]{5,140}?(?:Road|Rd|Street|St|Blvd|Boulevard|Suite|Ste|Nagar|Colony|Layout|Ave|Avenue|Lane|Coimbatore|Chennai|Bangalore|Bengaluru|Mumbai|Delhi|Sacramento|London|New York|\b\d{5,6}\b)[^\n.]{0,60})',
+        prompt,
+        re.IGNORECASE,
+    )
     if not address_match:
-        address_match = re.search(r'\b\d+[\w\s,.-]+(?:Road|Rd|Street|St|Nagar|Colony|Layout|Ave|Avenue|Lane)[,\s\w.-]+(?:Tamil Nadu|Karnataka|Maharashtra|Kerala|Delhi|CA|NY|UK|\d{5,6})\b', prompt, re.IGNORECASE)
+        address_match = re.search(
+            r'\b\d{1,5}[ \t]+[A-Za-z0-9., \t-]{2,60}(?:Road|Rd|Street|St|Blvd|Boulevard|Suite|Ste|Nagar|Colony|Layout|Ave|Avenue|Lane)[A-Za-z0-9., \t-]{0,60}(?:Tamil Nadu|Karnataka|Maharashtra|Kerala|Delhi|\bCA\b|\bNY\b|\bTX\b|\bUK\b|\b\d{5,6}\b)',
+            prompt,
+            re.IGNORECASE,
+        )
     if not address_match:
-        address_match = re.search(r'(?:based\s+in|located\s+in|\bin)\s+([A-Z][a-zA-Z]{2,20}(?:\s+[A-Z][a-zA-Z]{1,12}|,\s*[A-Z]{2})?)(?=[,.!\n]|\s+(?:email|phone|mobile|with|and|offering)\b|$)', prompt)
+        address_match = re.search(
+            r'(?:based[ \t]+in|located[ \t]+in)[ \t]+([A-Z][a-zA-Z]{2,20}(?:[ \t]+[A-Z][a-zA-Z]{1,12}|,[ \t]*[A-Z]{2})?)(?=[,.!\n]|[ \t]+(?:email|phone|mobile|with|and|offering)\b|$)',
+            prompt,
+        )
+    if not address_match and details.get("name"):
+        # "Website for Arjun in Bengaluru" is an explicit identity/location
+        # pair; do not treat arbitrary uses of "in" elsewhere as an address.
+        address_match = re.search(
+            rf"\b{re.escape(details['name'])}[ \t]+in[ \t]+([A-Z][a-zA-Z]{{2,20}}(?:[ \t]+[A-Z][a-zA-Z]{{1,12}}|,[ \t]*[A-Z]{{2}})?)(?=[,.!\n]|[ \t]+(?:email|phone|mobile|with|and|offering)\b|$)",
+            prompt,
+        )
     if address_match:
-        val = address_match.group(1) if address_match.lastindex else address_match.group(0)
-        details["address"] = val.strip()
+        val = (address_match.group(1) if address_match.lastindex else address_match.group(0)).strip(" ,.;:-")
+        if val and "\n" not in val and len(val) <= 140 and not re.search(r'\b(?:expectation|finished website|should look|deliver|evolving needs)\b', val, re.IGNORECASE):
+            details["address"] = val
 
     # 6. Check-in / Check-out or Timings
     timings_match = re.search(r'(?:check-?in|timings?|hours?)[:\s]*([^\n]+?(?:am|pm|24/7|\d{1,2}:\d{2})[^\n.]*)', prompt, re.IGNORECASE)
@@ -956,6 +983,26 @@ def _image_fallback_url(genre: str) -> str:
     return f"https://images.unsplash.com/{photo}?auto=format&fit=crop&w=1400&q=85"
 
 
+def _allows_stock_images(prompt: str) -> bool:
+    """Respect explicit image opt-outs before sourcing or suggesting remote assets."""
+    brief = re.sub(
+        r"\bno\s+(?:user[- ](?:supplied\s+)?)?(?:images?|photos?|photographs?)\s+(?:are\s+)?(?:uploaded|provided|supplied|available)\b",
+        "", prompt or "", flags=re.IGNORECASE,
+    )
+    return not bool(re.search(
+        r"\b(?:no|without|avoid|do\s+not\s+use|don't\s+use)\s+(?:any\s+)?(?:external\s+|remote\s+|stock\s+)?(?:images?|photos?|photographs?)\b"
+        r"|\binstead\s+of\s+(?:external\s+|remote\s+|stock\s+)?(?:images?|photos?|photographs?)\b"
+        r"|\b(?:only\s+(?:use\s+)?(?:css|svg)\s+illustrations?|(?:css|svg)\s+illustrations?\s+only)\b",
+        brief, re.IGNORECASE,
+    ))
+
+
+def _image_generation_guidance(prompt: str) -> str:
+    if not _allows_stock_images(prompt):
+        return "The brief prohibits stock/remote images. Use original CSS or inline SVG illustrations and typography; do not source remote photographs, require img tags in cards, or add external image fallbacks. Preserve explicitly supplied local assets."
+    return "Use supplied images where relevant, preserving each owner's asset and its meaning. When stock assets are provided, treat them as illustrations, not verified people or projects. Use CSS/SVG or typography when imagery does not help; not every card requires an image."
+
+
 def _add_image_fallback(html: str, genre: str) -> str:
     fallback = json.dumps(_image_fallback_url(genre))
     script = f"""<script>
@@ -1341,7 +1388,11 @@ def _ensure_uploaded_assets_and_owner_copy(
         asset_meta_by_path[rel_path] = {
             "role": str(asset.get("role") or "general").lower(),
             "title": str(asset.get("title") or asset.get("alt") or "Project Visual").strip(),
-            "alt": str(asset.get("alt") or asset.get("title") or f"{brand_name} visual").strip(),
+            "alt": _sanitize_alt_text(
+                str(asset.get("alt") or asset.get("title") or ""),
+                role=str(asset.get("role") or "visual"),
+                brand_name=brand_name,
+            ),
             "caption": str(asset.get("caption") or "").strip(),
         }
 
@@ -1468,6 +1519,60 @@ class _PageReferenceParser(HTMLParser):
         for key in ("href", "src", "poster"):
             if values.get(key):
                 self.references.append((key, values[key].strip()))
+
+
+_RAW_FILENAME_ALT_RE = re.compile(
+    r"^(?:whatsapp[ _-]*image|img[ _-]*\d|dsc[ _-]*\d|pxl[ _-]*\d|screenshot[ _-]*\d|photo[ _-]*\d{4}|unnamed|images?[ _-]*\d+|[a-z0-9]{18,}|hero\s+background(?:\s+image)?(?:\s+photo)?|background\s+(?:image|photo)|image\s+photo|screenshot\s+photo)",
+    re.IGNORECASE,
+)
+
+
+def _sanitize_alt_text(raw_alt: str, role: str = "visual", brand_name: str = "") -> str:
+    """Replace raw camera/WhatsApp/hash filenames in alt text with readable descriptions."""
+    text = re.sub(r"\.(?:png|jpe?g|webp|gif|svg)$", "", str(raw_alt or "").strip(), flags=re.IGNORECASE)
+    text = re.sub(r"[_]+", " ", text).strip()
+    if text and not _RAW_FILENAME_ALT_RE.search(text) and not re.search(r"\b20\d{2}[ \t.-]+\d{2}[ \t.-]+\d{2}\b", text):
+        return text[:180]
+    role_label = re.sub(r"[_-]+", " ", str(role or "visual")).strip().lower()
+    if role_label in {"", "general", "image", "file"}:
+        role_label = "visual"
+    prefix = f"{brand_name.strip()} " if brand_name and brand_name.strip() else ""
+    return f"{prefix}{role_label}".strip()[:180]
+
+
+def _strip_broken_cross_page_fragments(pages: dict[str, str]) -> dict[str, str]:
+    """Strip dead #fragment suffixes when pointing to an existing sibling page that lacks that id."""
+    parsed: dict[str, _PageReferenceParser] = {}
+    for fname, html in pages.items():
+        if not fname.lower().endswith(".html"):
+            continue
+        p = _PageReferenceParser()
+        try:
+            p.feed(html)
+        except Exception:
+            pass
+        parsed[fname] = p
+
+    updated: dict[str, str] = {}
+    for fname, html in pages.items():
+        if not fname.lower().endswith(".html"):
+            updated[fname] = html
+            continue
+
+        def _fix_href(match: re.Match[str]) -> str:
+            quote, target_file, fragment = match.group(1), match.group(2), match.group(3)
+            clean_target = posixpath.normpath(posixpath.join(posixpath.dirname(fname), target_file.lstrip("/")))
+            if clean_target in parsed and fragment not in parsed[clean_target].anchors:
+                return f"href={quote}{target_file}{quote}"
+            return match.group(0)
+
+        updated[fname] = re.sub(
+            r'\bhref=([\'"])([A-Za-z0-9._/-]+\.html)#([A-Za-z0-9._-]+)\1',
+            _fix_href,
+            html,
+            flags=re.IGNORECASE,
+        )
+    return updated
 
 
 def _site_reference_issues(pages: dict[str, str], asset_paths: set[str]) -> dict[str, list[str]]:
@@ -2724,7 +2829,9 @@ Specify exact palette, typography, spacing, layout grid, components, responsive 
             ][:16]
             safe_urls = [u for u in image_urls if isinstance(u, str) and u.startswith("https://")][:16]
             stock_assets: list[dict[str, str]] = []
-            if not safe_assets and not safe_urls:
+            stock_images_allowed = _allows_stock_images(prompt)
+            image_generation_guidance = _image_generation_guidance(prompt)
+            if not safe_assets and not safe_urls and stock_images_allowed:
                 yield status("frontend", "running", "Finding relevant stock photos because no images were supplied.")
                 stock_assets = await self._collect_stock_assets(db, _site_profile(category_name, genre, prompt), genre, plan)
                 plan["stock_image_credits"] = [
@@ -2786,7 +2893,11 @@ Specify exact palette, typography, spacing, layout grid, components, responsive 
                 path = local_asset_paths.get(asset["url"], asset["url"])
                 if is_fullstack and path.startswith("assets/"):
                     path = "/" + path
-                alt = str(asset.get("alt") or asset.get("role") or "owner image")[:200]
+                alt = _sanitize_alt_text(
+                    str(asset.get("alt") or ""),
+                    role=role_raw,
+                    brand_name=sanitize_brand_name(str(answers.get("business_name") or answers.get("brand") or plan.get("title") or genre)),
+                )
                 item_info = {"path": path, "alt": alt, "role": str(asset.get("role") or "gallery")}
                 if any(k in role_raw for k in ("portrait", "profile", "avatar", "person", "headshot")):
                     profile_assets.append(item_info)
@@ -2805,10 +2916,10 @@ Specify exact palette, typography, spacing, layout grid, components, responsive 
                         f"  - <img src=\"{p['path']}\" alt=\"{p['alt']}\"> -> CRITICAL: Use exclusively in the About / Biography / Profile section as the person's portrait. NEVER replace with a placeholder avatar."
                     )
             if logo_assets:
-                image_context_sections.append("### 🏷️ BRAND LOGO ASSETS (MANDATORY IN NAV / FOOTER):")
+                image_context_sections.append("### 🏷️ BRAND LOGO ASSETS (NAV / FOOTER ONLY):")
                 for l in logo_assets:
                     image_context_sections.append(
-                        f"  - <img src=\"{l['path']}\" alt=\"{l['alt']}\"> -> CRITICAL: Use in the top navigation bar and footer."
+                        f"  - <img src=\"{l['path']}\" alt=\"{l['alt']}\"> -> CRITICAL: Use ONLY for the brand logo in the shared header/footer. NEVER repeat the company's own logo as multiple client-logo cards, gallery items, or industry feature images."
                     )
             if hero_assets:
                 image_context_sections.append("### 🌟 HERO / BANNER ASSETS (MANDATORY IN HERO):")
@@ -2839,7 +2950,7 @@ Specify exact palette, typography, spacing, layout grid, components, responsive 
                 for url in safe_urls[:remaining_slots]:
                     image_context_sections.append(f"  - User-selected image URL: {url}")
 
-            image_context = "\n".join(image_context_sections) or "No owner-selected images. Use relevant, clearly illustrative remote stock images and descriptive alt text; never claim they depict the owner or their customers."
+            image_context = image_generation_guidance + "\n" + "\n".join(image_context_sections)
             # Release DB session before starting heavy LLM generation to prevent serverless idle timeouts
             try:
                 await db.commit()
@@ -2901,7 +3012,43 @@ Specify exact palette, typography, spacing, layout grid, components, responsive 
             manifest_pages = manifest.get("pages", [])
             manifest_spec_by_fname = {p.get("filename"): p for p in manifest_pages if isinstance(p, dict)}
             page_copy_dict = content_dict.get("pages", {})
-            brand_name = str((explicit_display_name or "Portfolio") if portfolio_profile else (answers.get("business_name") or answers.get("author") or answers.get("brand") or plan.get("title") or genre.title())).strip()
+            manifest_brand = str(((manifest.get("shared_components") or {}).get("header") or {}).get("brand_name") or "").strip()
+            content_brand = str((content_dict.get("brand") or {}).get("name") or "").strip()
+            raw_plan_title = str(plan.get("title") or "").strip()
+            cleaned_plan_title = re.sub(
+                r"\s*(?:[-–—|:]\s*)?(?:premium\s+|modern\s+|custom\s+|enterprise\s+)?(?:corporate\s+|business\s+|agency\s+|saas\s+)?(?:website|web\s*app|site|landing\s*page)(?:\s+redesign)?(?:\s+plan|\s+blueprint|\s+specification)?\s*$",
+                "",
+                raw_plan_title,
+                flags=re.IGNORECASE,
+            ).strip()
+            brand_name = str(
+                (explicit_display_name or "Portfolio")
+                if portfolio_profile
+                else (
+                    answers.get("business_name")
+                    or answers.get("author")
+                    or answers.get("brand")
+                    or manifest_brand
+                    or content_brand
+                    or cleaned_plan_title
+                    or raw_plan_title
+                    or genre.title()
+                )
+            ).strip()
+
+            # Pin canonical extracted/owner contact facts so Contact page and Footer never conflict
+            extracted_facts = _extract_prompt_details(prompt)
+            brand_dict = content_dict.setdefault("brand", {})
+            if isinstance(brand_dict, dict):
+                canonical_addr = str(answers.get("address") or answers.get("location") or brand_dict.get("location") or extracted_facts.get("address") or "").strip()
+                canonical_email = str(answers.get("email") or answers.get("contact_email") or brand_dict.get("email") or extracted_facts.get("contact_email") or "").strip()
+                canonical_phone = str(answers.get("phone") or answers.get("mobile") or answers.get("contact_phone") or brand_dict.get("phone") or extracted_facts.get("contact_phone") or "").strip()
+                if canonical_addr and "\n" not in canonical_addr:
+                    brand_dict["location"] = canonical_addr
+                if canonical_email:
+                    brand_dict["email"] = canonical_email
+                if canonical_phone:
+                    brand_dict["phone"] = canonical_phone
 
             pages: dict[str, str] = {}
             # Generate all planned pages (up to 8) to create a comprehensive, multi-page experience
@@ -3007,7 +3154,7 @@ Specify exact palette, typography, spacing, layout grid, components, responsive 
                         title = str(asset.get("title") or asset.get("alt") or "Owner Visual").strip()
                         caption = str(asset.get("caption") or "").strip()
                         path = local_asset_paths.get(asset["url"], asset["url"])
-                        alt = str(asset.get("alt") or title).strip()
+                        alt = _sanitize_alt_text(str(asset.get("alt") or title), role=role, brand_name=brand_name)
 
                         is_match = False
                         if target and (target == filename or target == filename.rsplit(".", 1)[0] or target == page_name.lower()):
@@ -3153,10 +3300,9 @@ Specify exact palette, typography, spacing, layout grid, components, responsive 
         1. Render a 1-click WhatsApp chat button: <a href="https://wa.me/CLEAN_PHONE?text=Hi%2C%20I%20saw%20your%20portfolio%20and%20would%20like%20to%20connect!" target="_blank" rel="noopener">Chat on WhatsApp</a>.
         2. Render a 1-click SMS button: <a href="sms:CLEAN_PHONE?body=Hi%2C%20I%20would%20like%20to%20connect!">Send SMS</a>.
         3. Render a Call link: <a href="tel:CLEAN_PHONE">Call</a>.
-    - CRITICAL VISUAL INTEGRITY & NO BLANK CARDS MANDATE:
-      * When no user photos are uploaded, you MUST use the verified stock image URLs from 'HIGH-PRIORITY VERIFIED IMAGES' and 'User and automatically sourced image assets'.
-      * Every card, project showcase, service feature, about section, and hero banner MUST include a real, working <img src="..." alt="..."> tag.
-      * NEVER leave image cards blank, empty, or unrendered.
+    - VISUAL ASSET REQUIREMENTS:
+      * {image_generation_guidance}
+      * Preserve the supplied assets without leaving broken or empty image cards.
     - CRITICAL ALL-DEVICE & MOBILE RESPONSIVENESS MANDATE:
       * You MUST make this page 100% responsive and all-device friendly (mobile phones 320px-480px, tablets 768px-1024px, laptops, and wide desktops).
       * Always include `<meta name="viewport" content="width=device-width, initial-scale=1.0">` in the `<head>`.
@@ -3164,6 +3310,9 @@ Specify exact palette, typography, spacing, layout grid, components, responsive 
       * All multi-column grids and card collections must collapse to 1 column on screens under 768px.
       * All touch targets (buttons, links, form inputs) must have a minimum tap height of 44px.
       * The shared navbar/mobile drawer/footer are injected automatically from `partials/navbar.html`, `partials/footer.html`, `assets/css/shell.css`, and `assets/js/shell.js`. Emit `<!-- SITE_STUDIO_NAVBAR -->` and `<!-- SITE_STUDIO_FOOTER -->` and focus on `<main id="main-content">`.
+      * Each page MUST have its own unique, page-specific `<h1>` headline (NEVER copy the homepage's `<h1>` onto interior pages like Clients, About, Services, or Careers).
+      * NEVER leave `<img src="">` empty (even inside hidden modals — use a valid image or a 1×1 transparent SVG data URI until JS updates it), and NEVER use generic alt phrases like `"Hero Background Image photo"`.
+      * NEVER call blocking `alert(...)` anywhere in JS (including file-upload or form validation) — always render inline UI feedback.
     {STUDIO_CLINERULES}
     {identity_fidelity_note}
     Output a full standalone HTML document for {filename}, with semantic markup, page-specific `<main id="main-content">` content, responsive inline CSS (never overriding `.ss-*` or global header/footer/h4/p colors), and working browser-side interactions. Include complete head, body, style, and script blocks as needed; never return browser-default unstyled HTML. Build a clear visual hierarchy with deliberate whitespace, strong editorial composition, and restrained detail; use varied layouts instead of repeated card grids. Keep the page polished but concise enough to finish as valid HTML. Include SEO title/description, social metadata, clear relative links using the supplied page filenames, descriptive image alt text, visible focus, keyboard access, and prefers-reduced-motion. Implement a cohesive visible motion system: staggered hero text/media entrance, scroll-triggered section reveals, image reveals, and refined hover/focus transitions. Prefer CSS keyframes/transitions and a small IntersectionObserver; avoid heavy animation libraries, excessive parallax, or effects that delay reading. All motion must honor prefers-reduced-motion. Make visible controls work in the browser or label them as demo-only; never invent testimonials, stats, credentials, prices, or success states; never use `alert(...)` as a fake form handler. Forms must say when they are demo-only. Use supplied direct image URLs in relevant visual sections; preserve stock photo credits. Never use a Google search/results URL as an image source. Do not load frameworks, CDNs, tracking, or server APIs. Return HTML only, including the closing </body> and </html> tags."""
@@ -3179,7 +3328,7 @@ Specify exact palette, typography, spacing, layout grid, components, responsive 
     Design system: {design[:1500]}
     {user_image_guidance}
     {page_image_guidance}
-    Rules: Use semantic, responsive HTML with a complete head, body, style, and script where needed. Match the named page only. Include working relative navigation, accessible focus, alt text, and reduced-motion support. NON-LAZY & NO-BLANK-CARDS MANDATE: Every card, hero section, and project showcase MUST render a working <img> tag using the provided URLs. Never leave cards blank or empty. Return HTML only and include the exact closing </body></html> tags."""
+    Rules: Use semantic, responsive HTML with a complete head, body, style, and script where needed. Match the named page only. Include working relative navigation, accessible focus, alt text, and reduced-motion support. {image_generation_guidance} Return HTML only and include the exact closing </body></html> tags."""
                     html = ""
                     best_raw_html = ""
                     for attempt in range(3):
@@ -3415,7 +3564,11 @@ Files: {json.dumps({k: (v if len(v) <= 6000 else f"{v[:3800]}\n<!-- ... [interio
                     audit["summary"] = f"Full-stack {stack} framework verified and production-ready."
 
             if pages:
-                pages = {filename: _add_image_fallback(_ensure_styles(html, user_ds), genre) for filename, html in pages.items()}
+                pages = {
+                    filename: (_add_image_fallback(_ensure_styles(html, user_ds), genre)
+                               if stock_images_allowed else _ensure_styles(html, user_ds))
+                    for filename, html in pages.items()
+                }
                 for filename, html in pages.items():
                     for asset_url, asset_path in local_asset_paths.items():
                         html = html.replace(asset_url, asset_path)
@@ -3498,11 +3651,25 @@ HTML:
                     fname: heal_common_static_html_bugs(doc, available_assets=local_package_assets)
                     for fname, doc in pages.items()
                 }
+                pages = _strip_broken_cross_page_fragments(pages)
 
                 pages, generated_assets = _split_inline_assets(pages)
+                # Auto-heal blocking alert() dialogs inside split external JS assets before auditing/packaging
+                for asset_path, asset_body in list(generated_assets.items()):
+                    if asset_path.lower().endswith(".js") and "site-studio-runtime" not in asset_path.lower():
+                        healed_js = heal_common_static_js_bugs(asset_body)
+                        if healed_js != asset_body:
+                            generated_assets[asset_path] = healed_js
                 all_static_assets = local_package_assets | set(generated_assets) | set(shell_files)
                 all_css_files = {
                     p: c for p, c in {**generated_assets, **shell_files}.items() if p.lower().endswith(".css")
+                }
+                all_js_files = {
+                    p: c for p, c in generated_assets.items() if p.lower().endswith(".js")
+                }
+                pages = {
+                    fname: heal_common_static_html_bugs(doc, available_assets=local_package_assets, css_files=all_css_files)
+                    for fname, doc in pages.items()
                 }
                 reference_issues = _site_reference_issues(pages, all_static_assets)
                 if reference_issues:
@@ -3513,6 +3680,7 @@ HTML:
                     planned_fnames,
                     asset_paths=all_static_assets,
                     css_files=all_css_files,
+                    js_files=all_js_files,
                     strict_shell=True,
                 )
                 audit["comprehensive_audit"] = final_comp_audit
@@ -3535,6 +3703,7 @@ HTML:
                 generated_assets = {}
                 all_static_assets = set()
                 all_css_files = {}
+                all_js_files = {}
                 yield status("testing", "completed", str(audit.get("summary") or "Full-stack framework audit complete.")[:250])
             site_content = {
                 "title": str(plan.get("title") or genre)[:255],
@@ -3567,6 +3736,7 @@ HTML:
                     react_files=react_files,
                     asset_paths=(all_static_assets if pages else None),
                     css_files=(all_css_files if pages else None),
+                    js_files=(all_js_files if pages else None),
                 )
                 yield status("release_audit", "completed" if release_report.get("passed") else "failed", release_report.get("summary") or "Pre-package release audit complete.")
             except Exception as exc_ra:
@@ -3582,11 +3752,16 @@ HTML:
                     + json.dumps(findings, ensure_ascii=False)[:1500]
                 )
             if pages:
+                # Sync any JS repairs back into generated_assets before final audit/packaging
+                for js_k, js_v in all_js_files.items():
+                    if js_k in generated_assets and generated_assets[js_k] != js_v:
+                        generated_assets[js_k] = js_v
                 final_pages = run_comprehensive_audit(
                     pages,
                     planned_fnames,
                     asset_paths=all_static_assets,
                     css_files=all_css_files,
+                    js_files=all_js_files,
                     strict_shell=True,
                 )
                 final_refs = _site_reference_issues(pages, all_static_assets)

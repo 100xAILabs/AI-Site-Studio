@@ -40,13 +40,18 @@ def package_reference_issues(bundle):
         if name.startswith("frontend/"):
             continue
         source = bundle.read(name).decode("utf-8", errors="replace")
+        # Strip inline data: URIs before scanning CSS url(...) so SVG fragment refs like
+        # url(%23wmGrad) inside data:image/svg+xml,... are never mistaken for missing files.
+        css_for_scan = re.sub(r"url\(\s*(['\"]?)data:[^)]+\)", "url()", source, flags=re.IGNORECASE) if name.endswith(".css") else source
         refs = re.findall(r"(?:src|href)\s*=\s*['\"]([^'\"]+)['\"]", source, re.I) if name.endswith(".html") else []
-        refs += [m[1] for m in re.findall(r"url\(\s*(['\"]?)([^)'\"]+)\1\s*\)", source)]
+        refs += [m[1] for m in re.findall(r"url\(\s*(['\"]?)([^)'\"]+)\1\s*\)", css_for_scan)]
         for ref in refs:
             url = urlsplit(ref)
-            if url.scheme or url.netloc or not url.path or ref.startswith(("#", "//")):
+            if url.scheme or url.netloc or not url.path or ref.startswith(("#", "//", "%23", "data:")):
                 continue
             path = unquote(url.path)
+            if not path or path.startswith(("#", "data:")):
+                continue
             # Partials (partials/navbar.html, partials/footer.html) are root-injected fragments,
             # so their relative links resolve against the package root rather than partials/.
             base_dir = "" if name.startswith("partials/") else posixpath.dirname(name)

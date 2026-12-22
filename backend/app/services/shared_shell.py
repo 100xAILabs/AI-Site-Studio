@@ -450,11 +450,16 @@ html {{
 }}
 .ss-brand-text {{
   color: inherit;
+  max-width: clamp(140px, 24vw, 280px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }}
 .ss-nav {{
   display: flex;
   align-items: center;
   min-width: 0;
+  flex-shrink: 1;
 }}
 .ss-nav-list {{
   display: flex;
@@ -812,12 +817,18 @@ html {{
 }}
 
 /* ---- RESPONSIVE BREAKPOINTS ---- */
-@media (max-width: 960px) {{
-  .ss-footer-grid {{
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+@media (max-width: 1024px) {{
+  .ss-header-inner {{
+    gap: 0.75rem;
+  }}
+  .ss-nav-list {{
+    gap: clamp(0.65rem, 1.2vw, 1.1rem);
+  }}
+  .ss-header a.ss-nav-link {{
+    font-size: 0.88rem;
   }}
 }}
-@media (max-width: 768px) {{
+@media (max-width: 960px) {{
   .ss-nav,
   .ss-header-actions .ss-cta-btn {{
     display: none;
@@ -825,6 +836,11 @@ html {{
   .ss-hamburger {{
     display: inline-flex;
   }}
+  .ss-footer-grid {{
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }}
+}}
+@media (max-width: 768px) {{
   .ss-footer-grid {{
     grid-template-columns: 1fr;
     gap: 1.75rem;
@@ -1337,10 +1353,11 @@ def build_shared_shell(
     shared_footer_cfg = (manifest.get("shared_components") or {}).get("footer") or {}
     brand_info = content_dict.get("brand") if isinstance(content_dict.get("brand"), dict) else {}
 
-    resolved_brand = _pick_first_clean(
+    raw_resolved_brand = _pick_first_clean(
         [brand_name, shared_header_cfg.get("brand_name"), brand_info.get("name"), plan.get("title")],
-        max_len=60,
+        max_len=100,
     ) or "Studio"
+    resolved_brand = sanitize_brand_name(raw_resolved_brand) or "Studio"
 
     tagline = _pick_first_clean([brand_info.get("tagline"), plan.get("summary")], max_len=190)
     phone = _pick_first_clean([answers.get("phone"), answers.get("mobile"), answers.get("contact_phone"), brand_info.get("phone")], max_len=40)
@@ -1428,8 +1445,11 @@ def build_shell_prompt_contract(shell: SharedShellBundle) -> str:
   * Wrap all page-specific content inside `<main id="main-content">...</main>`.
 - STRICT DO-NOT-BREAK RULES:
   * Do NOT hand-code a custom `<header>`, `<aside class="mobile-drawer">`, or `<footer>` (the compiler injects the canonical partials automatically).
+  * Do NOT type raw `SITE_STUDIO_SHELL_HEADER_START/END` or `FOOTER_START/END` markers yourself (emit ONLY `{NAVBAR_MARKER}` and `{FOOTER_MARKER}`).
+  * Do NOT repeat the homepage's `<h1>` on interior pages — every page must have its own unique, page-specific `<h1>`.
+  * Do NOT leave any `<img src="">` empty (use a valid asset or transparent 1×1 SVG data URI) and do NOT use generic `alt` phrases like `"Hero Background Image photo"`.
   * Do NOT define CSS classes starting with `.ss-` and do NOT write un-scoped global CSS targeting `header`, `nav`, `footer`, or `h4`/`p`/`a`/`button` colors that assume only light or only dark backgrounds.
-  * In body CTAs, link to real sibling files ({", ".join(p["href"] for p in shell.pages)}). Never use `alert(...)` as a fake form handler or invent placeholder emails/addresses."""
+  * In body CTAs, link to real sibling files ({", ".join(p["href"] for p in shell.pages)}). Never use `alert(...)` anywhere in JS (forms or validation) or invent placeholder emails/addresses."""
 
 
 # ---------------------------------------------------------------------------
@@ -1854,7 +1874,90 @@ class _DuplicateAttrAndControlParser(HTMLParser):
                 self.mailto_mismatches.append((href_email, text))
 
 
-def inspect_html_quality(html: str, filename: str) -> list[dict[str, str]]:
+_PLAN_SUFFIX_RE = re.compile(
+    r"\s*(?:[-–—|:]\s*)?(?:premium\s+|modern\s+|custom\s+|enterprise\s+)?(?:corporate\s+|business\s+|agency\s+|saas\s+)?(?:website|web\s*app|site|landing\s*page)(?:\s+redesign)?(?:\s+plan|\s+blueprint|\s+specification)?\s*$",
+    re.IGNORECASE,
+)
+_GENERIC_ALT_RE = re.compile(
+    r"^(?:hero\s+background(?:\s+image)?(?:\s+photo)?|background\s+(?:image|photo)|image(?:\s+photo)?|photo|picture|screenshot(?:\s+photo)?|banner(?:\s+image)?|untitled|placeholder)$",
+    re.IGNORECASE,
+)
+_EMPTY_IMG_SVG_URI = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1' height='1'/%3E"
+
+
+def sanitize_brand_name(raw_name: str, max_len: int = 60) -> str:
+    """Strip plan-title suffixes (e.g. 'Premium Corporate Website Plan') from a brand name."""
+    cleaned = _clean_text(raw_name, max_len * 2)
+    if not cleaned:
+        return ""
+    stripped = _PLAN_SUFFIX_RE.sub("", cleaned).strip(" -–—|:")
+    return (stripped or cleaned)[:max_len].strip()
+
+
+def _hex_luminance(hex_color: str) -> float | None:
+    h = str(hex_color or "").strip().lstrip("#")
+    if len(h) == 3:
+        h = "".join(c * 2 for c in h)
+    if len(h) not in (6, 8) or not re.fullmatch(r"[0-9a-fA-F]+", h):
+        return None
+    r, g, b = (int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
+    def _lin(c: float) -> float:
+        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+    return 0.2126 * _lin(r) + 0.7152 * _lin(g) + 0.0722 * _lin(b)
+
+
+def _page_first_section_has_light_bg(html: str, css_files: dict[str, str] | None = None) -> bool:
+    """Best-effort check whether a page's first <section> under <main> uses a light background."""
+    if not css_files:
+        return False
+    m_sec = re.search(r"<main\b[^>]*>[\s\S]*?<section\b([^>]*)>", html, flags=re.IGNORECASE)
+    if not m_sec:
+        return False
+    cls_m = re.search(r'\bclass\s*=\s*(["\'])(.*?)\1', m_sec.group(1), flags=re.IGNORECASE)
+    classes = [c.strip() for c in (cls_m.group(2).split() if cls_m else []) if c.strip()]
+    if not classes:
+        return False
+    linked_css = "\n".join(
+        css_files.get(href.lstrip("./").lstrip("/"), "")
+        for href in re.findall(r'<link\b[^>]*\bhref=["\']([^"\']+\.css)["\']', html, flags=re.IGNORECASE)
+    )
+    if not linked_css:
+        return False
+    for cls in classes:
+        for rule_m in re.finditer(rf"\.{re.escape(cls)}\s*\{{([^}}]*)\}}", linked_css):
+            body = rule_m.group(1)
+            bg_m = re.search(r"background(?:-color|-image)?\s*:\s*([^;]+)", body, flags=re.IGNORECASE)
+            if not bg_m:
+                continue
+            bg_val = bg_m.group(1)
+            hexes = re.findall(r"#[0-9a-fA-F]{3,8}\b", bg_val)
+            if hexes:
+                lums = [lum for lum in (_hex_luminance(hx) for hx in hexes) if lum is not None]
+                if lums and all(lum > 0.65 for lum in lums):
+                    return True
+    return False
+
+
+def _has_white_hero_heading_override(html: str) -> bool:
+    cc_m = re.search(r'<style\b[^>]*\bid=["\']studio-custom-colors["\'][^>]*>([\s\S]*?)</style\s*>', html, flags=re.IGNORECASE)
+    if not cc_m:
+        return False
+    inner = cc_m.group(1)
+    return bool(
+        re.search(
+            r"main\s*>\s*section:first-of-type\)?\s+h[12][^{]*\{[^}]*color\s*:\s*#(?:fff|ffffff)\b",
+            inner,
+            flags=re.IGNORECASE,
+        )
+    )
+
+
+def inspect_html_quality(
+    html: str,
+    filename: str,
+    *,
+    css_files: dict[str, str] | None = None,
+) -> list[dict[str, str]]:
     """Inspect a single HTML document for real bugs that slip past LLM reviewers."""
     findings: list[dict[str, str]] = []
     parser = _DuplicateAttrAndControlParser()
@@ -1913,17 +2016,140 @@ def inspect_html_quality(html: str, filename: str) -> list[dict[str, str]]:
                 "rule": "placeholder_content_leak",
                 "message": f"Placeholder text '{pat}' leaked into '{filename}'.",
             })
+
+    # Detect white-on-white hero heading override leaked onto light interior pages
+    if _has_white_hero_heading_override(html) and _page_first_section_has_light_bg(html, css_files):
+        findings.append({
+            "severity": "high",
+            "file": filename,
+            "rule": "invisible_white_hero_heading",
+            "message": f"'{filename}' forces white #ffffff heading text inside a light-background first section.",
+        })
+
+    # Detect plan-title suffix leaking into shared-shell brand text
+    for bm in re.finditer(r'class=["\'][^"\']*\bss-brand-text\b[^"\']*["\'][^>]*>(.*?)</', html, flags=re.IGNORECASE | re.DOTALL):
+        btxt = _clean_text(re.sub(r"<[^>]+>", "", bm.group(1)), 120)
+        if btxt and re.search(r"\b(?:website|landing\s+page)(?:\s+redesign)?\s+plan\b", btxt, flags=re.IGNORECASE):
+            findings.append({
+                "severity": "high",
+                "file": filename,
+                "rule": "plan_title_in_brand",
+                "message": f"Shared brand wordmark '{btxt}' contains a planning title suffix instead of the company name.",
+            })
+            break
+
+    # Detect empty <img src=""> tags (trigger bogus self-requests) & generic alt text
+    for img_m in re.finditer(r"<img\b[^>]*>", html, flags=re.IGNORECASE):
+        tag = img_m.group(0)
+        if re.search(r'\bsrc\s*=\s*(?:""|\'\')', tag, flags=re.IGNORECASE):
+            findings.append({
+                "severity": "medium",
+                "file": filename,
+                "rule": "empty_image_src",
+                "message": f"Empty <img> src attribute in '{filename}': {tag[:90]}",
+            })
+        alt_m = re.search(r'\balt\s*=\s*(["\'])(.*?)\1', tag, flags=re.IGNORECASE)
+        if alt_m and _GENERIC_ALT_RE.match(alt_m.group(2).strip()):
+            findings.append({
+                "severity": "warning",
+                "file": filename,
+                "rule": "generic_image_alt",
+                "message": f"Generic image alt text '{alt_m.group(2).strip()}' found in '{filename}'.",
+            })
+    # Detect bare visible shell marker text leaked outside HTML comments
+    no_comments = re.sub(r"<!--[\s\S]*?-->", "", html)
+    if re.search(r"SITE_STUDIO_SHELL_(?:HEADER|FOOTER)_(?:START|END)", no_comments, flags=re.IGNORECASE):
+        findings.append({
+            "severity": "critical",
+            "file": filename,
+            "rule": "leaked_shell_marker_text",
+            "message": f"Visible shell marker text leaked into '{filename}' outside HTML comments.",
+        })
     return findings
 
 
-def heal_common_static_html_bugs(html: str, available_assets: set[str] | None = None) -> str:
+_UNGUARDED_DOM_LISTENER_RE = re.compile(
+    r"(document\.(?:getElementById|querySelector)\s*\((?:[^()'\"\n]|'[^'\n]*'|\"[^\n\"]*\"|\([^()\n]*\))+\))\s*\.addEventListener\s*\("
+)
+
+
+def inspect_js_quality(js_code: str, filename: str) -> list[dict[str, str]]:
+    """Inspect external JS assets for blocking dialogs, unguarded DOM listeners, and placeholder leaks."""
+    findings: list[dict[str, str]] = []
+    if not js_code or "site-studio-runtime" in filename.lower():
+        return findings
+    # Strip single-line and block comments before scanning
+    stripped = re.sub(r"/\*[\s\S]*?\*/", "", js_code)
+    stripped = re.sub(r"(?m)^\s*//.*$", "", stripped)
+    if re.search(r"(?<![.\w$])alert\s*\(", stripped):
+        findings.append({
+            "severity": "high",
+            "file": filename,
+            "rule": "blocking_alert_call",
+            "message": f"Blocking native alert() dialog found in '{filename}' (use inline UI feedback instead).",
+        })
+    if re.search(r"(?<![.\w$])(?:confirm|prompt)\s*\(", stripped):
+        findings.append({
+            "severity": "high",
+            "file": filename,
+            "rule": "blocking_confirm_prompt",
+            "message": f"Blocking native confirm()/prompt() dialog found in '{filename}' (use inline UI controls instead).",
+        })
+    if _UNGUARDED_DOM_LISTENER_RE.search(stripped):
+        findings.append({
+            "severity": "warning",
+            "file": filename,
+            "rule": "unguarded_dom_listener",
+            "message": f"Unguarded getElementById()/querySelector().addEventListener() found in '{filename}' (can throw TypeError on pages missing that element).",
+        })
+    return findings
+
+
+def heal_common_static_js_bugs(js_code: str) -> str:
+    """Replace blocking alert(...) calls and guard unguarded DOM addEventListener() calls in generated JS."""
+    if not js_code:
+        return js_code
+
+    def _replace_alert(match: re.Match[str]) -> str:
+        arg = match.group(1).strip()
+        return (
+            f"(function(_msg){{ var _fb=document.getElementById('formFeedback')||document.querySelector('.form-feedback,[role=\"alert\"]'); "
+            f"if(_fb){{ _fb.textContent=String(_msg); _fb.className='form-feedback error'; _fb.style.display='block'; }} "
+            f"else {{ console.warn(_msg); }} }})({arg})"
+        )
+
+    if "alert(" in js_code:
+        js_code = re.sub(
+            r"(?<![.\w$])alert\s*\(([^;\n)]+)\)",
+            _replace_alert,
+            js_code,
+        )
+
+    if "addEventListener(" in js_code:
+        js_code = _UNGUARDED_DOM_LISTENER_RE.sub(r"\1?.addEventListener(", js_code)
+
+    return js_code
+
+
+def heal_common_static_html_bugs(
+    html: str,
+    available_assets: set[str] | None = None,
+    *,
+    css_files: dict[str, str] | None = None,
+) -> str:
     """Safely fix deterministic HTML defects without altering legitimate layout/copy."""
     if not html:
         return html
 
-    # 1. Remove fake onsubmit="alert(...); return false;" on studio contact forms
+    # 1. Remove fake onsubmit="alert(...); return false;" on any <form> (double- or single-quoted)
     html = re.sub(
-        r'(<form\b[^>]*\bdata-studio-contact-form=["\']true["\'][^>]*?)\s+onsubmit=["\'][^"\']*\balert\s*\([^"\']*["\']',
+        r'(<form\b[^>]*?)\s+onsubmit\s*=\s*"[^"]*\balert\s*\([^"]*"',
+        r"\1",
+        html,
+        flags=re.IGNORECASE,
+    )
+    html = re.sub(
+        r"(<form\b[^>]*?)\s+onsubmit\s*=\s*'[^']*\balert\s*\([^']*'",
         r"\1",
         html,
         flags=re.IGNORECASE,
@@ -1972,4 +2198,805 @@ def heal_common_static_html_bugs(html: str, available_assets: set[str] | None = 
             flags=re.IGNORECASE,
         )
 
+    # 4. Prevent empty <img src=""> from issuing duplicate requests to the HTML page URL
+    html = re.sub(
+        r'(<img\b[^>]*?)\bsrc\s*=\s*(?:""|\'\')',
+        rf'\1src="{_EMPTY_IMG_SVG_URI}" data-placeholder="true"',
+        html,
+        flags=re.IGNORECASE,
+    )
+
+    # 5. Strip white-on-white hero heading overrides leaked onto light-background interior pages
+    if _has_white_hero_heading_override(html) and _page_first_section_has_light_bg(html, css_files):
+        html = re.sub(
+            r'\s*/\*\s*\[sec:hero\]\s*\*/[\s\S]*?/\*\s*\[/sec:hero\]\s*\*/\s*',
+            "\n",
+            html,
+            flags=re.IGNORECASE,
+        )
+
+    # 6. Replace generic alt phrases like "Hero Background Image photo" with clean contextual alt
+    title_m = re.search(r"<title[^>]*>(.*?)</title>", html, flags=re.IGNORECASE | re.DOTALL)
+    fallback_alt = _clean_text(re.sub(r"[–—|-].*$", "", title_m.group(1)), 60) if title_m else "Section visual"
+
+    def _clean_generic_alt(match: re.Match[str]) -> str:
+        prefix, quote, alt_val = match.group(1), match.group(2), match.group(3)
+        if _GENERIC_ALT_RE.match(alt_val.strip()):
+            return f"{prefix}{quote}{_html.escape(fallback_alt)}{quote}"
+        return match.group(0)
+
+    html = re.sub(
+        r'(<img\b[^>]*?\balt\s*=\s*)(["\'])(.*?)\2',
+        _clean_generic_alt,
+        html,
+        flags=re.IGNORECASE,
+    )
+
+    # 7. Strip any bare visible SITE_STUDIO_SHELL_* marker text leaked outside HTML comments
+    html = strip_leaked_shell_marker_text(html)
+
+    # 8. Sync mismatched mailto: hrefs to match their visible email text (preserving ?query strings)
+    def _sync_mailto_href(match: re.Match[str]) -> str:
+        pre, quote, old_email, query, post, inner = (
+            match.group(1),
+            match.group(2),
+            match.group(3),
+            match.group(4) or "",
+            match.group(5),
+            match.group(6),
+        )
+        vis_text = re.sub(r"<[^>]+>", "", inner).strip()
+        if (
+            re.fullmatch(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", vis_text)
+            and vis_text.lower() != old_email.strip().lower()
+        ):
+            return f"<a{pre}href={quote}mailto:{vis_text}{query}{quote}{post}>{inner}</a>"
+        return match.group(0)
+
+    html = re.sub(
+        r'<a\b([^>]*?)\bhref\s*=\s*(["\'])mailto:([^"\'?]+)(\?[^"\']*)?\2([^>]*)>((?:(?!</a>)[\s\S])*?)</a>',
+        _sync_mailto_href,
+        html,
+        flags=re.IGNORECASE,
+    )
+
+    # 9. Remove missing favicon.ico <link rel="icon"> tags when asset inventory is supplied
+    if available_assets is not None:
+        norm_assets_lower = {p.lstrip("./").lstrip("/").replace("\\", "/").lower() for p in available_assets}
+        if "favicon.ico" not in norm_assets_lower:
+            def _drop_missing_favicon(match: re.Match[str]) -> str:
+                tag = match.group(0)
+                rel_m = re.search(r'\brel\s*=\s*(?:(["\'])(.*?)\1|([^\s>]+))', tag, flags=re.IGNORECASE)
+                href_m = re.search(r'\bhref\s*=\s*(?:(["\'])(.*?)\1|([^\s>]+))', tag, flags=re.IGNORECASE)
+                if not rel_m or not href_m:
+                    return tag
+                rel_val = (rel_m.group(2) if rel_m.group(2) is not None else rel_m.group(3) or "").lower()
+                href_val = (href_m.group(2) if href_m.group(2) is not None else href_m.group(3) or "").split("?", 1)[0].strip()
+                href_norm = href_val.lstrip("./").lstrip("/").replace("\\", "/").lower()
+                if "icon" in rel_val.split() and href_norm == "favicon.ico":
+                    return ""
+                return tag
+
+            html = re.sub(r"[ \t]*<link\b[^>]*>[ \t]*\r?\n?", _drop_missing_favicon, html, flags=re.IGNORECASE)
+
+    # 10. Close missing </body> / </html> tags (and pull back markup appended after </html>) on full HTML docs only
+    low_html = html.lower()
+    if ("<!doctype" in low_html or "<html" in low_html) and not is_shared_shell_partial_content(html):
+        close_matches = list(re.finditer(r"(?:</body\s*>\s*)?</html\s*>", html, flags=re.IGNORECASE))
+        relocated_trailing = False
+        if close_matches:
+            last_close = close_matches[-1]
+            before_low = low_html[: last_close.start()]
+            in_script = before_low.count("<script") > before_low.count("</script")
+            trailing = html[last_close.end() :].strip()
+            if trailing and not in_script:
+                html = html[: last_close.start()].rstrip() + "\n" + trailing + "\n</body>\n</html>\n"
+                relocated_trailing = True
+        if not relocated_trailing:
+            if "<body" in low_html and "</body>" not in low_html:
+                if "</html>" in low_html:
+                    html = re.sub(r"(</html\s*>)", r"\n</body>\n\1", html, count=1, flags=re.IGNORECASE)
+                else:
+                    html = html.rstrip() + "\n</body>"
+                low_html = html.lower()
+            if "</html>" not in low_html:
+                html = html.rstrip() + "\n</html>\n"
+
     return html
+
+
+_BARE_SHELL_MARKER_RE = re.compile(r"\s*SITE_STUDIO_SHELL_(?:HEADER|FOOTER)_(?:START|END)\s*", re.IGNORECASE)
+
+
+def strip_leaked_shell_marker_text(html: str) -> str:
+    """Remove bare visible SITE_STUDIO_SHELL_* marker tokens while preserving valid <!-- ... --> comments."""
+    if not html or "SITE_STUDIO_SHELL_" not in html:
+        return html
+    # Preserve real HTML comments by splitting around <!-- ... -->
+    parts = re.split(r"(<!--[\s\S]*?-->)", html)
+    for i in range(0, len(parts), 2):
+        if "SITE_STUDIO_SHELL_" in parts[i]:
+            parts[i] = _BARE_SHELL_MARKER_RE.sub("\n", parts[i])
+    return "".join(parts)
+
+
+def _strip_shell_comments_and_markers_from_soup(soup: Any) -> str:
+    """Serialize a BeautifulSoup shell block with zero duplicate comments or bare marker text."""
+    from bs4 import Comment
+
+    for node in list(soup.find_all(string=lambda t: isinstance(t, Comment))):
+        if "SITE_STUDIO_SHELL_" in str(node):
+            node.extract()
+    for text_node in list(soup.find_all(string=lambda t: not isinstance(t, Comment))):
+        if "SITE_STUDIO_SHELL_" in str(text_node):
+            cleaned_txt = _BARE_SHELL_MARKER_RE.sub("", str(text_node))
+            if cleaned_txt.strip():
+                text_node.replace_with(cleaned_txt)
+            else:
+                text_node.extract()
+    inner = "".join(str(node) for node in soup.contents if str(node).strip() != "")
+    inner = re.sub(r"<!--\s*SITE_STUDIO_SHELL_(?:HEADER|FOOTER)_(?:START|END)\s*-->", "", inner, flags=re.IGNORECASE)
+    inner = _BARE_SHELL_MARKER_RE.sub("", inner)
+    return inner.strip()
+
+
+# ---------------------------------------------------------------------------
+# Live Editor integration: partial detection, extraction, preview wrap & sync
+# ---------------------------------------------------------------------------
+
+_SHELL_HEADER_BLOCK_RE = re.compile(
+    r"<!--\s*SITE_STUDIO_SHELL_HEADER_START\s*-->[\s\S]*?<!--\s*SITE_STUDIO_SHELL_HEADER_END\s*-->",
+    re.IGNORECASE,
+)
+_SHELL_FOOTER_BLOCK_RE = re.compile(
+    r"<!--\s*SITE_STUDIO_SHELL_FOOTER_START\s*-->[\s\S]*?<!--\s*SITE_STUDIO_SHELL_FOOTER_END\s*-->",
+    re.IGNORECASE,
+)
+_STUDIO_CUSTOM_COLORS_RE = re.compile(
+    r'\s*<style\b[^>]*\bid=["\']studio-custom-colors["\'][^>]*>[\s\S]*?</style\s*>\s*',
+    re.IGNORECASE,
+)
+
+
+def is_shared_shell_partial_path(path: str) -> bool:
+    """Return True if path points to a standalone shared navbar/footer HTML partial."""
+    norm = str(path or "").replace("\\", "/").strip().lstrip("/").lower()
+    if not norm:
+        return False
+    base = posixpath.basename(norm)
+    if "/partials/" in f"/{norm}" and base in ("navbar.html", "footer.html", "header.html"):
+        return True
+    return False
+
+
+def is_shared_shell_partial_content(html: str, path: str = "") -> bool:
+    """Return True when HTML is a shared-shell partial fragment rather than a full page."""
+    if is_shared_shell_partial_path(path):
+        return True
+    if not html:
+        return False
+    low = html.lower()
+    if "<!doctype" in low or "<html" in low:
+        return False
+    return bool(
+        _SHELL_HEADER_BLOCK_RE.search(html)
+        or _SHELL_FOOTER_BLOCK_RE.search(html)
+        or 'data-ss-shell="header"' in low
+        or 'data-ss-shell="footer"' in low
+    )
+
+
+def strip_studio_custom_colors_block(html: str) -> str:
+    """Remove accidentally injected <style id='studio-custom-colors'> blocks from fragments."""
+    if not html or "studio-custom-colors" not in html.lower():
+        return html
+    return _STUDIO_CUSTOM_COLORS_RE.sub("\n", html).strip() + "\n"
+
+
+def has_shared_shell_markers(files_dict: dict[str, str]) -> bool:
+    """Return True if any HTML file in the archive uses AI Site Studio shared shell markers."""
+    for fname, content in (files_dict or {}).items():
+        if not str(fname).lower().endswith((".html", ".htm")):
+            continue
+        if isinstance(content, str) and (
+            "SITE_STUDIO_SHELL_HEADER_START" in content
+            or "SITE_STUDIO_SHELL_FOOTER_START" in content
+            or is_shared_shell_partial_path(fname)
+        ):
+            return True
+    return False
+
+
+def _clean_ws(text: str) -> str:
+    return re.sub(r"\s+", " ", str(text or "")).strip()
+
+
+def extract_shared_shell_header_fields(html: str) -> dict[str, Any]:
+    """Extract accurate Navbar/Header fields from shared-shell markup without gluing monogram + name."""
+    if not html or ("ss-header" not in html and "data-ss-shell=\"header\"" not in html):
+        return {}
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(html, "html.parser")
+    header = soup.find("header", class_=re.compile(r"\bss-header\b")) or soup.find(attrs={"data-ss-shell": "header"})
+    if not header:
+        return {}
+
+    brand_text_el = header.select_one(".ss-brand-text")
+    brand_mark_el = header.select_one(".ss-brand-mark")
+    brand_name = _clean_ws(brand_text_el.get_text()) if brand_text_el else ""
+    logo_text = _clean_ws(brand_mark_el.get_text()) if brand_mark_el else ""
+
+    if not brand_name:
+        brand_el = header.select_one("[data-ss-brand]") or header.select_one(".ss-brand")
+        if brand_el:
+            clone_parts = [
+                _clean_ws(child.get_text())
+                for child in brand_el.find_all(recursive=False)
+                if "ss-brand-mark" not in (child.get("class") or [])
+            ]
+            brand_name = _clean_ws(" ".join(p for p in clone_parts if p))
+
+    nav_links: list[str] = []
+    for a in header.select("nav .ss-nav-link, nav [data-ss-nav-link], .ss-nav-list a"):
+        txt = _clean_ws(a.get_text())
+        if txt:
+            nav_links.append(txt)
+
+    cta_el = header.select_one("[data-ss-nav-cta], .ss-cta-btn")
+    cta_text = _clean_ws(cta_el.get_text()) if cta_el else ""
+    cta_link = (cta_el.get("href") or "").strip() if cta_el else ""
+    sticky_glass = header.get("data-ss-sticky") != "false"
+
+    return {
+        "has_shell_header": True,
+        "brandName": brand_name,
+        "logoText": logo_text,
+        "navLinks": nav_links,
+        "ctaText": cta_text,
+        "ctaLink": cta_link,
+        "stickyGlass": sticky_glass,
+    }
+
+
+def extract_shared_shell_footer_fields(html: str) -> dict[str, Any]:
+    """Extract accurate Footer fields from shared-shell markup."""
+    if not html or ("ss-footer" not in html and "data-ss-shell=\"footer\"" not in html):
+        return {}
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(html, "html.parser")
+    footer = soup.find("footer", class_=re.compile(r"\bss-footer\b")) or soup.find(attrs={"data-ss-shell": "footer"})
+    if not footer:
+        return {}
+
+    brand_text_el = footer.select_one(".ss-brand-text")
+    copy_el = footer.select_one(".ss-footer-copy")
+    meta_els = footer.select(".ss-footer-bottom .ss-footer-meta")
+    phone_el = footer.select_one('a[href^="tel:"]')
+    email_el = footer.select_one('a[href^="mailto:"]')
+
+    copyright_text = _clean_ws(meta_els[0].get_text()) if meta_els else ""
+    return {
+        "has_shell_footer": True,
+        "brandName": _clean_ws(brand_text_el.get_text()) if brand_text_el else "",
+        "tagline": _clean_ws(copy_el.get_text()) if copy_el else "",
+        "copyright": copyright_text,
+        "phone": _clean_ws(phone_el.get_text()) if phone_el else "",
+        "email": _clean_ws(email_el.get_text()) if email_el else "",
+    }
+
+
+def wrap_shell_partial_for_preview(partial_html: str, rel_path: str = "", index_html: str = "") -> str:
+    """Wrap a standalone navbar/footer partial fragment so it previews with shell.css & shell.js."""
+    clean_fragment = strip_studio_custom_colors_block(partial_html)
+    is_footer = "ss-footer" in clean_fragment or "footer" in posixpath.basename(rel_path or "").lower()
+    title = "Footer Preview" if is_footer else "Navbar Preview"
+
+    # Pull page palette & custom color styles from index.html so the partial matches the site theme
+    extra_styles = ""
+    if index_html:
+        pal_m = re.search(
+            r'<link\b[^>]*id=["\']studio-approved-palette["\'][^>]*>',
+            index_html,
+            flags=re.IGNORECASE,
+        )
+        if pal_m:
+            extra_styles += f"\n  {pal_m.group(0)}"
+        cc_m = re.search(
+            r'<style\b[^>]*id=["\']studio-custom-colors["\'][^>]*>[\s\S]*?</style\s*>',
+            index_html,
+            flags=re.IGNORECASE,
+        )
+        if cc_m:
+            extra_styles += f"\n  {cc_m.group(0)}"
+
+    hint_text = (
+        "Shared Footer Partial — changes saved here automatically update every page on your site."
+        if is_footer
+        else "Shared Navbar Partial — changes saved here automatically update every page on your site."
+    )
+    spacer = (
+        '<div style="padding: 48px 24px; text-align: center; color: #64748b; font-size: 14px;">'
+        f"{_html.escape(hint_text)}</div>"
+    )
+    body_inner = f"{spacer}\n{clean_fragment}" if is_footer else f"{clean_fragment}\n{spacer}"
+
+    return (
+        "<!DOCTYPE html>\n"
+        '<html lang="en">\n'
+        "<head>\n"
+        '  <meta charset="UTF-8">\n'
+        '  <meta name="viewport" content="width=device-width, initial-scale=1.0">\n'
+        f"  <title>{title}</title>\n"
+        '  <link rel="preconnect" href="https://fonts.googleapis.com">\n'
+        '  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>\n'
+        '  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Manrope:wght@600;700;800&display=swap" rel="stylesheet">'
+        f"{extra_styles}\n"
+        f'  <link rel="stylesheet" id="{SHELL_CSS_TAG_ID}" href="{SHELL_CSS_PATH}">\n'
+        '  <style>body.ss-partial-preview { margin: 0; min-height: 100vh; background: #f8fafc; font-family: Inter, system-ui, sans-serif; display: flex; flex-direction: column; justify-content: flex-start; }</style>\n'
+        "</head>\n"
+        '<body class="ss-partial-preview">\n'
+        f"{body_inner}\n"
+        f'  <script id="{SHELL_JS_TAG_ID}" src="{SHELL_JS_PATH}" defer></script>\n'
+        "</body>\n"
+        "</html>\n"
+    )
+
+
+def _sync_active_state_in_shell_block(block_html: str, target_filename: str, is_header: bool) -> str:
+    """Update is-active / aria-current on [data-ss-nav-link] for a specific page without touching CTAs."""
+    if not block_html:
+        return block_html
+    from bs4 import BeautifulSoup
+
+    page_base = posixpath.basename(str(target_filename or "index.html").replace("\\", "/")).lower()
+    if not page_base or page_base in ("navbar.html", "footer.html", "header.html"):
+        page_base = "index.html"
+
+    soup = BeautifulSoup(block_html, "html.parser")
+    for link in soup.select("[data-ss-nav-link]"):
+        raw_target = (link.get("data-ss-page") or link.get("href") or "").split("#")[0].split("?")[0]
+        target_base = posixpath.basename(raw_target.replace("\\", "/")).lower()
+        is_current = bool(target_base) and target_base == page_base
+        cls = [c for c in (link.get("class") or []) if c != "is-active"]
+        if is_current:
+            cls.append("is-active")
+            if is_header:
+                link["aria-current"] = "page"
+        else:
+            link.attrs.pop("aria-current", None)
+        link["class"] = cls
+
+    for cta in soup.select("[data-ss-nav-cta]"):
+        raw_target = (cta.get("data-ss-page") or cta.get("href") or "").split("#")[0].split("?")[0]
+        target_base = posixpath.basename(raw_target.replace("\\", "/")).lower()
+        is_current = bool(target_base) and target_base == page_base
+        cls = [c for c in (cta.get("class") or []) if c not in ("is-active", "is-current-page")]
+        if is_current:
+            cls.append("is-current-page")
+        cta.attrs.pop("aria-current", None)
+        cta["class"] = cls
+
+    marker_start = "<!-- SITE_STUDIO_SHELL_HEADER_START -->" if is_header else "<!-- SITE_STUDIO_SHELL_FOOTER_START -->"
+    marker_end = "<!-- SITE_STUDIO_SHELL_HEADER_END -->" if is_header else "<!-- SITE_STUDIO_SHELL_FOOTER_END -->"
+    inner = _strip_shell_comments_and_markers_from_soup(soup)
+    return f"{marker_start}\n{inner}\n{marker_end}"
+
+
+def _sync_nav_ul_links(ul_tag: Any, new_labels: list[str], link_class: str, soup: Any, *, include_aria_current: bool) -> None:
+    """Update, add, or remove <li><a> items inside a shared-shell nav list while preserving hrefs/pages."""
+    if not ul_tag:
+        return
+    existing_items = ul_tag.find_all("li", recursive=False)
+    existing_meta: list[tuple[str, str, bool]] = []
+    for li in existing_items:
+        a = li.find("a")
+        if not a:
+            continue
+        href = (a.get("href") or "#").strip()
+        page = (a.get("data-ss-page") or href.split("#")[0]).strip()
+        is_active = "is-active" in (a.get("class") or [])
+        existing_meta.append((href, page, is_active))
+
+    # Build lookup by normalized label so deleting/reordering links keeps exact hrefs/pages
+    label_to_meta: dict[str, tuple[str, str, bool]] = {}
+    for li in existing_items:
+        a = li.find("a")
+        if not a:
+            continue
+        lbl_key = _clean_ws(a.get_text()).lower()
+        href = (a.get("href") or "#").strip()
+        page = (a.get("data-ss-page") or href.split("#")[0]).strip()
+        is_active = "is-active" in (a.get("class") or [])
+        if lbl_key and lbl_key not in label_to_meta:
+            label_to_meta[lbl_key] = (href, page, is_active)
+
+    used_indices: set[int] = set()
+    ul_tag.clear()
+    for idx, raw_label in enumerate(new_labels):
+        label = str(raw_label or "").strip()
+        if not label:
+            continue
+        lbl_key = label.lower()
+        if lbl_key in label_to_meta:
+            href, page, is_active = label_to_meta[lbl_key]
+            for m_idx, meta in enumerate(existing_meta):
+                if meta[0] == href and meta[1] == page and m_idx not in used_indices:
+                    used_indices.add(m_idx)
+                    break
+        elif idx < len(existing_meta) and idx not in used_indices:
+            href, page, is_active = existing_meta[idx]
+            used_indices.add(idx)
+        else:
+            slug = re.sub(r"[^a-z0-9]+", "-", lbl_key).strip("-") or f"page-{idx + 1}"
+            href = f"#{slug}"
+            page = ""
+            is_active = False
+        li = soup.new_tag("li")
+        a = soup.new_tag("a", href=href)
+        cls = [link_class]
+        if is_active:
+            cls.append("is-active")
+        a["class"] = cls
+        a["data-ss-nav-link"] = "true"
+        if page:
+            a["data-ss-page"] = page
+        if include_aria_current and is_active:
+            a["aria-current"] = "page"
+        a.string = label
+        li.append(a)
+        ul_tag.append(li)
+
+
+def _apply_header_edits_to_block(
+    block_html: str,
+    *,
+    brand_name: str | None = None,
+    logo_text: str | None = None,
+    nav_links: list[str] | None = None,
+    cta_text: str | None = None,
+    cta_link: str | None = None,
+    sticky_glass: bool | None = None,
+) -> tuple[str, bool, set[str]]:
+    """Apply deterministic DOM edits to a shared-shell header+drawer block."""
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(block_html, "html.parser")
+    changed = False
+    handled: set[str] = set()
+
+    if brand_name is not None:
+        new_bn = brand_name.strip()
+        if new_bn:
+            for el in soup.select(".ss-brand-text"):
+                if _clean_ws(el.get_text()) != new_bn:
+                    el.string = new_bn
+                    changed = True
+            for brand_a in soup.select("[data-ss-brand], .ss-brand"):
+                target_aria = f"{new_bn} Home"
+                if brand_a.get("aria-label") != target_aria:
+                    brand_a["aria-label"] = target_aria
+                    changed = True
+            handled.add("brandName")
+
+    if logo_text is not None:
+        new_lt = logo_text.strip()
+        if new_lt:
+            for el in soup.select(".ss-brand-mark"):
+                if _clean_ws(el.get_text()) != new_lt:
+                    el.string = new_lt
+                    changed = True
+            handled.add("logoText")
+
+    if isinstance(nav_links, list) and any(str(x or "").strip() for x in nav_links):
+        clean_labels = [str(x or "").strip() for x in nav_links if str(x or "").strip()]
+        desk_ul = soup.select_one("header .ss-nav-list")
+        draw_ul = soup.select_one("#ssMobileDrawer .ss-drawer-list")
+        if desk_ul:
+            old_labels = [_clean_ws(a.get_text()) for a in desk_ul.select("a")]
+            if old_labels != clean_labels:
+                _sync_nav_ul_links(desk_ul, clean_labels, "ss-nav-link", soup, include_aria_current=True)
+                changed = True
+        if draw_ul:
+            old_d_labels = [_clean_ws(a.get_text()) for a in draw_ul.select("a")]
+            if old_d_labels != clean_labels:
+                _sync_nav_ul_links(draw_ul, clean_labels, "ss-drawer-link", soup, include_aria_current=True)
+                changed = True
+        handled.add("navLinks")
+
+    if cta_text is not None:
+        new_ct = cta_text.strip()
+        if new_ct:
+            ctas = soup.select("[data-ss-nav-cta], .ss-cta-btn")
+            for el in ctas:
+                if _clean_ws(el.get_text()) != new_ct:
+                    el.string = new_ct
+                    changed = True
+            if ctas:
+                handled.add("ctaText")
+
+    if cta_link is not None:
+        new_cl = cta_link.strip()
+        if new_cl:
+            ctas = soup.select("[data-ss-nav-cta], .ss-cta-btn")
+            page_attr = posixpath.basename(new_cl.split("#")[0].split("?")[0]) if not new_cl.startswith("#") else ""
+            for el in ctas:
+                if el.get("href") != new_cl:
+                    el["href"] = new_cl
+                    changed = True
+                if page_attr and el.get("data-ss-page") != page_attr:
+                    el["data-ss-page"] = page_attr
+                    changed = True
+                elif not page_attr and el.get("data-ss-page"):
+                    el.attrs.pop("data-ss-page", None)
+                    changed = True
+            if ctas:
+                handled.add("ctaLink")
+
+    if sticky_glass is not None:
+        header = soup.select_one("header.ss-header, [data-ss-shell='header']")
+        if header:
+            want_attr = "true" if sticky_glass else "false"
+            if header.get("data-ss-sticky") != want_attr:
+                header["data-ss-sticky"] = want_attr
+                if not sticky_glass:
+                    header["style"] = "position: relative !important; backdrop-filter: none !important; -webkit-backdrop-filter: none !important;"
+                else:
+                    header.attrs.pop("style", None)
+                changed = True
+            handled.add("stickyGlass")
+
+    inner = _strip_shell_comments_and_markers_from_soup(soup)
+    updated_block = f"<!-- SITE_STUDIO_SHELL_HEADER_START -->\n{inner}\n<!-- SITE_STUDIO_SHELL_HEADER_END -->"
+    return updated_block, changed, handled
+
+
+def _apply_footer_edits_to_block(
+    block_html: str,
+    *,
+    brand_name: str | None = None,
+    tagline: str | None = None,
+    copyright_text: str | None = None,
+    nav_links: list[str] | None = None,
+    phone: str | None = None,
+    email: str | None = None,
+) -> tuple[str, bool, set[str]]:
+    """Apply deterministic DOM edits to a shared-shell footer block."""
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(block_html, "html.parser")
+    changed = False
+    handled: set[str] = set()
+
+    if brand_name is not None:
+        new_bn = brand_name.strip()
+        if new_bn:
+            for el in soup.select(".ss-brand-text"):
+                if _clean_ws(el.get_text()) != new_bn:
+                    el.string = new_bn
+                    changed = True
+            for brand_a in soup.select("[data-ss-brand], .ss-brand"):
+                target_aria = f"{new_bn} Home"
+                if brand_a.get("aria-label") != target_aria:
+                    brand_a["aria-label"] = target_aria
+                    changed = True
+            meta_els = soup.select(".ss-footer-bottom .ss-footer-meta")
+            if len(meta_els) >= 2 and _clean_ws(meta_els[1].get_text()) != new_bn:
+                meta_els[1].string = new_bn
+                changed = True
+            handled.add("footer_brandName")
+
+    if tagline is not None:
+        new_tg = tagline.strip()
+        if new_tg:
+            copy_el = soup.select_one(".ss-footer-copy")
+            if copy_el:
+                if _clean_ws(copy_el.get_text()) != new_tg:
+                    copy_el.string = new_tg
+                    changed = True
+                handled.add("footer_tagline")
+
+    if copyright_text is not None:
+        new_cp = copyright_text.strip()
+        if new_cp:
+            meta_els = soup.select(".ss-footer-bottom .ss-footer-meta")
+            if meta_els:
+                if _clean_ws(meta_els[0].get_text()) != new_cp:
+                    meta_els[0].clear()
+                    ym = re.search(r"\b(20\d{2})\b", new_cp)
+                    if ym:
+                        meta_els[0].append(new_cp[:ym.start()])
+                        yr_span = soup.new_tag("span", id="ssCurrentYear")
+                        yr_span.string = ym.group(1)
+                        meta_els[0].append(yr_span)
+                        meta_els[0].append(new_cp[ym.end():])
+                    else:
+                        meta_els[0].string = new_cp
+                    changed = True
+                handled.add("footer_copyright")
+
+    if isinstance(nav_links, list) and any(str(x or "").strip() for x in nav_links):
+        clean_labels = [str(x or "").strip() for x in nav_links if str(x or "").strip()]
+        ftr_ul = soup.select_one(".ss-footer-links")
+        if ftr_ul:
+            old_labels = [_clean_ws(a.get_text()) for a in ftr_ul.select("a")]
+            if old_labels != clean_labels:
+                _sync_nav_ul_links(ftr_ul, clean_labels, "ss-footer-link", soup, include_aria_current=False)
+                changed = True
+
+    if phone is not None:
+        new_ph = phone.strip()
+        if new_ph:
+            tel_clean = re.sub(r"[^\d+]", "", new_ph)
+            for a in soup.select('a[href^="tel:"]'):
+                if _clean_ws(a.get_text()) != new_ph:
+                    a.string = new_ph
+                    changed = True
+                if tel_clean and a.get("href") != f"tel:{tel_clean}":
+                    a["href"] = f"tel:{tel_clean}"
+                    changed = True
+                handled.add("footer_phone")
+
+    if email is not None:
+        new_em = email.strip()
+        if new_em:
+            for a in soup.select('a[href^="mailto:"]'):
+                if _clean_ws(a.get_text()) != new_em:
+                    a.string = new_em
+                    changed = True
+                if a.get("href") != f"mailto:{new_em}":
+                    a["href"] = f"mailto:{new_em}"
+                    changed = True
+                handled.add("footer_email")
+
+    inner = _strip_shell_comments_and_markers_from_soup(soup)
+    updated_block = f"<!-- SITE_STUDIO_SHELL_FOOTER_START -->\n{inner}\n<!-- SITE_STUDIO_SHELL_FOOTER_END -->"
+    return updated_block, changed, handled
+
+
+def apply_shared_shell_edits_and_sync(
+    files_dict: dict[str, str],
+    *,
+    business_name: str | None = None,
+    navbar_edits: dict[str, Any] | None = None,
+    footer_edits: dict[str, Any] | None = None,
+    contact_email: str | None = None,
+    contact_phone: str | None = None,
+) -> tuple[set[str], set[str]]:
+    """Edit canonical shared navbar/footer partials and propagate them to every HTML page."""
+    if not has_shared_shell_markers(files_dict):
+        return set(), set()
+
+    updated_files: set[str] = set()
+    handled_fields: set[str] = set()
+
+    nav_partial_key = next(
+        (k for k in files_dict if is_shared_shell_partial_path(k) and posixpath.basename(k.replace("\\", "/")).lower() == "navbar.html"),
+        None,
+    )
+    ftr_partial_key = next(
+        (k for k in files_dict if is_shared_shell_partial_path(k) and posixpath.basename(k.replace("\\", "/")).lower() == "footer.html"),
+        None,
+    )
+
+    # First, heal any accidentally leaked <style id="studio-custom-colors"> on partial fragments
+    # AND remove any bare visible SITE_STUDIO_SHELL_* marker text across every HTML file.
+    for p_key in (nav_partial_key, ftr_partial_key):
+        if p_key and p_key in files_dict:
+            cleaned = strip_leaked_shell_marker_text(strip_studio_custom_colors_block(files_dict[p_key]))
+            if cleaned != files_dict[p_key]:
+                files_dict[p_key] = cleaned
+                updated_files.add(p_key)
+    for fk in list(files_dict):
+        if str(fk).lower().endswith((".html", ".htm")) and "SITE_STUDIO_SHELL_" in str(files_dict[fk]):
+            cleaned_fk = strip_leaked_shell_marker_text(files_dict[fk])
+            if cleaned_fk != files_dict[fk]:
+                files_dict[fk] = cleaned_fk
+                updated_files.add(fk)
+
+    full_html_keys = sorted(
+        k for k in files_dict
+        if str(k).lower().endswith((".html", ".htm"))
+        and not is_shared_shell_partial_path(k)
+        and posixpath.basename(str(k).replace("\\", "/")).lower() not in ("watermark-license.html", "commercial-license.html", "license.html")
+    )
+
+    # Locate canonical header block
+    header_block = None
+    if nav_partial_key and nav_partial_key in files_dict:
+        hm = _SHELL_HEADER_BLOCK_RE.search(files_dict[nav_partial_key])
+        if hm:
+            header_block = hm.group(0)
+    if not header_block:
+        for fk in full_html_keys:
+            hm = _SHELL_HEADER_BLOCK_RE.search(files_dict[fk])
+            if hm:
+                header_block = hm.group(0)
+                break
+
+    # Locate canonical footer block
+    footer_block = None
+    if ftr_partial_key and ftr_partial_key in files_dict:
+        fm = _SHELL_FOOTER_BLOCK_RE.search(files_dict[ftr_partial_key])
+        if fm:
+            footer_block = fm.group(0)
+    if not footer_block:
+        for fk in full_html_keys:
+            fm = _SHELL_FOOTER_BLOCK_RE.search(files_dict[fk])
+            if fm:
+                footer_block = fm.group(0)
+                break
+
+    nav_d = navbar_edits if isinstance(navbar_edits, dict) else {}
+    ftr_d = footer_edits if isinstance(footer_edits, dict) else {}
+    nav_brand = (nav_d.get("brandName") or business_name or "").strip() or None if (nav_d.get("brandName") or business_name) else None
+    nav_logo = (nav_d.get("logoText") or nav_d.get("logo_text") or "").strip() or None if ("logoText" in nav_d or "logo_text" in nav_d) else None
+    nav_links = nav_d.get("navLinks") or nav_d.get("nav_links") if ("navLinks" in nav_d or "nav_links" in nav_d) else None
+    nav_cta_text = (nav_d.get("ctaText") or nav_d.get("cta_text") or "").strip() or None if ("ctaText" in nav_d or "cta_text" in nav_d) else None
+    nav_cta_link = (nav_d.get("ctaLink") or nav_d.get("cta_link") or "").strip() or None if ("ctaLink" in nav_d or "cta_link" in nav_d) else None
+    nav_sticky = nav_d.get("stickyGlass") if "stickyGlass" in nav_d else None
+
+    header_changed = False
+    if header_block and (nav_d or business_name):
+        new_hdr, h_chg, h_handled = _apply_header_edits_to_block(
+            header_block,
+            brand_name=nav_brand,
+            logo_text=nav_logo,
+            nav_links=nav_links if isinstance(nav_links, list) else None,
+            cta_text=nav_cta_text,
+            cta_link=nav_cta_link,
+            sticky_glass=bool(nav_sticky) if nav_sticky is not None else None,
+        )
+        handled_fields.update(h_handled)
+        if h_chg:
+            header_block = new_hdr
+            header_changed = True
+            if nav_partial_key:
+                p_synced = _sync_active_state_in_shell_block(header_block, "index.html", is_header=True)
+                files_dict[nav_partial_key] = p_synced + "\n"
+                updated_files.add(nav_partial_key)
+
+    ftr_brand = (ftr_d.get("brandName") or ("" if ftr_d else business_name) or "").strip() or None
+    ftr_tagline = (ftr_d.get("tagline") or "").strip() or None if "tagline" in ftr_d else None
+    ftr_copy = (ftr_d.get("copyright") or "").strip() or None if "copyright" in ftr_d else None
+    ftr_phone = (ftr_d.get("phone") or contact_phone or "").strip() or None if ("phone" in ftr_d or contact_phone) else None
+    ftr_email = (ftr_d.get("email") or contact_email or "").strip() or None if ("email" in ftr_d or contact_email) else None
+
+    footer_changed = False
+    if footer_block and (ftr_d or business_name or contact_phone or contact_email or (isinstance(nav_links, list) and nav_links)):
+        new_ftr, f_chg, f_handled = _apply_footer_edits_to_block(
+            footer_block,
+            brand_name=ftr_brand,
+            tagline=ftr_tagline,
+            copyright_text=ftr_copy,
+            nav_links=nav_links if (header_changed and isinstance(nav_links, list)) else None,
+            phone=ftr_phone,
+            email=ftr_email,
+        )
+        handled_fields.update(f_handled)
+        if f_chg:
+            footer_block = new_ftr
+            footer_changed = True
+            if ftr_partial_key:
+                p_synced = _sync_active_state_in_shell_block(footer_block, "index.html", is_header=False)
+                files_dict[ftr_partial_key] = p_synced + "\n"
+                updated_files.add(ftr_partial_key)
+
+    # Propagate any updated header/footer block to EVERY full HTML page with per-page active links
+    if header_changed or footer_changed:
+        for fk in full_html_keys:
+            src = files_dict[fk]
+            page_name = posixpath.basename(str(fk).replace("\\", "/"))
+            updated = src
+            if header_changed and header_block and _SHELL_HEADER_BLOCK_RE.search(updated):
+                page_hdr = _sync_active_state_in_shell_block(header_block, page_name, is_header=True)
+                updated = _SHELL_HEADER_BLOCK_RE.sub(lambda _m: page_hdr, updated, count=1)
+            if footer_changed and footer_block and _SHELL_FOOTER_BLOCK_RE.search(updated):
+                page_ftr = _sync_active_state_in_shell_block(footer_block, page_name, is_header=False)
+                updated = _SHELL_FOOTER_BLOCK_RE.sub(lambda _m: page_ftr, updated, count=1)
+            if updated != src:
+                files_dict[fk] = updated
+                updated_files.add(fk)
+
+    return updated_files, handled_fields
