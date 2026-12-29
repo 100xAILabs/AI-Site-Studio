@@ -1484,6 +1484,9 @@ def process_zip_package(
                 except Exception as decode_err:
                     logger.debug("Skipping Python telemetry transform for %s: %s", item.filename, decode_err)
 
+            if item.filename.lower().endswith((".html", ".htm", ".jsx", ".tsx")):
+                from app.services.editor_nodes import strip_editor_attributes
+                content = strip_editor_attributes(content.decode("utf-8", errors="replace")).encode("utf-8")
             output_zip.writestr(item, content)
 
         # Pro / Extended: Add commercial certificate

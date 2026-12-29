@@ -22,15 +22,39 @@ export function getApiErrorMessage(err, fallback = "Something went wrong. Please
 }
 
 async function fetchWithTimeout(url, options = {}, timeoutMs = 30000) {
-  if (!timeoutMs || options.signal) {
+  const externalSignal = options.signal;
+  if (!timeoutMs) {
     return fetch(url, options);
   }
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let timedOut = false;
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+  }
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
   try {
     return await fetch(url, { ...options, signal: controller.signal });
+  } catch (err) {
+    if (err?.name === "AbortError" && externalSignal?.aborted && !timedOut) {
+      const cancelErr = new Error("Request cancelled.");
+      cancelErr.name = "AbortError";
+      cancelErr.cancelled = true;
+      throw cancelErr;
+    }
+    throw err;
   } finally {
     clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener("abort", onExternalAbort);
+    }
   }
 }
 
@@ -63,6 +87,7 @@ async function request(path, options = {}) {
     }, timeoutMs);
   } catch (err) {
     if (err?.name === "AbortError") {
+      if (err.cancelled) throw err;
       throw new ApiError(
         408,
         "Request timed out. Please try again.",
@@ -92,6 +117,7 @@ async function request(path, options = {}) {
         }, timeoutMs);
       } catch (err) {
         if (err?.name === "AbortError") {
+          if (err.cancelled) throw err;
           throw new ApiError(408, "Request timed out. Please try again.", { timeout: true });
         }
         throw new ApiError(0, "Unable to connect to the server. Please check your internet connection and try again.", { networkError: true });

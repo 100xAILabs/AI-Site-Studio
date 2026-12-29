@@ -272,10 +272,10 @@ DEBUGGING & REPAIR INSTRUCTIONS:
         try:
             logger.info(f"🤖 [AI Debugger] Sending {filename} ({len(code)} bytes) for {framework.upper()} automated repair...")
             raw_agent_providers = str(
-                getattr(settings, "AGENT_CODE_DEBUGGING_AGENT_PROVIDER", "gemini,groq,openrouter,cline")
-                or "gemini,groq,openrouter,cline"
+                getattr(settings, "AGENT_CODE_DEBUGGING_AGENT_PROVIDER", "gemini,groq,cline")
+                or "gemini,groq,cline"
             )
-            debug_order = [p.strip().lower() for p in raw_agent_providers.split(",") if p.strip()] or ["gemini", "groq", "openrouter", "cline"]
+            debug_order = [p.strip().lower() for p in raw_agent_providers.split(",") if p.strip()] or ["gemini", "groq", "cline"]
             response = await self.ai_service._generate_content(
                 prompt=prompt,
                 response_mime_type="text/plain",
@@ -386,6 +386,18 @@ DEBUGGING & REPAIR INSTRUCTIONS:
                             except ValueError:
                                 pass
 
+        # If the error points to dependency / resolution / peer-dep issues, include package.json
+        if re.search(
+            r"ERESOLVE|ETARGET|ENOTFOUND|EBADENGINE|peer dependency|No matching version found|Cannot find package|Failed to resolve import",
+            error_log,
+            re.IGNORECASE,
+        ):
+            for pkg_cand in ("package.json", "frontend/package.json"):
+                pkg_abs = os.path.join(project_root, pkg_cand)
+                if os.path.exists(pkg_abs) and pkg_abs not in failing_files:
+                    failing_files.insert(0, pkg_abs)
+                    break
+
         # If no specific file matched from patterns, check common entry files for the framework
         if not failing_files:
             cands = []
@@ -418,6 +430,8 @@ DEBUGGING & REPAIR INSTRUCTIONS:
         initial_error_log: str,
         max_attempts: int = 3,
         framework: str = "react",
+        output_dir: Optional[str] = None,
+        output_marker: Optional[str] = None,
     ) -> Tuple[bool, str, Dict[str, str]]:
         """
         Autonomous Multi-Step AI Debugging Loop:
@@ -438,6 +452,26 @@ DEBUGGING & REPAIR INSTRUCTIONS:
         loop = asyncio.get_running_loop()
         current_error_log = initial_error_log
         repaired_files = {}
+        installed_pkg_hash: Optional[str] = None
+
+        def _pkg_hash() -> str:
+            import hashlib
+            pkg_file = os.path.join(project_root, "package.json")
+            if not os.path.isfile(pkg_file):
+                return ""
+            try:
+                return hashlib.sha256(open(pkg_file, "rb").read()).hexdigest()
+            except Exception:
+                return ""
+
+        def _artifact_ok() -> bool:
+            if not output_dir or not output_marker:
+                return True
+            root_path = os.path.realpath(project_root)
+            marker_path = os.path.realpath(os.path.join(project_root, output_dir, output_marker))
+            return marker_path.startswith(root_path + os.sep) and os.path.isfile(marker_path)
+
+        installed_pkg_hash = _pkg_hash() if os.path.isdir(os.path.join(project_root, "node_modules")) else None
 
         for attempt in range(1, max_attempts + 1):
             logger.info(f"🛠️ [AI Debugger] Starting automated repair iteration {attempt}/{max_attempts} for {framework.upper()} project {project_root}...")
@@ -475,6 +509,7 @@ DEBUGGING & REPAIR INSTRUCTIONS:
             logger.info(f"🔍 [AI Debugger] Identified {len(failing_files)} potentially failing file(s): {failing_files}")
 
             def run_build_check():
+                nonlocal installed_pkg_hash
                 from types import SimpleNamespace
                 from app.services.studio_runtime import studio_runtime, StudioRuntimeError
                 try:
@@ -482,6 +517,7 @@ DEBUGGING & REPAIR INSTRUCTIONS:
                         project_root,
                         script_name=build_script_name,
                         timeout_seconds=int(getattr(settings, "STUDIO_BUILD_TIMEOUT_SECONDS", 240)),
+                        output_dir=output_dir,
                     )
                 except StudioRuntimeError:
                     if getattr(settings, "ENVIRONMENT", "development").lower() == "production":
@@ -491,26 +527,39 @@ DEBUGGING & REPAIR INSTRUCTIONS:
                     npm_bin = shutil.which("npm")
                     if not npm_bin:
                         raise
+                    env_map = {**os.environ, "NODE_ENV": "development", "CI": "1"}
                     bin_dir = os.path.join(project_root, "node_modules", ".bin")
                     has_tsc = os.path.exists(os.path.join(bin_dir, "tsc")) or os.path.exists(os.path.join(bin_dir, "tsc.cmd"))
                     has_vite = os.path.exists(os.path.join(bin_dir, "vite")) or os.path.exists(os.path.join(bin_dir, "vite.cmd"))
-                    if not os.path.isdir(os.path.join(project_root, "node_modules")) or (not has_tsc and not has_vite):
-                        subprocess.run(
-                            [npm_bin, "install", "--include=dev", "--prefer-offline", "--no-audit", "--no-fund"],
+                    current_pkg_hash = _pkg_hash()
+                    need_install = (
+                        not os.path.isdir(os.path.join(project_root, "node_modules"))
+                        or (not has_tsc and not has_vite)
+                        or (current_pkg_hash != installed_pkg_hash)
+                    )
+                    install_logs = ""
+                    if need_install:
+                        inst = subprocess.run(
+                            [npm_bin, "install", "--include=dev", "--ignore-scripts", "--prefer-offline", "--no-audit", "--no-fund", "--progress=false"],
                             cwd=project_root,
-                            env={**os.environ, "NODE_ENV": "development"},
+                            env=env_map,
                             capture_output=True,
                             text=True,
                             timeout=300,
                         )
+                        install_logs = ((inst.stdout or "") + "\n" + (inst.stderr or "")).strip()
+                        if inst.returncode != 0:
+                            return SimpleNamespace(exit_code=inst.returncode, logs=install_logs)
+                        installed_pkg_hash = current_pkg_hash
                     proc = subprocess.run(
                         [npm_bin, "run", build_script_name],
                         cwd=project_root,
+                        env=env_map,
                         capture_output=True,
                         text=True,
                         timeout=300,
                     )
-                    combined = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+                    combined = "\n".join(p for p in (install_logs, proc.stdout or "", proc.stderr or "") if p and p.strip())
                     return SimpleNamespace(exit_code=proc.returncode, logs=combined)
 
             # Step 1: Fast Heuristic AST Repair pass (instant syntax healing without LLM latency)
@@ -535,7 +584,7 @@ DEBUGGING & REPAIR INSTRUCTIONS:
 
             if heuristic_repaired:
                 build_res = await loop.run_in_executor(None, run_build_check)
-                if build_res.exit_code == 0:
+                if build_res.exit_code == 0 and _artifact_ok():
                     logger.info(f"🎉 [AI Debugger] Build SUCCEEDED via instant AST heuristic healing!")
                     return True, "Build succeeded after instant AST syntax self-repair.", repaired_files
 
@@ -568,10 +617,12 @@ DEBUGGING & REPAIR INSTRUCTIONS:
             # 2. Re-test the build in a fresh isolated workspace.
             build_res = await loop.run_in_executor(None, run_build_check)
             if build_res.exit_code == 0:
-                logger.info(f"🎉 [AI Debugger] Build SUCCEEDED after {attempt} repair iteration(s)!")
-                return True, "Build succeeded after AI Debugger self-repair.", repaired_files
-
-            current_error_log = build_res.logs or "Isolated build failed without diagnostic output."
+                if _artifact_ok():
+                    logger.info(f"🎉 [AI Debugger] Build SUCCEEDED after {attempt} repair iteration(s)!")
+                    return True, "Build succeeded after AI Debugger self-repair.", repaired_files
+                current_error_log = f"Build exited 0 without producing required artifact {output_dir}/{output_marker}."
+            else:
+                current_error_log = build_res.logs or "Isolated build failed without diagnostic output."
             logger.warning(f"⚠️ [AI Debugger] Build iteration {attempt} failed: {current_error_log[:200]}...")
 
         return False, current_error_log, repaired_files

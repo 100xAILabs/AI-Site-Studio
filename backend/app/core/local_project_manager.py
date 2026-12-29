@@ -24,6 +24,7 @@ import os
 import re
 import shutil
 import zipfile
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from app.core.safe_copy import copytree_without_symlinks
@@ -274,6 +275,7 @@ class LocalProjectManager:
         instruction: str = "",
         slug: str = "",
         create_revision: bool = True,
+        deleted_files: set[str] | None = None,
     ) -> Optional[Path]:
         """
         Incrementally update only changed_files in 'latest/' (and optionally 'revisions/')
@@ -301,7 +303,11 @@ class LocalProjectManager:
             except Exception:
                 meta = {}
 
-        if create_revision and changed_files:
+        deleted_files = set(deleted_files or ())
+        for rel_path in set(changed_files) | deleted_files:
+            if not _clean_rel_path(rel_path) or _contained_path(latest_dir, rel_path) is None:
+                raise ValueError("Invalid draft file path")
+        if create_revision and (changed_files or deleted_files):
             rev_num = int(meta.get("current_revision", 0)) + 1
             ts_slug = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
             rev_folder_name = f"rev_{rev_num:03d}_{ts_slug}"
@@ -318,11 +324,24 @@ class LocalProjectManager:
                 if dest is None:
                     continue
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                if isinstance(content, str):
-                    dest.write_text(content, encoding="utf-8", errors="replace")
-                else:
-                    dest.write_bytes(content)
+                data = content.encode("utf-8") if isinstance(content, str) else content
+                handle, temporary = tempfile.mkstemp(prefix=".studio-write-", dir=dest.parent)
+                try:
+                    with os.fdopen(handle, "wb") as output:
+                        output.write(data)
+                        output.flush()
+                        os.fsync(output.fileno())
+                    os.replace(temporary, dest)
+                finally:
+                    if os.path.exists(temporary):
+                        os.unlink(temporary)
             written += 1
+
+        for rel_path in deleted_files:
+            dest = _contained_path(latest_dir, rel_path)
+            if dest and dest.is_file():
+                dest.unlink()
+                written += 1
 
         if rev_dir is not None and written > 0:
             meta["current_revision"] = rev_num
@@ -334,6 +353,7 @@ class LocalProjectManager:
                 "instruction": instruction[:300],
                 "timestamp": datetime.now(timezone.utc).isoformat(),
                 "file_count": written,
+                "deleted_files": sorted(deleted_files),
             })
             meta_file.write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
 
@@ -392,6 +412,10 @@ class LocalProjectManager:
             r_folder = project_dir / "revisions" / str(r_item.get("folder") or "")
             if r_folder.is_dir() and _is_within(project_dir, r_folder):
                 copytree_without_symlinks(r_folder, latest_dir, dirs_exist_ok=True, ignore=shutil.ignore_patterns("node_modules", ".git"))
+            for relative in r_item.get("deleted_files", []):
+                target = _contained_path(latest_dir, relative)
+                if target and target.is_file():
+                    target.unlink()
 
         # Update metadata.json with new revision list and number
         new_rev_num = int(saved_revs[-1].get("revision", len(saved_revs))) if saved_revs else 0
@@ -601,8 +625,8 @@ class LocalProjectManager:
                     full_path = Path(root) / filename
                     rel_path = full_path.relative_to(latest_dir).as_posix()
 
-                    # Ignore internal git or build artifacts
-                    if any(part in rel_path.split("/") for part in (".git", "node_modules", "dist", "build")):
+                    # Ignore internal git, trash, or build artifacts
+                    if any(part in rel_path.split("/") for part in (".git", "node_modules", "dist", "build", ".studio_trash")):
                         continue
 
                     size_bytes = full_path.stat().st_size
@@ -667,9 +691,11 @@ class LocalProjectManager:
         identifier: UUID | str,
         rel_path: str,
         new_bytes: bytes,
+        allow_create: bool = False,
     ) -> dict[str, Any]:
         """
         Overwrite an asset in-place in 'latest/' without modifying code.
+        When allow_create=True, also writes newly uploaded files for missing/placeholder slots.
         Preserves 'before_edit/' untouched and writes an entry into 'revisions/'.
         """
         clean_rel = _clean_rel_path(rel_path)
@@ -681,7 +707,7 @@ class LocalProjectManager:
 
         latest_dir = project_dir / "latest"
         latest_dest = _contained_path(latest_dir, clean_rel)
-        if latest_dest is None or not latest_dest.is_file():
+        if latest_dest is None or (not allow_create and not latest_dest.is_file()):
             raise FileNotFoundError("Asset does not exist in this project")
         latest_dest.parent.mkdir(parents=True, exist_ok=True)
         latest_dest.write_bytes(new_bytes)

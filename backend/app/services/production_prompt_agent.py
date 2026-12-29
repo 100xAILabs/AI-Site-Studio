@@ -10,9 +10,10 @@ from app.services.ai_service import ai_service
 
 logger = logging.getLogger(__name__)
 
-VISUAL_IDENTITY_GUIDANCE = """Visual identity and animation requirements
-- Choose an animation style that fits the approved brand and audience. Describe the intended style and where each effect appears. Options include restrained editorial fades and image reveals, smooth staggered entrances, playful button feedback, or subtle product transitions. Use a consistent timing and easing scale across pages.
-- Specify hero, navigation, cards, galleries and form feedback where relevant. Prefer transform and opacity, support keyboard focus and prefers-reduced-motion, and keep content visible if JavaScript fails. Avoid flashing, excessive parallax, and continuous animation of large surfaces.
+VISUAL_IDENTITY_GUIDANCE = """Visual identity and rich animation requirements
+- Mandate a rich, choreographed, GPU-accelerated motion system across EVERY page (Home and every interior page — never animate only the homepage). Define a consistent easing/timing scale (`cubic-bezier(0.16, 1, 0.3, 1)` + spring pop for CTAs/badges) tailored to the brand.
+- Require distinct, visible animations on EVERY page: staggered hero/page-header entrance (badge pop, blur-to-sharp headline slide, staggered lead/CTA, clip-path media settle), scroll-triggered directional section reveals (`fade-up`, alternating `slide-left`/`slide-right` splits, `scale-in` cards, `clip-path` image reveals), animated heading underlines, 3D tilt/spotlight glow on cards, shimmer sheen/magnetic feedback on primary buttons, animated KPI/stat counters, smooth accordion/form focus glow, top scroll-progress bar, and smooth page-to-page transitions.
+- Use `transform`, `opacity`, `clip-path`, and `filter` only (zero layout shift). Support keyboard focus and `prefers-reduced-motion: reduce`, and keep content visible if JavaScript fails. Never ship flat, static interior pages.
 - Use the supplied logo and preserve its proportions, colors and clear space. If no logo is supplied, propose a simple original wordmark or monogram using the approved business name and palette. Specify a reusable, editable SVG mark, a compact favicon, and light/dark variants where needed. Do not invent brand claims or imitate another company's logo.
 - Use the same logo in the header and footer, link it to Home, provide an accessible name, and ensure it remains legible on mobile. Include the logo asset path and animation implementation in the chosen framework or HTML/CSS files.
 """
@@ -101,10 +102,10 @@ Make the site distinctive, polished, responsive, and visibly animated with reduc
             request,
             response_mime_type="text/plain",
             feature_name="production_prompt_agent",
-            preferred_provider="groq",
+            preferred_provider=provider_order[0] if provider_order else "gemini",
             provider_order_override=provider_order,
             request_timeout_seconds=60.0,
-            max_local_model_attempts=1,
+            max_local_model_attempts=2,
         )
         build_prompt = str(result or "").strip()
         if len(build_prompt) < 400:

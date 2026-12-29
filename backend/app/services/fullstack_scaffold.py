@@ -1926,9 +1926,15 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
         files["frontend/src/styles/theme.css"] = """:root {
   --bg-canvas: #0b0f19;
   --bg-surface: rgba(15, 23, 42, 0.8);
-  --text-primary: #f1f5f9;
+  --text-main: #f1f5f9;
+  --text-primary: var(--text-main);
   --text-muted: #94a3b8;
+  --btn-primary-bg: #6366f1;
+  --btn-primary-fg: #ffffff;
+  --btn-secondary-bg: #1e293b;
   --accent: #6366f1;
+  --navbar-bg: #0f172a;
+  --footer-bg: #020617;
 }
 
 .studio-card-surface {
@@ -2449,7 +2455,7 @@ export default function Contact({{
                     type="tel"
                     value={{phone}}
                     onChange={{(e) => setPhone(e.target.value)}}
-                    placeholder="+1 (555) 000-0000"
+                    placeholder="Your phone number"
                     className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-slate-950 border border-slate-800 focus:border-primary-500 focus:outline-none text-white text-xs"
                   />
                 </div>

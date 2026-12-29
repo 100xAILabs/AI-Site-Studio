@@ -349,16 +349,16 @@ Always include these routes in api_routes:
 Include a users table and auth routes if auth_strategy != "none".
 Be thorough — include all entities implied by the brief.
 """
-        provider_order = ["groq", "gemini", "openrouter"]
+        provider_order = ["gemini", "groq", "cline"]
 
         raw = await ai_service._generate_content(
             request,
             response_mime_type="application/json",
             feature_name="architect_agent",
-            preferred_provider="groq",
+            preferred_provider="gemini",
             provider_order_override=provider_order,
             request_timeout_seconds=90.0,
-            max_local_model_attempts=1,
+            max_local_model_attempts=2,
         )
         # Strip markdown fences if present
         cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip(), flags=re.IGNORECASE)
@@ -457,7 +457,7 @@ OUTPUT INSTRUCTIONS (CRITICAL — follow exactly):
 - Start immediately with the first ===FILE: ...=== line.
 """
 
-        provider_order = ["gemini", "groq", "openrouter", "cline", "ollama"]
+        provider_order = ["gemini", "groq", "cline", "ollama"]
 
         try:
             raw = await ai_service._generate_content(
@@ -633,13 +633,13 @@ OUTPUT INSTRUCTIONS (CRITICAL — follow exactly):
   * Radiant Gradient Accents: Use radiant gradient buttons, badges, and icon backgrounds (e.g. `bg-gradient-to-r from-primary-600 via-teal-500 to-emerald-500 hover:shadow-lg hover:shadow-primary-500/25`).
   * Typography & Hierarchy: Use crisp font scales with tight tracking (`text-3xl sm:text-4xl font-extrabold tracking-tight text-gray-900`), balanced muted subtext (`text-gray-500 text-sm sm:text-base leading-relaxed`), and prominent metric values.
   * Form Inputs & Interactive Controls: Form fields must have icons, clean border transitions, and prominent glow focus rings (`rounded-xl border border-gray-300 bg-white px-4 py-2.5 text-sm shadow-sm transition-all focus:border-primary-500 focus:ring-4 focus:ring-primary-500/15`). Buttons must feature subtle hover translation (`hover:-translate-y-0.5 active:translate-y-0 transition-transform`).
-  * Motion: Add a visible, cohesive motion system with staggered hero entrance, section reveals, image transitions, and refined hover/focus feedback. Use CSS transitions/keyframes or framework-native lightweight observers; respect `prefers-reduced-motion`, and avoid excessive parallax or animation that delays interaction.
+  * Rich Multi-Page Motion (MANDATORY ON EVERY ROUTE): Create a cohesive, visible motion system used across ALL pages (Home, About, Services, Portfolio, Pricing, Contact — NEVER only Home). Include custom `@keyframes` in `src/index.css` (`studioPageEnter`, `studioTextReveal`, `studioFadeUp`, `studioFadeLeft`, `studioFadeRight`, `studioScaleIn`, `studioClipReveal`, `studioShimmer`, `studioFloat`), plus a reusable lightweight `src/components/Reveal.tsx` (or `.jsx`) `IntersectionObserver` scroll-reveal component supporting `up` / `left` / `right` / `scale` / `clip` variants with staggered delays, 3D hover lift/glow cards, button shimmer hover, animated KPI counters, top scroll-progress bar, and smooth route transitions. Use GPU properties (`transform`, `opacity`, `clip-path`, `filter`) and honor `prefers-reduced-motion`.
   * Tables & Lists: Polished table rows with hover states (`hover:bg-gray-50/80 transition-colors`), status pills with tinted rings (`bg-emerald-50 text-emerald-700 ring-1 ring-emerald-600/20 rounded-full px-2.5 py-1 text-xs font-semibold`), and illustrated or icon-backed empty states.
   * Micro-Badges & Icon Wrappers: Wrap Lucide icons in rounded square or circular gradient pill containers (`p-3 rounded-xl bg-primary-50 text-primary-600`).
 - Start immediately with the first ===FILE: ...=== line.
 """
 
-        provider_order = ["gemini", "groq", "openrouter", "cline", "ollama"]
+        provider_order = ["gemini", "groq", "cline", "ollama"]
 
         try:
             raw = await ai_service._generate_content(
@@ -789,7 +789,7 @@ Rules:
         provider_order = (
             [p.strip() for p in settings.AGENT_BACKEND_PROVIDER.split(",") if p.strip()]
             if settings.AGENT_BACKEND_PROVIDER
-            else ["gemini", "groq", "openrouter"]
+            else ["gemini", "groq", "cline"]
         )
 
         raw = await ai_service._generate_content(
@@ -1058,10 +1058,11 @@ console.log("Seed complete! Application has initial mock records.");
         # Start with scaffold as baseline — LLM files will override per-file if non-empty
         all_files: dict[str, str] = dict(scaffold_files)
 
+        repair_context = ""
         for attempt in range(3):
             existing_paths = list(all_files.keys())
             pairs = await self._generate_files_for_backend(
-                architecture, stack_key, prompt, attempt=attempt, existing_files=existing_paths
+                architecture, stack_key, prompt + repair_context, attempt=attempt, existing_files=existing_paths
             )
             for path, content in pairs:
                 # Run heuristic cleaner on each file
@@ -1079,6 +1080,23 @@ console.log("Seed complete! Application has initial mock records.");
                 for p in all_files
             )
             if all_files and has_entry:
+                if backend_type == "fastapi":
+                    from app.services.generated_api_contract import reconcile_model_imports, backend_dependency_issues
+                    all_files, _, import_issues = reconcile_model_imports(all_files)
+                    contract_issues = import_issues + backend_dependency_issues(all_files)
+                    if contract_issues:
+                        if attempt == 2:
+                            raise RuntimeError("Backend generation has unresolved imports or dependencies: " + json.dumps(contract_issues)[:3000])
+                        context_files = {p: c for p, c in all_files.items()
+                                         if p.endswith(("models.py", "schemas.py", "requirements.txt"))
+                                         or p in {issue["file"] for issue in contract_issues}}
+                        repair_context = (
+                            "\nRepair the following errors in the merged backend before completion. "
+                            "Preserve all existing exported schemas/models used by scaffold routes. "
+                            "Return complete corrected files and declare all runtime dependencies.\n"
+                            + json.dumps(contract_issues) + "\nExisting source:\n" + json.dumps(context_files)[:40000]
+                        )
+                        continue
                 logger.info(
                     "Backend generation succeeded on attempt %d: %d files for stack %s.",
                     attempt + 1, len(all_files), stack_key,

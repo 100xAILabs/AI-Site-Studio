@@ -7,7 +7,7 @@ from app.services.ai_service import ai_service
 
 logger = logging.getLogger(__name__)
 
-ANALYSIS_PROVIDER_ORDER = ["groq", "gemini", "openrouter", "cline"]
+ANALYSIS_PROVIDER_ORDER = ["gemini", "groq", "cline"]
 
 
 class ArchitectAgent:
@@ -129,10 +129,10 @@ Return JSON ONLY matching this structure:
                 architect_prompt,
                 response_mime_type="application/json",
                 feature_name="architect_agent",
-                preferred_provider="groq",
+                preferred_provider="gemini",
                 provider_order_override=ANALYSIS_PROVIDER_ORDER,
                 request_timeout_seconds=60.0,
-                max_local_model_attempts=1,
+                max_local_model_attempts=2,
             )
             manifest = self._parse_json(raw)
             if manifest and isinstance(manifest.get("pages"), list) and len(manifest["pages"]) > 0:

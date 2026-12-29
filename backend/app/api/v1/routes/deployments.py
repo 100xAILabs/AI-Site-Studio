@@ -1708,6 +1708,19 @@ async def scan_deployment_environment(
             except Exception:
                 pass
 
+            if not file_contents and (template.download_assets or {}).get("_draft_revision"):
+                try:
+                    from app.services.editor_drafts import read_files
+                    draft_files = await read_files(db, template)
+                    for zn, z_raw in draft_files.items():
+                        if any(p in zn.lower().split("/") for p in ("node_modules", "dist", "build", ".output", "__macosx")):
+                            continue
+                        base_fn = zn.rsplit("/", 1)[-1].lower()
+                        if base_fn.startswith(".env") or base_fn.endswith(scan_exts):
+                            file_contents[zn] = z_raw.decode("utf-8", errors="ignore")
+                except Exception:
+                    pass
+
             if not file_contents and (template.download_assets or {}).get("zip"):
                 try:
                     import io, zipfile

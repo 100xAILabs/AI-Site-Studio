@@ -433,6 +433,7 @@ function Dashboard() {
     item && (
       item.template_origin === "custom_draft" ||
       item.studio_kind === "edited" ||
+      Boolean(item.forked_from_template_id) ||
       item.tags?.includes("customized-draft") ||
       (item.slug && (item.slug.includes("-custom-") || item.slug.includes("-draft-"))) ||
       (item.title && (
@@ -1555,7 +1556,7 @@ function Dashboard() {
       id: t.id,
       title: t.title || "Studio Project",
       framework: t.framework || "HTML",
-      source: t.template_origin === "custom_draft" ? "Customized Project" : "Studio Project",
+      source: isCustomDraftItem(t) ? "Customized Project" : "Studio Project",
       category: "studio"
     }));
 
@@ -4472,9 +4473,13 @@ function Dashboard() {
                   orders.filter(o => o.status === "completed").flatMap(o => (o.items || []).map(i => i.template_id))
                 );
                 const allUserTemplates = Array.isArray(templateResponse) ? templateResponse : [];
-                // Include both raw generations and owned edited versions verified by the server.
-                const createdStudioProjects = allUserTemplates.filter(item => !purchasedTemplateIds.has(item.id) && isStudioProjectItem(item));
-                const purchasedStudioProjects = allUserTemplates.filter(item => purchasedTemplateIds.has(item.id) && isStudioProjectItem(item));
+                // Show only original created Studio templates here; edited/customized copies live in Customized Files.
+                const createdStudioProjects = allUserTemplates.filter(
+                  item => !purchasedTemplateIds.has(item.id) && isStudioProjectItem(item) && !isCustomDraftItem(item)
+                );
+                const purchasedStudioProjects = allUserTemplates.filter(
+                  item => purchasedTemplateIds.has(item.id) && isStudioProjectItem(item) && !isCustomDraftItem(item)
+                );
 
                 const query = (studioProjectsSearch || "").toLowerCase().trim();
                 const filteredCreated = createdStudioProjects.filter(item =>
@@ -4694,7 +4699,7 @@ function Dashboard() {
                                   {/* Top-Left Floating Badge */}
                                   <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
                                     <span className="px-2 py-0.5 bg-gradient-to-r from-[#f94406] to-[#ff6b2b] text-white text-[9px] font-black uppercase tracking-wider rounded-full shadow-sm flex items-center gap-1">
-                                      <Sparkles className="w-2.5 h-2.5" /> {item.studio_kind === "edited" ? "Edited" : "Raw template"}
+                                      <Sparkles className="w-2.5 h-2.5" /> Raw template
                                     </span>
                                   </div>
 
@@ -4909,7 +4914,7 @@ function Dashboard() {
                                     </td>
                                     <td className="p-4">
                                       <span className="px-2 py-0.5 bg-amber-500/10 text-amber-500 border border-amber-500/20 text-[10px] font-bold rounded-full uppercase flex items-center gap-1 w-fit">
-                                        <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" /> {item.studio_kind === "edited" ? "Edited" : "Raw template"}
+                                        <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" /> Raw template
                                       </span>
                                     </td>
                                     <td className="p-4 text-right">

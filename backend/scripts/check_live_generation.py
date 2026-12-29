@@ -82,6 +82,7 @@ async def run_case(db, owner, category, scenario):
         files = {n: archive.read(n).decode("utf-8", errors="replace") for n in archive.namelist() if not n.endswith("/")}
     record["file_list"] = sorted(files)
     record["release_status"] = result.get("release_status")
+    record["checks"]["release_verified"] = result.get("release_status") == "verified"
     record["test_audit"] = result.get("test_audit")
     with ProjectZipFile(io.BytesIO(package)) as archive:
         record["reference_issues"] = package_reference_issues(archive)
@@ -120,6 +121,8 @@ async def main():
         db.add_all([owner, category])
         await db.commit()
         for scenario in SCENARIOS:
+            if os.getenv("STUDIO_LIVE_SCENARIO") and scenario["name"] != os.environ["STUDIO_LIVE_SCENARIO"]:
+                continue
             try:
                 await asyncio.wait_for(run_case(db, owner, category, scenario), 1800)
             except Exception as exc:

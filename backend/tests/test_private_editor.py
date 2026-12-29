@@ -91,10 +91,12 @@ async def test_private_edits_and_demo(client, db, tmp_path, monkeypatch, status)
     assert draft.forked_from_template_id == root.id and draft.seller_id == seller.id
     assert draft.template_origin == "custom_draft" and not draft.is_marketplace
     assert draft.status == TemplateStatus.DRAFT
-    assert draft.download_assets["zip"] != url
+    assert draft.download_assets["zip"] == url
+    assert draft.download_assets["_draft_files"]
     assert root.download_assets["zip"] == url and blob.data == buf.getvalue()
     new_blob = await db.get(StoredFile, uuid.UUID(draft.download_assets["zip"].split("/")[-1]))
-    with zipfile.ZipFile(io.BytesIO(new_blob.data)) as z:
+    from app.services.editor_drafts import export_archive
+    with zipfile.ZipFile(io.BytesIO(await export_archive(db, draft))) as z:
         assert z.read("frontend/src/App.jsx").decode() == jsx
         css = preview_styles(z.read("frontend/index.html").decode())
         assert "background:#000000" in css and "color-scheme: dark" in css
@@ -124,7 +126,8 @@ async def test_private_edits_and_demo(client, db, tmp_path, monkeypatch, status)
     assert theme.json()["draft_id"] == str(draft.id)
     assert new_blob.data == edited_blob and blob.data == buf.getvalue()
     assert root.download_assets["zip"] == url
-    assert draft.download_assets["zip"] != f"/api/v1/files/{new_blob.id}"
+    assert draft.download_assets["zip"] == f"/api/v1/files/{new_blob.id}"
+    assert draft.download_assets["_draft_files"]
 
 
 def test_old_plan_pause_migration_only_restores_marketplace(monkeypatch):
@@ -733,8 +736,12 @@ async def test_repeated_manual_saves_do_not_overflow_original_filename_255(clien
     latest_file = await db.get(StoredFile, latest_file_id)
     assert latest_file is not None
     assert len(latest_file.original_filename or "") <= 255
-    assert latest_file.original_filename.startswith("customized_")
-    assert not latest_file.original_filename.startswith("customized_customized_")
+    # Base archive metadata is immutable; each delta uses its actual source filename.
+    assert latest_file.id == blob.id
+    for file_id in tmpl.download_assets["_draft_files"].values():
+        delta = await db.get(StoredFile, uuid.UUID(file_id))
+        assert len(delta.original_filename) <= 255
+        assert not delta.original_filename.startswith("customized_")
 
 
 async def test_class_colors_extract_real_css_and_only_save_when_changed(client, db, tmp_path, monkeypatch):

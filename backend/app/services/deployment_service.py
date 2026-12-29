@@ -266,13 +266,23 @@ class DeploymentService:
                             copytree_without_symlinks(existing_site_dir, source_dir, dirs_exist_ok=True)
                             logger.info(f"Loaded existing customized site files from static/deployments/{site_id}/current")
 
-                        # 2a. Check database StoredFile zip blob if linked
+                        # 2a. Export incremental draft overlay cleanly (or fall back to base StoredFile zip)
+                        if (getattr(template, "download_assets", None) or {}).get("_draft_revision"):
+                            try:
+                                from app.services.editor_drafts import export_archive
+                                from app.services.security_scanner import security_scanner
+                                draft_zip_bytes = await export_archive(db, template, clean=True)
+                                security_scanner.sanitize_extract_zip(draft_zip_bytes, source_dir)
+                                logger.info(f"Exported clean incremental draft ({len(draft_zip_bytes)} bytes) for deployment of {template.title}")
+                            except Exception as draft_exp_err:
+                                logger.warning(f"Failed to export incremental draft archive: {draft_exp_err}")
+
                         source_file_uuid = _extract_uuid(getattr(template, "source_file_id", None))
                         if not source_file_uuid and isinstance(getattr(template, "download_assets", None), dict):
                             d_assets = template.download_assets
                             source_file_uuid = _extract_uuid(d_assets.get("source_file_id")) or _extract_uuid(d_assets.get("zip")) or _extract_uuid(d_assets.get("html"))
 
-                        if source_file_uuid:
+                        if source_file_uuid and not os.listdir(source_dir):
                             try:
                                 stored_file = await storage.get_file(db, source_file_uuid)
                                 if stored_file:
@@ -297,16 +307,17 @@ class DeploymentService:
                             if parent_template and parent_template.slug:
                                 candidate_idents.append(parent_template.slug)
 
-                        for c_id in candidate_idents:
-                            if not c_id:
-                                continue
-                            p_dir = local_project_manager._resolve_project_dir(c_id)
-                            if p_dir.exists() and (p_dir / "latest").exists():
-                                latest_files = list((p_dir / "latest").iterdir())
-                                if latest_files:
-                                    copytree_without_symlinks(p_dir / "latest", source_dir, dirs_exist_ok=True)
-                                    logger.info(f"Loaded customized project code from generated_projects/{p_dir.name}/latest")
-                                    break
+                        if not (getattr(template, "download_assets", None) or {}).get("_draft_revision"):
+                            for c_id in candidate_idents:
+                                if not c_id:
+                                    continue
+                                p_dir = local_project_manager._resolve_project_dir(c_id)
+                                if p_dir.exists() and (p_dir / "latest").exists():
+                                    latest_files = list((p_dir / "latest").iterdir())
+                                    if latest_files:
+                                        copytree_without_symlinks(p_dir / "latest", source_dir, dirs_exist_ok=True)
+                                        logger.info(f"Loaded customized project code from generated_projects/{p_dir.name}/latest")
+                                        break
 
                         # 2b-fallback: If draft was empty and parent template has a StoredFile ZIP, extract it
                         if not os.listdir(source_dir) and parent_template is not None:
@@ -345,6 +356,18 @@ class DeploymentService:
                                 if p.exists() and p.is_dir() and any(p.iterdir()):
                                     copytree_without_symlinks(p, source_dir, dirs_exist_ok=True)
                                     break
+
+                        # Strip internal editor attributes before bundling/deploying
+                        try:
+                            from app.services.editor_nodes import strip_editor_attributes
+                            for sf_path in Path(source_dir).rglob("*"):
+                                if sf_path.is_file() and sf_path.suffix.lower() in (".html", ".htm", ".jsx", ".tsx"):
+                                    txt = sf_path.read_text(encoding="utf-8", errors="ignore")
+                                    cleaned_txt = strip_editor_attributes(txt)
+                                    if cleaned_txt != txt:
+                                        sf_path.write_text(cleaned_txt, encoding="utf-8")
+                        except Exception:
+                            pass
 
                         # 2c. Flatten single subfolder if ZIP extracted into a root subfolder (e.g., GrowMark/index.html)
                         if os.listdir(source_dir):

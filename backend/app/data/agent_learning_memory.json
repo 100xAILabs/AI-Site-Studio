@@ -1,7 +1,7 @@
 {
   "version": "1.0",
-  "updated_at": "2026-12-18T15:06:49.331284+00:00",
-  "total_mistakes_logged": 217,
+  "updated_at": "2026-12-23T13:38:29.355955+00:00",
+  "total_mistakes_logged": 330,
   "lessons": [
     {
       "id": "lesson_multi_page_nav_hashes",
@@ -10,9 +10,9 @@
       "rule": "In multi-page websites, never use bare anchor hashes (#section) on secondary pages. Always prefix with index.html#section or point to the dedicated page.",
       "mistake_trigger": "navigation_hash_anchor",
       "severity": "high",
-      "occurrence_count": 29,
-      "last_seen": "2026-12-15T17:10:01.065683+00:00",
-      "last_file": "index.html"
+      "occurrence_count": 74,
+      "last_seen": "2026-12-23T13:38:29.355955+00:00",
+      "last_file": "gemini-code-1788364205084.html"
     },
     {
       "id": "lesson_shared_layout_parity",
@@ -73,8 +73,8 @@
       "rule": "All relative links in headers, drawers, and buttons must link to files that actually exist in the package.",
       "mistake_trigger": "broken_internal_link",
       "severity": "high",
-      "occurrence_count": 18,
-      "last_seen": "2026-11-06T14:18:40.900838+00:00",
+      "occurrence_count": 72,
+      "last_seen": "2026-12-23T13:38:28.313756+00:00",
       "last_file": "index.html"
     },
     {
@@ -128,8 +128,8 @@
       "rule": "Every HTML document must end cleanly with </html> and have no unclosed tags or trailing markdown fences.",
       "mistake_trigger": "unclosed_html_root",
       "severity": "high",
-      "occurrence_count": 2,
-      "last_seen": "2026-12-15T12:56:43.472398+00:00",
+      "occurrence_count": 16,
+      "last_seen": "2026-12-23T13:38:24.905248+00:00",
       "last_file": "index.html"
     }
   ]

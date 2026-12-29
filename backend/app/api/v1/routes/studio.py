@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 logger = logging.getLogger(__name__)
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select
@@ -187,9 +187,37 @@ async def _check_user_can_plan_or_generate(user: User, db: AsyncSession, action:
     return True, ""
 
 
+async def _run_until_disconnected(raw_request: Request, coro, *, poll_interval: float = 0.5):
+    """Run an expensive AI coroutine and cancel it promptly if the HTTP client disconnects or times out."""
+    work_task = asyncio.create_task(coro)
+    try:
+        while not work_task.done():
+            done, _ = await asyncio.wait({work_task}, timeout=poll_interval)
+            if done:
+                return work_task.result()
+            if await raw_request.is_disconnected():
+                work_task.cancel()
+                try:
+                    await work_task
+                except (asyncio.CancelledError, Exception):
+                    pass
+                logger.info("Cancelled %s because client disconnected.", raw_request.url.path)
+                print(f"[Studio Route] Cancelled {raw_request.url.path} (client disconnected or timed out).", flush=True)
+                raise HTTPException(status_code=499, detail="Request cancelled by client.")
+        return work_task.result()
+    except asyncio.CancelledError:
+        work_task.cancel()
+        try:
+            await work_task
+        except (asyncio.CancelledError, Exception):
+            pass
+        raise
+
+
 @router.post("/plan")
 async def create_studio_plan(
     request: StudioPlanRequest,
+    raw_request: Request,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -205,14 +233,19 @@ async def create_studio_plan(
         )
 
     try:
-        plan = await studio_service.plan(
-            request.prompt,
-            request.category,
-            request.genre,
-            request.page_structure,
-            stack=request.stack,
+        plan = await _run_until_disconnected(
+            raw_request,
+            studio_service.plan(
+                request.prompt,
+                request.category,
+                request.genre,
+                request.page_structure,
+                stack=request.stack,
+            ),
         )
         return {"agent": "Planning Agent", "plan": plan}
+    except HTTPException:
+        raise
     except (RuntimeError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
@@ -222,6 +255,7 @@ async def create_studio_plan(
 @router.post("/prompt")
 async def create_studio_build_prompt(
     request: StudioPromptRequest,
+    raw_request: Request,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -237,18 +271,23 @@ async def create_studio_build_prompt(
         )
 
     try:
-        build_prompt = await studio_service.create_build_prompt(
-            prompt=request.prompt,
-            category=request.category,
-            genre=request.genre,
-            page_structure=request.page_structure,
-            plan=request.plan,
-            answers=request.answers,
-            image_urls=request.image_urls,
-            image_assets=[asset.model_dump() for asset in request.image_assets],
-            stack=request.stack,
+        build_prompt = await _run_until_disconnected(
+            raw_request,
+            studio_service.create_build_prompt(
+                prompt=request.prompt,
+                category=request.category,
+                genre=request.genre,
+                page_structure=request.page_structure,
+                plan=request.plan,
+                answers=request.answers,
+                image_urls=request.image_urls,
+                image_assets=[asset.model_dump() for asset in request.image_assets],
+                stack=request.stack,
+            ),
         )
         return {"agent": "Production Prompt Agent", "build_prompt": build_prompt}
+    except HTTPException:
+        raise
     except (RuntimeError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
@@ -329,13 +368,9 @@ async def generate_studio_project(
     await enforce_user_limit(str(current_user.id), "studio-generate", limit=limit, window_seconds=3600)
 
     # ── Subscription & Quota Enforcement ────────────────────────────
-    # 1. Free Tier:
-    #    - First website generation is 100% FREE.
-    #    - If user already completed 1+ websites, they MUST have at least 5 AI credits.
-    # 2. Pro Tier:
-    #    - Uses monthly credits (5 credits per generation).
-    # 3. Extreme Tier:
-    #    - Unlimited generation without credit deduction.
+    # Every website generation costs 10 AI credits (admins bypass).
+    # Credits are refunded automatically if generation fails, cancels,
+    # or completes with release_status != "verified".
     tier = (current_user.subscription_tier or "free").lower()
     is_admin = getattr(current_user, "role", "") in ("admin", "super_admin") or getattr(current_user, "is_admin", False)
     is_extreme = tier in ("extreme", "agency", "enterprise")
@@ -362,11 +397,19 @@ async def generate_studio_project(
         )
 
     # Deduct credits from user allowance and record in UsageLedger with estimated provider cost
+    configured_primary_provider = (getattr(settings, "AI_PRIMARY_PROVIDER", "gemini") or "gemini").strip().lower()
+    configured_model_name = (
+        getattr(settings, "GEMINI_MODEL", "gemini-3.5-flash")
+        if configured_primary_provider == "gemini"
+        else getattr(settings, "GROQ_MODEL", "openai/gpt-oss-120b")
+        if configured_primary_provider == "groq"
+        else getattr(settings, "OLLAMA_MODEL", "qwen3.5:9b")
+    )
     deducted, ded_msg, credits_to_deduct, est_cost = await ent_service.deduct_ai_credits(
         user=current_user,
         operation="website_generation",
-        provider="gemini",
-        model_name="gemini-1.5-flash",
+        provider=configured_primary_provider,
+        model_name=configured_model_name,
         metadata={"prompt": request.prompt[:100], "genre": request.genre},
     )
     if not deducted and credits_to_deduct > 0:

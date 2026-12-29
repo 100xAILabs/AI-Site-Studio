@@ -1,3 +1,4 @@
+from app.services.editor_drafts import commit_draft
 """
 Preview routes — create preview sessions and serve watermarked previews.
 """
@@ -117,6 +118,7 @@ async def _editable_draft(db: AsyncSession, user: User, template: Template) -> T
         raise HTTPException(status_code=404, detail="Template not found")
     if (template.status == TemplateStatus.DRAFT and template.seller_id == user.id
             and template.template_origin != "studio"):
+        await db.refresh(template, attribute_names=["download_assets"], with_for_update=True)
         return template
     from app.services.template_service import create_or_get_buyer_draft_copy
     return await create_or_get_buyer_draft_copy(db, user.id, template)
@@ -170,6 +172,7 @@ class PreviewResponse(BaseModel):
 
 
 class ManualEditRequest(BaseModel):
+    node_edits: Optional[List[Dict[str, Any]]] = Field(default=None, max_length=100)
     business_name: Optional[ShortStr] = None
     about: Optional[LongStr] = None
     primary_color: Optional[ShortStr] = None
@@ -178,8 +181,21 @@ class ManualEditRequest(BaseModel):
     contact_phone: Optional[ShortStr] = None
     page: Optional[str] = None
     page_edits: Optional[Dict[str, Any]] = None
+    deleted_sections: Optional[List[str]] = None
+    deleted_cards: Optional[List[Dict[str, Any]]] = None
+    section_names: Optional[Dict[str, str]] = None
     use_ai: bool = False
     is_auto_save: bool = False
+
+
+class RestoreSectionRequest(BaseModel):
+    section_id: ShortStr = Field(min_length=1, max_length=120)
+    page: Optional[str] = None
+
+
+class RestoreCardRequest(BaseModel):
+    card_id: ShortStr = Field(min_length=1, max_length=120)
+    page: Optional[str] = None
 
 
 class AIEditRequest(BaseModel):
@@ -202,7 +218,8 @@ def get_studio_live_sync_js() -> str:
     Injected into all runners (React, Vue, Svelte, Angular, HTML) so that live updates
     are instantaneous and visually highlight the updated elements in the demo canvas.
     """
-    return """
+    from app.services.editor_canvas import INSPECTOR_JS
+    return INSPECTOR_JS + """
     (function() {
       function highlightEdited(el) {
         if (!el) return;
@@ -224,21 +241,9 @@ def get_studio_live_sync_js() -> str:
       }
 
       function applyLiveThemeColor(color) {
-        if (!color) return;
-        try {
-          var st = document.getElementById('studio-live-theme-override');
-          if (!st) {
-            st = document.createElement('style');
-            st.id = 'studio-live-theme-override';
-            document.head.appendChild(st);
-          }
-          st.textContent = ':root { --primary: ' + color + ' !important; --accent: ' + color + ' !important; --color-primary: ' + color + ' !important; }';
-          ['--c-primary', '--color-primary', '--primary', '--theme-color', '--accent'].forEach(function(p) {
-            try { document.documentElement.style.setProperty(p, color, 'important'); } catch(_) {}
-          });
-        } catch (e) {
-          console.warn('[Studio Live Preview] Theme update error:', e);
-        }
+        if (!/^#[0-9a-f]{6}$/i.test(color || '')) return;
+        document.documentElement.style.setProperty('--btn-primary-bg', color);
+        document.documentElement.style.setProperty('--accent', color);
       }
 
       function applyLiveContent(data) {
@@ -291,19 +296,28 @@ def get_studio_live_sync_js() -> str:
           if (!h1 && secEl) h1 = secEl.querySelector('h1, h2, .title');
           if (!h1) h1 = document.querySelector('h1, .hero-title');
           if (h1) {
-            var highlightSpan = h1.querySelector('.highlight, .text-primary, .accent, .accent-text, span');
-            if (highlightSpan && typeof value === 'string' && value.indexOf(' ') !== -1) {
-              var words = value.split(' ');
-              var lastWord = words.pop();
-              h1.textContent = words.join(' ') + ' ';
-              highlightSpan.textContent = lastWord;
-              h1.appendChild(highlightSpan);
-            } else {
-              h1.textContent = value;
-            }
+            h1.textContent = value;
             highlightEdited(h1);
           }
           return;
+        }
+
+        // Footer Tagline & Copyright (explicit DOM bindings so split year spans never break live updates)
+        if (key === 'tagline') {
+          var tgEl = document.querySelector('.ss-footer-copy, footer .tagline, footer p.tagline');
+          if (tgEl) {
+            tgEl.textContent = value;
+            highlightEdited(tgEl);
+            return;
+          }
+        }
+        if (key === 'copyright') {
+          var cpEl = document.querySelector('.ss-footer-bottom .ss-footer-meta, .copyright, footer small');
+          if (cpEl) {
+            cpEl.textContent = value;
+            highlightEdited(cpEl);
+            return;
+          }
         }
 
         // Subtitle / Story / Description
@@ -318,15 +332,18 @@ def get_studio_live_sync_js() -> str:
           return;
         }
 
-        // Brand Name
+        // Brand Name (scope to footer when editing footer so header logo stays independent)
         if (key === 'brandName' || key === 'businessName') {
-          var brandEls = document.querySelectorAll('.ss-brand, .brand-logo, .brand-name, .logo, .nav-logo, .navbar-brand, a.brand-logo, [data-bind="brandName"], [data-bind="businessName"], .logo-text, header .brand, .footer-logo');
+          var isFooterEdit = sIdClean.indexOf('foot') !== -1;
+          var brandEls = isFooterEdit
+            ? document.querySelectorAll('footer .ss-brand, footer .footer-logo, footer .brand-name, .ss-footer-bottom .ss-footer-meta:nth-child(2)')
+            : document.querySelectorAll('.ss-brand, .brand-logo, .brand-name, .logo, .nav-logo, .navbar-brand, a.brand-logo, [data-bind="brandName"], [data-bind="businessName"], .logo-text, header .brand, .footer-logo');
           brandEls.forEach(function(el) {
             var span = el.querySelector('.ss-brand-text, .brand-text, span:not(.pulse):not(.ss-brand-mark):not(.brand-code):not(.logo-mark), strong');
             if (span) { span.textContent = value; } else { el.textContent = value; }
             highlightEdited(el);
           });
-          document.title = value + ' – Live Preview';
+          if (!isFooterEdit) document.title = value ? (value + ' – Live Preview') : 'Live Preview';
           return;
         }
 
@@ -489,6 +506,25 @@ def get_studio_live_sync_js() -> str:
           }
           if (!parentGrid && cards.length > 0) parentGrid = cards[0].parentElement;
 
+          if (typeof data.removedCardIndex === 'number' && data.removedCardIndex >= 0) {
+            var rmTarget = null;
+            var rmTitle = (data.removedCardTitle || '').toString().trim().toLowerCase();
+            if (rmTitle) {
+              rmTarget = cards.find(function(el) {
+                return el && el.getAttribute('data-studio-card-deleted') !== 'true' && (el.textContent || '').toLowerCase().indexOf(rmTitle) !== -1;
+              });
+            }
+            if (!rmTarget && cards[data.removedCardIndex]) rmTarget = cards[data.removedCardIndex];
+            if (rmTarget) {
+              rmTarget.setAttribute('data-studio-card-deleted', 'true');
+              rmTarget.style.setProperty('display', 'none', 'important');
+              return;
+            }
+          }
+
+          var visibleCards = cards.filter(function(el) { return el && el.getAttribute('data-studio-card-deleted') !== 'true'; });
+          cards = visibleCards;
+
           value.forEach(function(cardItem, idx) {
             if (!cards[idx] && cards.length > 0 && parentGrid) {
               var lastCard = cards[cards.length - 1];
@@ -569,6 +605,41 @@ def get_studio_live_sync_js() -> str:
           return;
         }
 
+        if (key === 'textItems' && Array.isArray(value)) {
+          value.forEach(function(ti) {
+            if (!ti || !ti.text) return;
+            var oTxt = (ti.originalText || '').toString().trim();
+            var nTxt = ti.text.toString();
+            if (!oTxt || oTxt === nTxt) return;
+            var w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null, false);
+            var n;
+            while ((n = w.nextNode())) {
+              if (n.nodeValue && n.nodeValue.indexOf(oTxt) !== -1) {
+                n.nodeValue = n.nodeValue.replace(oTxt, nTxt);
+                ti.originalText = nTxt;
+                if (n.parentElement) highlightEdited(n.parentElement);
+                return;
+              }
+            }
+          });
+          return;
+        }
+
+        if (key === 'tagElementText' && value && typeof value === 'object') {
+          try {
+            var tMatches = value.selector ? Array.from(document.querySelectorAll(value.selector)) : [];
+            var tPrev = (value.prevText || '').trim();
+            var tEl = tMatches.find(function(el) {
+              return tPrev && (el.textContent || '').replace(/\\s+/g, ' ').trim() === tPrev;
+            }) || tMatches[0];
+            if (tEl && typeof value.text === 'string') {
+              tEl.textContent = value.text;
+              highlightEdited(tEl);
+            }
+          } catch (_) {}
+          return;
+        }
+
         // Smart Universal Text Walker
         if (typeof value === 'string' && value.trim()) {
           var targetToFind = originalText;
@@ -600,13 +671,76 @@ def get_studio_live_sync_js() -> str:
         }
       }
 
+      function findSectionEl(sectionId, hintTitle) {
+        var sIdClean = (sectionId || '').toLowerCase().trim();
+        if (!sIdClean) return null;
+        if (sIdClean === 'navbar' || sIdClean === 'header') {
+          return document.querySelector('header.ss-header, [data-ss-shell="header"], header, nav');
+        }
+        if (sIdClean === 'footer') {
+          return document.querySelector('footer.ss-footer, [data-ss-shell="footer"], footer');
+        }
+        var el = document.querySelector(
+          '[data-section="' + sectionId + '"], #' + sectionId + ', section#' + sectionId + ', section.' + sectionId +
+          ', [class*="' + sectionId + '-section"], [class*="' + sectionId + '_section"], [class*="' + sectionId + 'Section"], [data-section*="' + sectionId + '"]'
+        );
+        if (!el) {
+          if (sIdClean === 'hero' || sIdClean === 'banner') {
+            el = document.querySelector('section.hero-section, .hero-section, header.hero, .hero, #hero, main > section:first-of-type');
+          } else {
+            el = document.querySelector('section[id*="' + sIdClean + '"], section[class*="' + sIdClean + '"], .' + sectionId);
+          }
+        }
+        if (!el && hintTitle) {
+          var ht = hintTitle.toString().trim().toLowerCase();
+          if (ht.length >= 3) {
+            var secs = document.querySelectorAll('main section, section, main > div');
+            for (var i = 0; i < secs.length; i++) {
+              var hd = secs[i].querySelector('h1, h2, h3');
+              if (hd && (hd.textContent || '').trim().toLowerCase().indexOf(ht) !== -1) { el = secs[i]; break; }
+            }
+          }
+        }
+        if (el && (el.tagName === 'HTML' || el.tagName === 'BODY' || el.tagName === 'MAIN')) return null;
+        return el;
+      }
+
       window.addEventListener('message', function(evt) {
-        if (!evt.data) return;
+        if (evt.source !== parent || !evt.data) return;
         if (evt.data.type === 'UPDATE_THEME_COLOR' && evt.data.color) {
           applyLiveThemeColor(evt.data.color);
         }
         if (evt.data.type === 'UPDATE_CONTENT') {
           applyLiveContent(evt.data);
+        }
+        if (evt.data.type === 'REMOVE_SECTION' && evt.data.sectionId) {
+          var rmSid = evt.data.sectionId.toString().toLowerCase().trim();
+          var targets = [];
+          if (rmSid === 'navbar' || rmSid === 'header') {
+            document.querySelectorAll('header, .ss-header, #ssMobileDrawer, aside[class*="drawer"]').forEach(function(n) { targets.push(n); });
+          } else if (rmSid === 'footer') {
+            document.querySelectorAll('footer, .ss-footer').forEach(function(n) { targets.push(n); });
+          } else {
+            var rmEl = findSectionEl(evt.data.sectionId, evt.data.title || '');
+            if (rmEl) targets.push(rmEl);
+          }
+          targets.forEach(function(t) {
+            if (!t.hasAttribute('data-studio-prev-display')) {
+              t.setAttribute('data-studio-prev-display', t.style.display || '');
+            }
+            t.setAttribute('data-studio-deleted', rmSid);
+            t.style.setProperty('display', 'none', 'important');
+          });
+        }
+        if (evt.data.type === 'RESTORE_SECTION' && evt.data.sectionId) {
+          var rsSid = evt.data.sectionId.toString().toLowerCase().trim();
+          document.querySelectorAll('[data-studio-deleted="' + rsSid + '"]').forEach(function(t) {
+            var prevDisp = t.getAttribute('data-studio-prev-display') || '';
+            t.removeAttribute('data-studio-deleted');
+            t.removeAttribute('data-studio-prev-display');
+            if (prevDisp) t.style.display = prevDisp;
+            else t.style.removeProperty('display');
+          });
         }
         if (evt.data.type === 'SCROLL_TO_SECTION' && evt.data.sectionId) {
           var sId = evt.data.sectionId;
@@ -831,7 +965,7 @@ async def get_preview_session(
 _build_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
 
 _ASSET_CODE_EXTS = {".tsx", ".jsx", ".ts", ".js", ".html", ".htm", ".css", ".scss", ".vue", ".svelte"}
-_ASSET_SKIP_DIRS = {".git", "node_modules", "dist", "build", ".output", "__macosx"}
+_ASSET_SKIP_DIRS = {".git", "node_modules", "dist", "build", ".output", "__macosx", ".studio_trash"}
 
 
 def _safe_contained_file(root: Path, rel_path: str) -> Optional[Path]:
@@ -1007,6 +1141,449 @@ def _rewrite_refs_in_dir(scan_base: Path, old_ref: str, new_ref: str) -> bool:
     return changed
 
 
+def _is_empty_img_placeholder_src(src: str) -> bool:
+    """Return True for empty image src values or 1x1 transparent SVG placeholders."""
+    val = (src or "").strip().lower()
+    if not val:
+        return True
+    if val.startswith("data:image/svg+xml") and ("width='1'" in val or 'width="1"' in val or "width%3d%271%27" in val or "width%3d%221%22" in val):
+        if "height='1'" in val or 'height="1"' in val or "height%3d%271%27" in val or "height%3d%221%22" in val:
+            return True
+    return False
+
+
+def _guess_asset_role(hint: str, suffix: str = "") -> str:
+    low = (hint or "").lower()
+    if any(k in low for k in ("profile", "portrait", "avatar", "person", "headshot", "owner")):
+        base = "Profile / Portrait Photo"
+    elif "logo" in low:
+        base = "Brand Logo"
+    elif any(k in low for k in ("hero", "banner", "cover", "bg", "background")):
+        base = "Hero / Banner Image"
+    elif any(k in low for k in ("project", "work", "portfolio", "item", "product")):
+        base = "Portfolio / Product Image"
+    else:
+        base = "Content Image"
+    return f"{base}{suffix}"
+
+
+def _resolve_code_image_ref(src_file: str, raw_ref: str) -> str:
+    """Normalize a local image ref relative to src_file into a safe ZIP-relative POSIX path."""
+    import posixpath
+    from urllib.parse import unquote, urlsplit
+
+    parsed_path = unquote(urlsplit((raw_ref or "").strip()).path).replace("\\", "/")
+    if not parsed_path:
+        return ""
+    if parsed_path.startswith("/"):
+        norm = posixpath.normpath(parsed_path.lstrip("/"))
+    else:
+        base_dir = posixpath.dirname((src_file or "").replace("\\", "/").lstrip("/"))
+        norm = posixpath.normpath(posixpath.join(base_dir, parsed_path) if base_dir else parsed_path)
+    norm = norm.lstrip("/")
+    if not norm or norm == "." or norm.startswith("..") or "/../" in f"/{norm}":
+        return ""
+    return norm
+
+
+def _relative_ref_from_source(src_file: str, target_rel_path: str) -> str:
+    """Return a portable relative path from src_file's directory to target_rel_path."""
+    import posixpath
+
+    clean_target = (target_rel_path or "").replace("\\", "/").lstrip("/")
+    base_dir = posixpath.dirname((src_file or "").replace("\\", "/").lstrip("/"))
+    if not base_dir:
+        return clean_target
+    return posixpath.relpath(clean_target, base_dir)
+
+
+def _is_non_markup_span(pos: int, spans: list[tuple[int, int]]) -> bool:
+    return any(start <= pos < end for start, end in spans)
+
+
+def _ignored_html_spans(html_text: str) -> list[tuple[int, int]]:
+    """Return character spans for HTML comments, <script>, and <style> blocks."""
+    spans: list[tuple[int, int]] = []
+    for pat in (
+        re.compile(r"<!--[\s\S]*?-->"),
+        re.compile(r"<script\b[^>]*>[\s\S]*?</script>", re.IGNORECASE),
+        re.compile(r"<style\b[^>]*>[\s\S]*?</style>", re.IGNORECASE),
+    ):
+        for m in pat.finditer(html_text):
+            spans.append((m.start(), m.end()))
+    return spans
+
+
+def _tag_attr_value(tag_html: str, attr_name: str) -> Optional[str]:
+    m = re.search(
+        rf"""\b{re.escape(attr_name)}\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))""",
+        tag_html,
+        re.IGNORECASE,
+    )
+    if not m:
+        return None
+    for grp in m.groups():
+        if grp is not None:
+            return grp
+    return ""
+
+
+def _tag_has_placeholder_attr(tag_html: str) -> bool:
+    m = re.search(
+        r"""\bdata-placeholder(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?\b""",
+        tag_html,
+        re.IGNORECASE,
+    )
+    if not m:
+        return False
+    val = next((g for g in m.groups() if g is not None), "true")
+    return val.strip().lower() not in ("false", "0")
+
+
+def _replace_placeholder_img_in_html(
+    html_text: str,
+    new_src: str,
+    *,
+    element_id: Optional[str] = None,
+    placeholder_index: Optional[int] = None,
+) -> tuple[str, bool, Optional[str]]:
+    """Replace one empty or data-placeholder <img> tag in HTML without disturbing surrounding markup."""
+    from html import escape as html_escape
+
+    ignored = _ignored_html_spans(html_text)
+    ph_seen = 0
+    for m in re.finditer(r"<img\b[^>]*>", html_text, re.IGNORECASE):
+        if _is_non_markup_span(m.start(), ignored):
+            continue
+        tag = m.group(0)
+        tag_id = (_tag_attr_value(tag, "id") or "").strip()
+        raw_src = (_tag_attr_value(tag, "src") or "").strip()
+        is_ph = _tag_has_placeholder_attr(tag) or _is_empty_img_placeholder_src(raw_src)
+
+        matched = False
+        if element_id:
+            if tag_id == element_id:
+                matched = True
+        elif is_ph:
+            if placeholder_index is None or ph_seen == placeholder_index:
+                matched = True
+        if is_ph:
+            ph_seen += 1
+        if not matched:
+            continue
+
+        safe_src = html_escape(new_src, quote=True)
+        updated_tag = re.sub(
+            r"""\s+\bdata-placeholder(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?""",
+            "",
+            tag,
+            flags=re.IGNORECASE,
+        )
+        if re.search(r"""\bsrc\s*=""", updated_tag, re.IGNORECASE):
+            updated_tag = re.sub(
+                r"""\bsrc\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+)""",
+                f'src="{safe_src}"',
+                updated_tag,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+        else:
+            if updated_tag.endswith("/>"):
+                updated_tag = updated_tag[:-2].rstrip() + f' src="{safe_src}" />'
+            else:
+                updated_tag = updated_tag[:-1].rstrip() + f' src="{safe_src}">'
+        new_html = html_text[: m.start()] + updated_tag + html_text[m.end() :]
+        return new_html, True, tag
+    return html_text, False, None
+
+
+def _restore_placeholder_img_in_html(
+    html_text: str,
+    new_src: str,
+    old_tag: str,
+    element_id: Optional[str] = None,
+) -> tuple[str, bool]:
+    """Revert a filled placeholder <img> tag back to its original placeholder markup."""
+    ignored = _ignored_html_spans(html_text)
+    for m in re.finditer(r"<img\b[^>]*>", html_text, re.IGNORECASE):
+        if _is_non_markup_span(m.start(), ignored):
+            continue
+        tag = m.group(0)
+        tag_id = (_tag_attr_value(tag, "id") or "").strip()
+        raw_src = (_tag_attr_value(tag, "src") or "").strip()
+        if (element_id and tag_id == element_id) or (new_src and raw_src == new_src):
+            return html_text[: m.start()] + old_tag + html_text[m.end() :], True
+    return html_text, False
+
+
+def _collect_code_image_assets(
+    assets: list[dict[str, Any]],
+    code_sources: list[tuple[str, str]],
+) -> list[dict[str, Any]]:
+    """
+    Merge physical image assets with missing local <img> files, empty/1x1 placeholder <img> slots,
+    and external/code-referenced image URLs discovered across project source files.
+    """
+    import posixpath
+    from bs4 import BeautifulSoup
+
+    result: list[dict[str, Any]] = []
+    for item in assets:
+        entry = dict(item)
+        entry.setdefault("status", "ok")
+        entry.setdefault("is_missing", False)
+        entry.setdefault("is_placeholder", False)
+        entry.setdefault("is_external", False)
+        result.append(entry)
+
+    by_rel_low: dict[str, dict[str, Any]] = {}
+    existing_rel_paths: set[str] = set()
+    existing_rel_low: set[str] = set()
+    existing_basenames_low: set[str] = set()
+    for entry in result:
+        rel_norm = (entry.get("rel_path") or "").replace("\\", "/").lstrip("/")
+        if rel_norm:
+            existing_rel_paths.add(rel_norm)
+            existing_rel_low.add(rel_norm.lower())
+            by_rel_low[rel_norm.lower()] = entry
+            existing_basenames_low.add(posixpath.basename(rel_norm).lower())
+
+    def _find_existing_entry(rel_candidate: str) -> Optional[dict[str, Any]]:
+        low = rel_candidate.lower()
+        if low in by_rel_low:
+            return by_rel_low[low]
+        for existing_low, existing_entry in by_rel_low.items():
+            if existing_low.endswith("/" + low):
+                return existing_entry
+        if "/" not in rel_candidate and posixpath.basename(rel_candidate).lower() in existing_basenames_low:
+            base_low = posixpath.basename(rel_candidate).lower()
+            for existing_low, existing_entry in by_rel_low.items():
+                if posixpath.basename(existing_low) == base_low:
+                    return existing_entry
+        return None
+
+    seen_external_refs: set[str] = set()
+    seen_missing_rels: set[str] = set()
+    ext_img_idx = 0
+
+    for src_file, src_text in code_sources:
+        norm_src_file = (src_file or "").replace("\\", "/").lstrip("/")
+        file_ext = os.path.splitext(norm_src_file)[1].lower()
+        base_name_low = os.path.basename(norm_src_file).lower()
+        if file_ext in (".html", ".htm"):
+            if base_name_low == "watermark-license.html" or norm_src_file.startswith("partials/"):
+                continue
+            soup = BeautifulSoup(src_text or "", "html.parser")
+            placeholder_idx = 0
+            page_stem = re.sub(r"[^a-zA-Z0-9_-]+", "-", os.path.splitext(base_name_low)[0]).strip("-") or "page"
+            for img in soup.find_all("img"):
+                if img.find_parent(["script", "style"]):
+                    continue
+                raw_src = (img.get("src") or "").strip()
+                alt = (img.get("alt") or "").strip()
+                el_id = (img.get("id") or "").strip()
+                has_ph_attr = img.get("data-placeholder") is not None and str(img.get("data-placeholder")).strip().lower() not in ("false", "0")
+
+                if has_ph_attr or _is_empty_img_placeholder_src(raw_src):
+                    safe_id = re.sub(r"[^a-zA-Z0-9_-]+", "-", el_id).strip("-") if el_id else ""
+                    base_cand = f"assets/img-{safe_id}.png" if safe_id else f"assets/img-{page_stem}-{placeholder_idx + 1}.png"
+                    rel_candidate = base_cand
+                    suffix_n = 2
+                    while rel_candidate.lower() in existing_rel_low:
+                        stem_cand, ext_cand = os.path.splitext(base_cand)
+                        rel_candidate = f"{stem_cand}-{suffix_n}{ext_cand}"
+                        suffix_n += 1
+                    existing_rel_paths.add(rel_candidate)
+                    existing_rel_low.add(rel_candidate.lower())
+                    hint = f"{el_id} {alt}".strip()
+                    slot_label = f"{safe_id}.png" if safe_id else f"image-slot-{placeholder_idx + 1}.png"
+                    result.append({
+                        "filename": slot_label,
+                        "rel_path": rel_candidate,
+                        "size_bytes": 0,
+                        "size_str": "Empty Slot",
+                        "extension": ".png",
+                        "role": _guess_asset_role(hint, " (Empty Slot)") if hint else "Empty Image Slot",
+                        "format_hint": "PNG, JPG, or WebP",
+                        "dim_hint": f"Empty <img> slot in {norm_src_file}" + (f" (#{el_id})" if el_id else ""),
+                        "code_ref": raw_src,
+                        "element_id": el_id or None,
+                        "placeholder_index": placeholder_idx,
+                        "alt": alt,
+                        "found_in": norm_src_file,
+                        "source_type": "placeholder_image",
+                        "status": "placeholder",
+                        "is_missing": False,
+                        "is_placeholder": True,
+                        "is_external": False,
+                        "external_preview_url": None,
+                    })
+                    placeholder_idx += 1
+                    continue
+
+                if raw_src.startswith(("data:", "blob:", "{", "$")) or "/api/v1/preview/live/" in raw_src:
+                    continue
+
+                if raw_src.startswith(("http://", "https://", "//")):
+                    if raw_src in seen_external_refs:
+                        continue
+                    seen_external_refs.add(raw_src)
+                    ext_img_idx += 1
+                    ext_guess = os.path.splitext(raw_src.split("?", 1)[0].split("#", 1)[0])[1].lower()
+                    if ext_guess not in {".png", ".jpg", ".jpeg", ".webp", ".svg", ".gif"}:
+                        ext_guess = ".png"
+                    rel_candidate = f"assets/code-image-{ext_img_idx}{ext_guess}"
+                    while rel_candidate.lower() in existing_rel_low:
+                        ext_img_idx += 1
+                        rel_candidate = f"assets/code-image-{ext_img_idx}{ext_guess}"
+                    existing_rel_paths.add(rel_candidate)
+                    existing_rel_low.add(rel_candidate.lower())
+                    preview_ext_url = f"https:{raw_src}" if raw_src.startswith("//") else raw_src
+                    result.append({
+                        "filename": posixpath.basename(rel_candidate),
+                        "rel_path": rel_candidate,
+                        "size_bytes": 0,
+                        "size_str": "External URL",
+                        "extension": ext_guess,
+                        "role": _guess_asset_role(f"{el_id} {alt}", " (External)"),
+                        "format_hint": "PNG, JPG, or WebP",
+                        "dim_hint": f"Referenced in {norm_src_file}",
+                        "code_ref": raw_src,
+                        "element_id": el_id or None,
+                        "alt": alt,
+                        "found_in": norm_src_file,
+                        "source_type": "code_reference",
+                        "status": "external",
+                        "is_missing": False,
+                        "is_placeholder": False,
+                        "is_external": True,
+                        "external_preview_url": preview_ext_url,
+                    })
+                    continue
+
+                rel_candidate = _resolve_code_image_ref(norm_src_file, raw_src)
+                if not rel_candidate:
+                    continue
+                existing_match = _find_existing_entry(rel_candidate)
+                if existing_match is not None:
+                    if not existing_match.get("found_in"):
+                        existing_match["found_in"] = norm_src_file
+                    if alt and not existing_match.get("alt"):
+                        existing_match["alt"] = alt
+                    continue
+                if rel_candidate.lower() in seen_missing_rels:
+                    continue
+                seen_missing_rels.add(rel_candidate.lower())
+                existing_rel_paths.add(rel_candidate)
+                existing_rel_low.add(rel_candidate.lower())
+                fname = posixpath.basename(rel_candidate)
+                ext = os.path.splitext(fname)[1].lower() or ".png"
+                stem_lower = os.path.splitext(fname)[0].lower()
+                result.append({
+                    "filename": fname,
+                    "rel_path": rel_candidate,
+                    "size_bytes": 0,
+                    "size_str": "Missing",
+                    "extension": ext,
+                    "role": _guess_asset_role(f"{stem_lower} {alt}", " (Missing)"),
+                    "format_hint": "PNG, JPG, or WebP",
+                    "dim_hint": f"Missing file referenced in {norm_src_file}",
+                    "code_ref": raw_src,
+                    "element_id": el_id or None,
+                    "alt": alt,
+                    "found_in": norm_src_file,
+                    "source_type": "missing_image",
+                    "status": "missing",
+                    "is_missing": True,
+                    "is_placeholder": False,
+                    "is_external": False,
+                    "external_preview_url": None,
+                })
+
+    img_patterns = [
+        re.compile(r"""<img\b[^>]*?\bsrc\s*=\s*["'{]\s*["']?([^"'\s>}]+)["']?""", re.IGNORECASE),
+        re.compile(r"""url\(\s*["']?([^"')]+?\.(?:png|jpe?g|webp|svg|gif|avif|ico)(?:\?[^"')]+)?)["']?\s*\)""", re.IGNORECASE),
+        re.compile(r"""\b(?:image|img|avatar|thumbnail|cover|banner|heroImage|photo|logo)\s*:\s*["']([^"'\n]+?\.(?:png|jpe?g|webp|svg|gif|avif|ico)|https?://[^"'\n]+)["']""", re.IGNORECASE),
+        re.compile(r"""^\s*import\s+[A-Za-z0-9_]+\s+from\s+["']([^"']+\.(?:png|jpe?g|webp|svg|gif|avif|ico))["']""", re.MULTILINE | re.IGNORECASE),
+    ]
+    for src_file, src_text in code_sources:
+        norm_src_file = (src_file or "").replace("\\", "/").lstrip("/")
+        if os.path.splitext(norm_src_file)[1].lower() in (".html", ".htm"):
+            continue
+        for pat in img_patterns:
+            for m in pat.finditer(src_text or ""):
+                ref = (m.group(1) or "").strip()
+                if not ref or ref.startswith(("data:", "blob:", "{", "$", "#")) or "/api/v1/preview/live/" in ref:
+                    continue
+                is_external = ref.startswith(("http://", "https://", "//"))
+                if is_external:
+                    if ref in seen_external_refs:
+                        continue
+                    seen_external_refs.add(ref)
+                    ext_img_idx += 1
+                    ext_guess = os.path.splitext(ref.split("?", 1)[0].split("#", 1)[0])[1].lower()
+                    if ext_guess not in {".png", ".jpg", ".jpeg", ".webp", ".svg", ".gif"}:
+                        ext_guess = ".png"
+                    rel_candidate = f"assets/code-image-{ext_img_idx}{ext_guess}"
+                    while rel_candidate.lower() in existing_rel_low:
+                        ext_img_idx += 1
+                        rel_candidate = f"assets/code-image-{ext_img_idx}{ext_guess}"
+                    existing_rel_paths.add(rel_candidate)
+                    existing_rel_low.add(rel_candidate.lower())
+                    preview_ext_url = f"https:{ref}" if ref.startswith("//") else ref
+                    result.append({
+                        "filename": posixpath.basename(rel_candidate),
+                        "rel_path": rel_candidate,
+                        "size_bytes": 0,
+                        "size_str": "External URL",
+                        "extension": ext_guess,
+                        "role": _guess_asset_role(ref, " (External)"),
+                        "format_hint": "PNG, JPG, or WebP",
+                        "dim_hint": f"Referenced in {norm_src_file}",
+                        "code_ref": ref,
+                        "found_in": norm_src_file,
+                        "source_type": "code_reference",
+                        "status": "external",
+                        "is_missing": False,
+                        "is_placeholder": False,
+                        "is_external": True,
+                        "external_preview_url": preview_ext_url,
+                    })
+                else:
+                    rel_candidate = _resolve_code_image_ref(norm_src_file, ref)
+                    if not rel_candidate or _find_existing_entry(rel_candidate) is not None:
+                        continue
+                    if rel_candidate.lower() in seen_missing_rels:
+                        continue
+                    seen_missing_rels.add(rel_candidate.lower())
+                    existing_rel_paths.add(rel_candidate)
+                    existing_rel_low.add(rel_candidate.lower())
+                    fname = posixpath.basename(rel_candidate)
+                    ext = os.path.splitext(fname)[1].lower() or ".png"
+                    result.append({
+                        "filename": fname,
+                        "rel_path": rel_candidate,
+                        "size_bytes": 0,
+                        "size_str": "Missing",
+                        "extension": ext,
+                        "role": _guess_asset_role(os.path.splitext(fname)[0], " (Missing)"),
+                        "format_hint": "PNG, JPG, or WebP",
+                        "dim_hint": f"Missing file referenced in {norm_src_file}",
+                        "code_ref": ref,
+                        "found_in": norm_src_file,
+                        "source_type": "missing_image",
+                        "status": "missing",
+                        "is_missing": True,
+                        "is_placeholder": False,
+                        "is_external": False,
+                        "external_preview_url": None,
+                    })
+
+    order_map = {"missing": 0, "placeholder": 1, "ok": 2, "external": 3}
+    result.sort(key=lambda item: order_map.get(item.get("status", "ok"), 2))
+    return result
+
+
 @router.get("/live/{template_id}/assets")
 async def list_live_preview_assets(
     template_id: str,
@@ -1019,7 +1596,7 @@ async def list_live_preview_assets(
     """
     from app.core.local_project_manager import local_project_manager
     from app.repositories.template_repo import TemplateRepository
-    from app.core.security import check_preview_token
+    from app.core.security import check_preview_token, make_preview_token
     from app.models.user import UserRole
     import time
 
@@ -1160,7 +1737,51 @@ async def list_live_preview_assets(
                         except Exception:
                             pass
 
-    if (not code_sources or not assets) and template and (template.download_assets or {}).get("zip"):
+    draft_map: Optional[dict[str, bytes]] = None
+    if (template.download_assets or {}).get("_draft_revision"):
+        try:
+            from app.services.editor_drafts import read_files
+            draft_map = await read_files(db, template)
+        except Exception:
+            draft_map = None
+
+    if draft_map is not None:
+        zip_image_exts = {".png", ".jpg", ".jpeg", ".webp", ".svg", ".gif", ".ico"}
+        code_sources_map: dict[str, str] = {}
+        disk_assets_map: dict[str, dict[str, Any]] = {}
+        for zn_raw, raw_bytes in draft_map.items():
+            zn = zn_raw.replace("\\", "/").lstrip("/")
+            if any(p in zn.lower().split("/") for p in (".git", "node_modules", "dist", "build", ".output", "__macosx", ".studio_trash")):
+                continue
+            ext = os.path.splitext(zn)[1].lower()
+            if ext in code_exts:
+                code_sources_map[zn] = raw_bytes.decode("utf-8", errors="ignore")
+            elif ext in zip_image_exts:
+                filename = os.path.basename(zn)
+                size_bytes = len(raw_bytes)
+                size_str = f"{size_bytes / 1024:.1f} KB" if size_bytes >= 1024 else f"{size_bytes} B"
+                stem_lower = os.path.splitext(filename)[0].lower()
+                if any(k in stem_lower for k in ("profile", "portrait", "avatar", "person", "headshot", "owner")):
+                    role = "Profile / Portrait Photo"
+                elif "logo" in stem_lower:
+                    role = "Brand Logo"
+                elif any(k in stem_lower for k in ("hero", "banner", "cover", "bg", "background")):
+                    role = "Hero / Banner Image"
+                else:
+                    role = "Content Image"
+                disk_assets_map[zn] = {
+                    "filename": filename,
+                    "rel_path": zn,
+                    "size_bytes": size_bytes,
+                    "size_str": size_str,
+                    "extension": ext,
+                    "role": role,
+                    "format_hint": "PNG, JPG, or WebP",
+                    "dim_hint": "Standard resolution",
+                }
+        code_sources = list(code_sources_map.items())
+        assets = list(disk_assets_map.values())
+    elif (not code_sources or not assets) and template and (template.download_assets or {}).get("zip"):
         try:
             z_url = (template.download_assets or {}).get("zip")
             uuid_m = re.search(r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})", str(z_url))
@@ -1208,74 +1829,40 @@ async def list_live_preview_assets(
         except Exception:
             pass
 
-    existing_rel_paths = {a["rel_path"] for a in assets}
-    existing_basenames = {os.path.basename(a["rel_path"]).lower() for a in assets}
-    seen_code_refs: set[str] = set()
-    code_img_idx = 0
-    img_patterns = [
-        re.compile(r"""<img\b[^>]*?\bsrc\s*=\s*["'{]\s*["']?([^"'\s>}]+)["']?""", re.IGNORECASE),
-        re.compile(r"""url\(\s*["']?([^"')]+?\.(?:png|jpe?g|webp|svg|gif|avif|ico)(?:\?[^"')]+)?)["']?\s*\)""", re.IGNORECASE),
-        re.compile(r"""\b(?:image|img|avatar|thumbnail|cover|banner|heroImage|photo|logo)\s*:\s*["']([^"'\n]+?\.(?:png|jpe?g|webp|svg|gif|avif|ico)|https?://[^"'\n]+)["']""", re.IGNORECASE),
-        re.compile(r"""^\s*import\s+[A-Za-z0-9_]+\s+from\s+["']([^"']+\.(?:png|jpe?g|webp|svg|gif|avif|ico))["']""", re.MULTILINE | re.IGNORECASE),
-    ]
-    for src_file, src_text in code_sources:
-        for pat in img_patterns:
-            for m in pat.finditer(src_text):
-                ref = (m.group(1) or "").strip()
-                if not ref or ref.startswith(("data:", "blob:", "{", "$")) or ref in seen_code_refs:
-                    continue
-                if "/api/v1/preview/live/" in ref:
-                    continue
-                seen_code_refs.add(ref)
-                is_external = ref.startswith(("http://", "https://"))
-                if is_external:
-                    code_img_idx += 1
-                    ext_guess = os.path.splitext(ref.split("?")[0])[1].lower()
-                    if ext_guess not in {".png", ".jpg", ".jpeg", ".webp", ".svg", ".gif"}:
-                        ext_guess = ".png"
-                    rel_candidate = f"assets/code-image-{code_img_idx}{ext_guess}"
-                else:
-                    rel_candidate = ref.split("?")[0].lstrip("./").lstrip("/")
-                    if not rel_candidate:
-                        continue
-                if rel_candidate in existing_rel_paths or (not is_external and os.path.basename(rel_candidate).lower() in existing_basenames):
-                    continue
-                existing_rel_paths.add(rel_candidate)
-                fname = os.path.basename(rel_candidate) or f"image-{code_img_idx}.png"
-                ext = os.path.splitext(fname)[1].lower() or ".png"
-                stem_lower = os.path.splitext(fname)[0].lower()
-                if any(k in stem_lower for k in ("profile", "portrait", "avatar", "person", "headshot", "owner")):
-                    role = "Profile / Portrait Photo (Code)"
-                elif "logo" in stem_lower:
-                    role = "Brand Logo (Code)"
-                elif any(k in stem_lower for k in ("hero", "banner", "cover", "bg", "background")):
-                    role = "Hero / Banner Image (Code)"
-                else:
-                    role = "Code-Referenced Image"
-                assets.append({
-                    "filename": fname,
-                    "rel_path": rel_candidate,
-                    "size_bytes": 0,
-                    "size_str": "Code Ref",
-                    "extension": ext,
-                    "role": role,
-                    "format_hint": "PNG, JPG, or WebP",
-                    "dim_hint": f"Referenced in {src_file}",
-                    "code_ref": ref,
-                    "found_in": src_file,
-                    "source_type": "code_reference",
-                    "external_preview_url": ref if is_external else None,
-                })
+    assets = _collect_code_image_assets(assets, code_sources)
 
     ts = int(time.time())
+    asset_preview_tid = (
+        template_id
+        if (cap_clean is not None or template_status == TemplateStatus.PUBLISHED.value)
+        else f"{raw_id}~{make_preview_token(str(template.id))}"
+    )
+    missing_count = 0
+    placeholder_count = 0
     for a in assets:
+        if not a.get("is_external") and not a.get("is_placeholder") and not a.get("is_missing") and int(a.get("size_bytes") or 0) <= 0:
+            a["is_missing"] = True
+            a["status"] = "missing"
+        if a.get("is_missing"):
+            missing_count += 1
+        elif a.get("is_placeholder"):
+            placeholder_count += 1
         if a.get("external_preview_url"):
             a["preview_url"] = a["external_preview_url"]
+        elif a.get("is_missing") or a.get("is_placeholder"):
+            a["preview_url"] = None
         else:
-            a["preview_url"] = f"/api/v1/preview/live/{template_id}/{a['rel_path']}?t={ts}"
+            a["preview_url"] = f"/api/v1/preview/live/{asset_preview_tid}/{a['rel_path']}?t={ts}"
         a["has_backup"] = _has_per_template_backup(template, a["rel_path"])
 
-    return {"template_id": template_id, "assets": assets, "total": len(assets)}
+    return {
+        "template_id": template_id,
+        "assets": assets,
+        "total": len(assets),
+        "missing_count": missing_count,
+        "placeholder_count": placeholder_count,
+        "needs_upload_count": missing_count + placeholder_count,
+    }
 
 
 @router.post("/live/{template_id}/assets/replace")
@@ -1284,6 +1871,10 @@ async def replace_live_preview_asset(
     target_rel_path: str = Form(...),
     file: UploadFile = File(...),
     code_ref: Optional[str] = Form(None),
+    element_id: Optional[str] = Form(None),
+    found_in: Optional[str] = Form(None),
+    is_placeholder: bool = Form(False),
+    placeholder_index: Optional[int] = Form(None),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -1299,8 +1890,9 @@ async def replace_live_preview_asset(
     if not content or len(content) > 15 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="Image file must be between 1 byte and 15MB")
 
+    raw_tid = (template_id or "").partition("~")[0].strip()
     template_repo = TemplateRepository(db)
-    template = await template_repo.get_by_id_or_slug(template_id)
+    template = await template_repo.get_by_id_or_slug(raw_tid)
     if not template:
         raise HTTPException(status_code=404, detail="Template not found")
     user_role = getattr(current_user.role, "value", current_user.role)
@@ -1336,11 +1928,21 @@ async def replace_live_preview_asset(
     except ValueError:
         temp_file_exists = False
 
-    if not has_local_asset and not temp_file_exists and not code_ref:
-        # Check if target_rel_path exists in the DB ZIP or is referenced in code before rejecting
+    is_placeholder_slot = bool(is_placeholder) or (code_ref is not None and _is_empty_img_placeholder_src(code_ref))
+    clean_found_in = _clean_rel_path(found_in) if found_in else ""
+    clean_element_id = (element_id or "").strip() or None
+    if not has_local_asset and not temp_file_exists and not code_ref and not is_placeholder_slot and not clean_element_id:
+        # Check if target_rel_path exists in draft overlay / DB ZIP before rejecting
         has_zip_entry = False
+        if (template.download_assets or {}).get("_draft_revision"):
+            try:
+                from app.services.editor_drafts import read_files
+                draft_files_chk = await read_files(db, template)
+                has_zip_entry = bool(_select_zip_entries(list(draft_files_chk), target_rel_path))
+            except Exception:
+                has_zip_entry = False
         zip_url_chk = (template.download_assets or {}).get("zip")
-        if zip_url_chk:
+        if not has_zip_entry and zip_url_chk:
             m_chk = re.search(r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})", str(zip_url_chk))
             if m_chk:
                 from app.models.stored_file import StoredFile
@@ -1429,35 +2031,54 @@ async def replace_live_preview_asset(
                 except Exception as b_err:
                     logger.warning("Could not save %s backup: %s", b_key, b_err)
 
-    # 1. Update in local_project_manager if this project is tracked there
-    try:
-        local_project_manager.replace_project_asset(slug, target_rel_path, content)
-    except Exception:
-        if slug != template_id:
-            try:
-                local_project_manager.replace_project_asset(template_id, target_rel_path, content)
-            except Exception as err:
-                logger.warning("Failed to save asset via local_project_manager: %s", err)
+    allow_create_asset = bool(is_placeholder_slot or clean_element_id or (code_ref and code_ref.strip()))
 
-    # 2. Update temp preview directory on disk (create parent dirs for code-referenced assets)
-    try:
-        temp_dest.relative_to(temp_root.resolve())
-        temp_dest.parent.mkdir(parents=True, exist_ok=True)
-        temp_dest.write_bytes(content)
-        logger.info("Saved live preview asset on disk: %s", temp_dest)
-    except Exception as disk_err:
-        logger.warning("Failed to write replaced asset to disk: %s", disk_err)
+    # 2b. Rewrite HTML/source references for placeholder slots, external URLs, or relocated code refs
+    old_ref = (code_ref or "").strip()
+    is_external_ref = old_ref.startswith(("http://", "https://", "//"))
+    norm_old_local = _resolve_code_image_ref(clean_found_in, old_ref) if (old_ref and not is_external_ref and not is_placeholder_slot) else ""
+    should_rewrite_literal_ref = bool(old_ref and not is_placeholder_slot and (is_external_ref or (norm_old_local and norm_old_local != target_rel_path)))
+    new_code_asset_path = _relative_ref_from_source(clean_found_in, target_rel_path) if clean_found_in else target_rel_path.lstrip("/")
+    placeholder_old_tag: Optional[str] = None
+    placeholder_target_html: Optional[str] = None
 
-    # 2b. If a code_ref (e.g., external URL or old path) was provided, persist sidecar & rewrite source files
-    new_code_asset_path = f"/{target_rel_path.lstrip('/')}"
-    if code_ref and code_ref.strip() and code_ref.strip() != new_code_asset_path:
-        old_ref = code_ref.strip()
-        coderef_json = json.dumps({
+    from app.services.editor_drafts import read_files, persist_changes
+    source_files = await read_files(db, template)
+    matches = _select_zip_entries(list(source_files), target_rel_path, allow_basename=bool(has_local_asset or temp_file_exists))
+    changes = {name: content for name in (matches or [target_rel_path])}
+    for name, data in source_files.items():
+        if name in changes or not name.endswith(tuple(_ASSET_CODE_EXTS)):
+            continue
+        text = data.decode("utf-8", errors="replace")
+        updated = text
+        if is_placeholder_slot and name.endswith((".html", ".htm")) and (not clean_found_in or name == clean_found_in or name.endswith("/" + clean_found_in)):
+            updated, changed, old_tag = _replace_placeholder_img_in_html(text, _relative_ref_from_source(name, target_rel_path), element_id=clean_element_id, placeholder_index=placeholder_index)
+            if changed and placeholder_old_tag is None:
+                placeholder_old_tag, placeholder_target_html = old_tag, name
+        elif should_rewrite_literal_ref:
+            replacement = _relative_ref_from_source(name, target_rel_path) if name.endswith((".html", ".htm", ".css", ".scss")) else new_code_asset_path
+            updated = text.replace(old_ref, replacement)
+        if updated != text:
+            changes[name] = updated
+    await persist_changes(db, template, changes, instruction="Replace image asset")
+    await commit_draft(db, template)
+
+    # Persist sidecar backup metadata so newly filled placeholder/missing/external slots can be undone
+    if is_placeholder_slot or should_rewrite_literal_ref or (allow_create_asset and not existing_bytes):
+        coderef_payload: dict[str, Any] = {
             "old_ref": old_ref,
             "new_ref": new_code_asset_path,
             "rel_path": target_rel_path,
             "had_original_bytes": bool(existing_bytes),
-        })
+        }
+        if is_placeholder_slot:
+            coderef_payload["is_placeholder"] = True
+            coderef_payload["found_in"] = placeholder_target_html or clean_found_in or None
+            coderef_payload["element_id"] = clean_element_id
+            coderef_payload["old_tag"] = placeholder_old_tag
+        elif not should_rewrite_literal_ref:
+            coderef_payload["is_missing_fill"] = True
+        coderef_json = json.dumps(coderef_payload)
         for cr_key in ("p_coderef", "t_coderef"):
             cr_dest = backup_locs.get(cr_key)
             if cr_dest and not cr_dest.exists():
@@ -1467,53 +2088,20 @@ async def replace_live_preview_asset(
                 except Exception as cr_err:
                     logger.warning("Could not save %s sidecar: %s", cr_key, cr_err)
 
-        _rewrite_refs_in_dir(temp_root, old_ref, new_code_asset_path)
-        for ident in dict.fromkeys([slug, template_id]):
-            try:
-                latest_dir = local_project_manager._resolve_project_dir(ident) / "latest"
-                _rewrite_refs_in_dir(latest_dir, old_ref, new_code_asset_path)
-            except Exception:
-                pass
-
-    # 3. Synchronize with template's stored ZIP archive in DB
-    if archive_data is not None:
-        try:
-            new_zip_buffer = io.BytesIO()
-            replaced_in_zip = False
-            with zipfile.ZipFile(io.BytesIO(archive_data), "r") as z_in:
-                with zipfile.ZipFile(new_zip_buffer, "w", zipfile.ZIP_DEFLATED) as z_out:
-                    for item in z_in.infolist():
-                        item_bytes = z_in.read(item.filename)
-                        norm_item = item.filename.replace("\\", "/").lstrip("/")
-                        if (
-                            item.filename == target_rel_path
-                            or norm_item == target_rel_path
-                            or norm_item.endswith("/" + target_rel_path)
-                            or os.path.basename(norm_item) == os.path.basename(target_rel_path)
-                        ):
-                            item_bytes = content
-                            replaced_in_zip = True
-                        elif code_ref and code_ref.strip() and os.path.splitext(norm_item)[1].lower() in _ASSET_CODE_EXTS:
-                            try:
-                                txt = item_bytes.decode("utf-8", errors="ignore")
-                                if code_ref.strip() in txt:
-                                    item_bytes = txt.replace(code_ref.strip(), new_code_asset_path).encode("utf-8")
-                            except Exception:
-                                pass
-                        z_out.writestr(item, item_bytes)
-                    if not replaced_in_zip:
-                        z_out.writestr(target_rel_path, content)
-            await _save_private_archive(db, template, new_zip_buffer.getvalue())
-            await db.commit()
-        except Exception as zip_err:
-            raise HTTPException(status_code=500, detail="Could not save the edited archive.") from zip_err
-
     ts = int(time.time())
+    from app.core.security import make_preview_token as _make_asset_token
+    tpl_status_val = getattr(template.status, "value", str(template.status)).lower() if template else ""
+    signed_tid = (
+        template_id
+        if ("~" in template_id or tpl_status_val == TemplateStatus.PUBLISHED.value or not template)
+        else f"{template.id}~{_make_asset_token(str(template.id))}"
+    )
     return {
         "success": True,
-        "message": "Photo replaced successfully. Zero code changes required.",
+        "template_id": template_id,
+        "message": "Image uploaded and saved to your draft.",
         "rel_path": target_rel_path,
-        "preview_url": f"/api/v1/preview/live/{template_id}/{target_rel_path}?t={ts}",
+        "preview_url": f"/api/v1/preview/live/{signed_tid}/{target_rel_path}?t={ts}",
         "size_bytes": len(content),
         "ai_credits": remaining_tokens,
     }
@@ -1540,8 +2128,9 @@ async def restore_live_preview_asset(
     from app.core.local_project_manager import local_project_manager
     from app.repositories.template_repo import TemplateRepository
 
+    raw_tid = (template_id or "").partition("~")[0].strip()
     template_repo = TemplateRepository(db)
-    template = await template_repo.get_by_id_or_slug(template_id)
+    template = await template_repo.get_by_id_or_slug(raw_tid)
     if not template:
         raise HTTPException(status_code=404, detail="Template not found")
 
@@ -1617,93 +2206,31 @@ async def restore_live_preview_asset(
     temp_root = Path(tempfile.gettempdir()) / "ai_site_studio" / "live_previews" / str(template.id)
     temp_dest = _safe_contained_file(temp_root, target_rel_path)
 
-    if original_bytes:
-        # 1. Restore to temp preview directory on disk
-        if temp_dest is not None:
-            try:
-                temp_dest.parent.mkdir(parents=True, exist_ok=True)
-                temp_dest.write_bytes(original_bytes)
-                logger.info("Restored original live preview asset on disk: %s", temp_dest)
-            except Exception as disk_err:
-                logger.warning("Could not write restored asset to disk: %s", disk_err)
-
-        # 2. Restore to local_project_manager if available
-        try:
-            local_project_manager.replace_project_asset(slug, target_rel_path, original_bytes)
-        except Exception:
-            if slug != template_id:
-                try:
-                    local_project_manager.replace_project_asset(template_id, target_rel_path, original_bytes)
-                except Exception:
-                    pass
-    elif coderef_meta:
-        # External URL replacement had no local image bytes originally; remove synthesized asset file
-        if temp_dest is not None and temp_dest.is_file():
-            try:
-                temp_dest.unlink()
-            except Exception:
-                pass
-        for ident in dict.fromkeys([slug, template_id]):
-            try:
-                latest_dir = local_project_manager._resolve_project_dir(ident) / "latest"
-                local_file = _safe_contained_file(latest_dir, target_rel_path)
-                if local_file and local_file.is_file():
-                    local_file.unlink()
-            except Exception:
-                pass
-
-    # Revert any code_ref rewrite on disk and in local_project_manager
-    old_ref_to_restore = (coderef_meta or {}).get("old_ref")
-    new_ref_to_revert = (coderef_meta or {}).get("new_ref")
-    if old_ref_to_restore and new_ref_to_revert:
-        _rewrite_refs_in_dir(temp_root, new_ref_to_revert, old_ref_to_restore)
-        for ident in dict.fromkeys([slug, template_id]):
-            try:
-                latest_dir = local_project_manager._resolve_project_dir(ident) / "latest"
-                _rewrite_refs_in_dir(latest_dir, new_ref_to_revert, old_ref_to_restore)
-            except Exception:
-                pass
-
-    # 3. Synchronize with template stored ZIP archive
-    download_assets = template.download_assets or {}
-    zip_url = download_assets.get("zip")
-    if zip_url:
-        match = re.search(r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})", str(zip_url))
-        if match:
-            file_id = uuid.UUID(match.group(1))
-            archive_data = await _archive_bytes(db, file_id)
-            try:
-                new_zip_buffer = io.BytesIO()
-                with zipfile.ZipFile(io.BytesIO(archive_data), "r") as z_in:
-                    matching_entries = set(_select_zip_entries(
-                        [item.filename for item in z_in.infolist() if not item.is_dir()],
-                        target_rel_path,
-                    ))
-                    with zipfile.ZipFile(new_zip_buffer, "w", zipfile.ZIP_DEFLATED) as z_out:
-                        for item in z_in.infolist():
-                            item_bytes = z_in.read(item.filename)
-                            norm_item = item.filename.replace("\\", "/").lstrip("/")
-                            if item.filename in matching_entries:
-                                if original_bytes is not None:
-                                    item_bytes = original_bytes
-                                elif coderef_meta and not coderef_meta.get("had_original_bytes"):
-                                    continue
-                            elif (
-                                old_ref_to_restore
-                                and new_ref_to_revert
-                                and os.path.splitext(norm_item)[1].lower() in _ASSET_CODE_EXTS
-                            ):
-                                try:
-                                    txt = item_bytes.decode("utf-8", errors="ignore")
-                                    if new_ref_to_revert in txt:
-                                        item_bytes = txt.replace(new_ref_to_revert, old_ref_to_restore).encode("utf-8")
-                                except Exception:
-                                    pass
-                            z_out.writestr(item, item_bytes)
-                await _save_private_archive(db, template, new_zip_buffer.getvalue())
-                await db.commit()
-            except Exception as zip_err:
-                raise HTTPException(status_code=500, detail="Could not save the edited archive.") from zip_err
+    # Revert any code_ref or placeholder rewrite on disk and in local_project_manager
+    is_placeholder_restore = bool((coderef_meta or {}).get("is_placeholder") and (coderef_meta or {}).get("old_tag"))
+    is_missing_fill_restore = bool((coderef_meta or {}).get("is_missing_fill"))
+    old_ref_to_restore = (coderef_meta or {}).get("old_ref") if not (is_placeholder_restore or is_missing_fill_restore) else None
+    new_ref_to_revert = (coderef_meta or {}).get("new_ref") if not (is_placeholder_restore or is_missing_fill_restore) else None
+    from app.services.editor_drafts import read_files, persist_changes
+    source_files = await read_files(db, template)
+    matches = _select_zip_entries(list(source_files), target_rel_path)
+    changes = {name: original_bytes for name in matches} if original_bytes is not None else {}
+    deleted = set(matches) if original_bytes is None and coderef_meta and not coderef_meta.get("had_original_bytes") else set()
+    for name, data in source_files.items():
+        if name in changes or name in deleted or not name.endswith(tuple(_ASSET_CODE_EXTS)):
+            continue
+        text = data.decode("utf-8", errors="replace")
+        updated = text
+        if is_placeholder_restore and name.endswith((".html", ".htm")):
+            found_in = coderef_meta.get("found_in") or ""
+            if not found_in or name == found_in or name.endswith("/" + found_in):
+                updated, _ = _restore_placeholder_img_in_html(text, _relative_ref_from_source(name, target_rel_path), coderef_meta.get("old_tag") or "", element_id=coderef_meta.get("element_id"))
+        elif old_ref_to_restore and new_ref_to_revert:
+            updated = text.replace(new_ref_to_revert, old_ref_to_restore)
+        if updated != text:
+            changes[name] = updated
+    await persist_changes(db, template, changes, deleted=deleted, instruction="Restore image asset")
+    await commit_draft(db, template)
 
     # 4. Remove per-template backup files now that it is restored
     for b_key in ("p_orig", "p_file", "p_coderef", "t_orig", "t_file", "t_coderef"):
@@ -1715,13 +2242,21 @@ async def restore_live_preview_asset(
                 pass
 
     ts = int(time.time())
+    from app.core.security import make_preview_token as _make_restore_token
+    tpl_status_val = getattr(template.status, "value", str(template.status)).lower() if template else ""
+    signed_tid = (
+        template_id
+        if ("~" in template_id or tpl_status_val == TemplateStatus.PUBLISHED.value or not template)
+        else f"{template.id}~{_make_restore_token(str(template.id))}"
+    )
     restored_preview = (
         old_ref_to_restore
         if (coderef_meta and not original_bytes and old_ref_to_restore)
-        else f"/api/v1/preview/live/{template_id}/{target_rel_path}?t={ts}"
+        else f"/api/v1/preview/live/{signed_tid}/{target_rel_path}?t={ts}"
     )
     return {
         "success": True,
+        "template_id": template_id,
         "message": "Original photo restored successfully.",
         "rel_path": target_rel_path,
         "preview_url": restored_preview,
@@ -1935,7 +2470,7 @@ async def get_live_preview_extracted_data(
     from app.models.template import Template
     from app.models.stored_file import StoredFile
     from app.repositories.template_repo import TemplateRepository
-    from app.core.security import check_preview_token
+    from app.core.security import check_preview_token, make_preview_token
     from app.models.user import UserRole
     
     raw_id, _, cap = template_id.partition("~")
@@ -2163,6 +2698,17 @@ async def get_live_preview_extracted_data(
         target_page_clean,
         raw_zip_bytes,
     )
+    trash_source = raw_zip_bytes
+    if (template.download_assets or {}).get("_draft_revision"):
+        from app.services.editor_drafts import read_files, TEXT
+        draft_files = await read_files(db, template)
+        all_source_files = {name: data.decode("utf-8", errors="replace") for name, data in draft_files.items() if name.endswith(TEXT)}
+        target_source = next((name for name in all_source_files if name == target_page_clean or name.endswith("/" + target_page_clean)), None)
+        if target_source:
+            content = all_source_files[target_source]
+        trash_source = draft_files
+    from app.services.editor_nodes import public_nodes
+    node_catalog = [node for name, source in all_source_files.items() for node in public_nodes(source, name)]
     if detected_color:
         primary_color = detected_color
 
@@ -2266,13 +2812,29 @@ async def get_live_preview_extracted_data(
         out_sections_list = []
         seen_ids = set()
 
-        # 3. Navbar
+        # 3. Navbar (inspect dedicated Navbar.tsx/Navbar.jsx first when present)
+        navbar_file = next(
+            (v for k, v in sorted_files if os.path.basename(k).lower() in ("navbar.tsx", "navbar.jsx", "header.tsx", "header.jsx")),
+            "",
+        )
+        navbar_soup = BeautifulSoup(re.sub(r"\bclassName=", "class=", navbar_file), "html.parser") if navbar_file else None
+        nav_root = (navbar_soup.find(["header", "nav"]) or navbar_soup) if navbar_soup else nav_el
         nav_links = []
         nav_cta = "Get Started"
-        if nav_el:
-            links_raw = [clean_text(a.get_text()) for a in nav_el.find_all("a") if a.get_text(strip=True)]
+        if navbar_file:
+            arr_items = re.findall(r"""\{\s*name\s*:\s*['"]([^'"]+)['"]""", navbar_file)
+            if arr_items:
+                nav_links = [clean_text(x) for x in arr_items if x.strip()]
+            nb_brand = nav_root.find(class_=re.compile(r"logo|brand", re.I)) or nav_root.find("a") if nav_root else None
+            if nb_brand and nb_brand.get_text(strip=True):
+                cand_b = clean_text(nb_brand.get_text(separator=" ", strip=True))
+                if cand_b and cand_b not in nav_links:
+                    bname = cand_b
+                    logo_text = re.sub(r"[^A-Z0-9]", "", bname.upper())[:7] or logo_text
+        if not nav_links and nav_root:
+            links_raw = [clean_text(a.get_text()) for a in nav_root.find_all("a") if a.get_text(strip=True)]
             nav_links = [l for l in links_raw if 0 < len(l) < 30 and l.lower() != bname.lower()]
-            btn_el = nav_el.find(["button", "a"], class_=re.compile(r"btn|cta|login|signup", re.I))
+            btn_el = nav_root.find(["button", "a"], class_=re.compile(r"btn|cta|login|signup", re.I))
             if btn_el and btn_el.get_text(strip=True):
                 nav_cta = clean_text(btn_el.get_text())
         if not nav_links:
@@ -2549,10 +3111,16 @@ async def get_live_preview_extracted_data(
             pages_list, active_page_target = build_template_pages_list(
                 template, all_source_files, preview_dir, detected_fw, target_page_clean
             )
+            from app.services.editor_theme import extract_theme_tokens
+            from app.services.editor_diagnostics import collect_preview_diagnostics
             return {
                 "status": "success",
                 "template_id": template_id,
                 "framework": detected_fw,
+                "nodes": node_catalog,
+                "tokens": extract_theme_tokens(all_source_files),
+                "diagnostics": collect_preview_diagnostics(all_source_files, detected_fw),
+                "build_verified": bool((template.download_assets or {}).get("build_verified", False)) if template else False,
                 "active_page": active_page_target,
                 "brand": result.get("brand"),
                 "sections": result.get("sections"),
@@ -2564,6 +3132,8 @@ async def get_live_preview_extracted_data(
         extract_shared_shell_header_fields,
         extract_shared_shell_footer_fields,
         is_shared_shell_partial_content,
+        list_removed_items_for_page,
+        load_section_trash,
     )
     soup = BeautifulSoup(content or "", "html.parser")
     is_navbar_partial = target_page_clean in ("navbar.html", "header.html") and is_shared_shell_partial_content(content or "", target_page_clean)
@@ -2927,15 +3497,15 @@ async def get_live_preview_extracted_data(
             items.append(entry)
         return items
 
-    # 2. Navigation Header (skip on standalone footer.html partial)
+    # 2. Navigation Header (skip on standalone footer.html partial or when deleted)
     nav_el = soup.find("header") or soup.find("nav")
-    if not is_footer_partial and (nav_el or "<nav" in content.lower() or "logo" in content.lower()):
+    if not is_footer_partial and nav_el:
         if shell_hdr_fields.get("has_shell_header"):
             nav_link_list = shell_hdr_fields.get("navLinks") or ["Home", "About", "Services", "Contact"]
             btn_text = shell_hdr_fields.get("ctaText") or ""
             btn_href = shell_hdr_fields.get("ctaLink") or ""
-            nav_brand_name = shell_hdr_fields.get("brandName") or brand_name
-            nav_logo_text = shell_hdr_fields.get("logoText") or (re.sub(r"[^A-Z0-9]", "", nav_brand_name.upper())[:7] or "BRAND")
+            nav_brand_name = shell_hdr_fields["brandName"]
+            nav_logo_text = shell_hdr_fields.get("logoText") or ""
             nav_sticky = bool(shell_hdr_fields.get("stickyGlass", True))
         else:
             nav_text_container = nav_el if nav_el else soup
@@ -2978,22 +3548,31 @@ async def get_live_preview_extracted_data(
         })
         seen_ids.add("navbar")
 
-    # 2b. Hero & Banner Section
-    hero_el = soup.find(id=re.compile(r"hero|banner|intro", re.I)) or soup.find(class_=re.compile(r"hero|banner|intro|header-wrapper|header-clip", re.I))
+    # 2b. Hero & Banner Section (restrict to container elements so headings like <h2 id="intro-heading"> never become phantom heroes)
+    _hero_containers = ["section", "header", "div"]
+    hero_el = (
+        soup.find(_hero_containers, id=re.compile(r"(?:^|[-_])(hero|banner)(?:$|[-_])", re.I))
+        or soup.find(_hero_containers, class_=re.compile(r"(?:^|\s)(?:[\w-]*hero[\w-]*|[\w-]*banner[\w-]*|header-wrapper|header-clip)(?:\s|$)", re.I))
+        or soup.find(_hero_containers, id=re.compile(r"intro", re.I))
+        or soup.find(_hero_containers, class_=re.compile(r"(?:^|\s)intro(?:\s|$|-section)", re.I))
+    )
     hero_h1 = hero_el.find("h1") if hero_el else soup.find("h1")
     hero_h2 = hero_el.find(["h2", "h3"]) if hero_el else soup.find(["h2", "h3"])
     hero_p = hero_el.find("p") if hero_el else None
     hero_cta = hero_el.find(["a", "button"], class_=re.compile(r"scroll|btn|cta|btn-primary", re.I)) if hero_el else None
+    hero_badge = hero_el.find(class_=re.compile(r"badge|tag|status|stamp|pill", re.I)) if hero_el else None
 
-    if hero_h1 or hero_h2 or hero_el:
+    if hero_el or (hero_h1 and not hero_h1.find_parent("section")):
         h1_val = clean_text(hero_h1.get_text()) if hero_h1 else brand_name
-        h2_val = clean_text(hero_h2.get_text()) if hero_h2 else (clean_text(hero_p.get_text()) if hero_p else "")
+        h2_val = clean_text(hero_p.get_text()) if hero_p else (clean_text(hero_h2.get_text()) if hero_h2 else "")
         cta_val = clean_text(hero_cta.get_text()) if hero_cta else "Explore More"
         tag_els_hero = _extract_tag_elements(hero_el, "hero") if hero_el else []
         sections["hero"] = {
             "title": h1_val,
             "headline": h1_val,
+            "badgeText": clean_text(hero_badge.get_text()) if hero_badge else "",
             "subheadline": h2_val,
+            "subtitle": h2_val,
             "description": h2_val,
             "primaryCta": cta_val,
             "themeColor": primary_color,
@@ -3060,10 +3639,19 @@ async def get_live_preview_extracted_data(
                 raw_sections.append(c)
 
     for idx, s in enumerate(raw_sections):
+        if hero_el is not None and s is hero_el:
+            continue
         s_id = s.get("id") or (s.get("class", [""])[0] if s.get("class") else f"sec_{idx}")
         s_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(s_id)).lower()
-        if not s_id or s_id in seen_ids or s_id in ["header", "nav", "footer", "header_clip"]:
+        if not s_id or s_id in ["header", "nav", "footer", "header_clip"]:
             continue
+        if s_id in seen_ids:
+            # Assign a unique suffix so repeated class names (e.g. .fyn-section) do not drop sections
+            base_sid = s_id
+            dup_n = 2
+            while f"{base_sid}-{dup_n}" in seen_ids:
+                dup_n += 1
+            s_id = f"{base_sid}-{dup_n}"
         seen_ids.add(s_id)
 
         # Headings
@@ -3477,13 +4065,13 @@ async def get_live_preview_extracted_data(
         })
 
     # 4. Footer Section (skip on standalone navbar.html partial)
-    if not is_navbar_partial:
-        footer_el = soup.find("footer")
+    footer_el = soup.find("footer")
+    if not is_navbar_partial and footer_el:
         f_text = clean_text(footer_el.get_text()) if footer_el else ""
         c_match = re.search(r'(?:©|\(c\)|copyright)\s*\d{4}[^.\n]*', f_text, re.I)
-        copyright_text = shell_ftr_fields.get("copyright") or (c_match.group(0) if c_match else f"© 2026 {brand_name}. All rights reserved.")
-        footer_brand = shell_ftr_fields.get("brandName") or brand_name
-        footer_tagline = shell_ftr_fields.get("tagline") or "All rights reserved."
+        copyright_text = shell_ftr_fields["copyright"] if shell_ftr_fields.get("has_shell_footer") else (c_match.group(0) if c_match else f"© 2026 {brand_name}. All rights reserved.")
+        footer_brand = shell_ftr_fields["brandName"] if shell_ftr_fields.get("has_shell_footer") else brand_name
+        footer_tagline = shell_ftr_fields["tagline"] if shell_ftr_fields.get("has_shell_footer") else "All rights reserved."
         tag_els_footer = _extract_tag_elements(footer_el, "footer") if footer_el else []
         footer_section_data = {
             "brandName": footer_brand,
@@ -3561,15 +4149,23 @@ async def get_live_preview_extracted_data(
     pages_list, active_page_target = build_template_pages_list(
         template, all_source_files, preview_dir, detected_framework, target_page_clean
     )
+    from app.services.editor_theme import extract_theme_tokens
+    from app.services.editor_diagnostics import collect_preview_diagnostics
     return {
         "status": "success",
         "template_id": template_id,
         "framework": detected_framework,
+        "nodes": node_catalog,
+        "tokens": extract_theme_tokens(all_source_files),
+        "diagnostics": collect_preview_diagnostics(all_source_files, detected_framework),
+        "build_verified": bool((template.download_assets or {}).get("build_verified", False)) if template else False,
         "active_page": active_page_target,
         "brand": brand,
         "sections": sections,
         "sections_list": sections_list,
-        "pages": pages_list
+        "pages": pages_list,
+        "removed_sections": list_removed_items_for_page(load_section_trash(trash_source), active_page_target)[0],
+        "removed_cards": list_removed_items_for_page(load_section_trash(trash_source), active_page_target)[1],
     }
 
 
@@ -3698,7 +4294,26 @@ async def list_preview_project_files(
     }
 
     files_list = []
-    if os.path.isdir(preview_dir):
+    if (template.download_assets or {}).get("_draft_revision"):
+        from app.services.editor_drafts import read_files
+        draft_files = await read_files(db, template)
+        for rel_raw, raw_bytes in draft_files.items():
+            rel_path = rel_raw.replace("\\", "/").lstrip("/")
+            parts = rel_path.lower().split("/")
+            if any(p in ignored_dirs or p.startswith(".") for p in parts[:-1]) or rel_path.rsplit("/", 1)[-1].startswith("."):
+                continue
+            fname = rel_path.rsplit("/", 1)[-1]
+            ext = os.path.splitext(fname)[1].lower()
+            is_code = ext in code_exts
+            files_list.append({
+                "path": rel_path,
+                "name": fname,
+                "size": len(raw_bytes),
+                "extension": ext,
+                "is_code": is_code,
+                "language": code_exts.get(ext, "plaintext"),
+            })
+    elif os.path.isdir(preview_dir):
         for root, dirs, files in os.walk(preview_dir):
             dirs[:] = [d for d in dirs if d.lower() not in ignored_dirs and not d.startswith(".")]
             for f in files:
@@ -3781,13 +4396,25 @@ async def get_preview_file_content(
     file_path = os.path.join(preview_dir, clean_p)
 
     content = None
-    if os.path.isfile(file_path):
+    if (template.download_assets or {}).get("_draft_revision"):
+        from app.services.editor_drafts import read_files
+        draft_files = await read_files(db, template)
+        raw_match = draft_files.get(clean_p)
+        if raw_match is None:
+            raw_match = next(
+                (v for k, v in draft_files.items() if k.replace("\\", "/").lstrip("/").endswith("/" + clean_p)),
+                None,
+            )
+        if raw_match is not None:
+            content = raw_match.decode("utf-8", errors="replace")
+
+    if content is None and os.path.isfile(file_path):
         try:
             with open(file_path, "r", encoding="utf-8", errors="replace") as f:
                 content = f.read()
         except Exception as e:
             raise HTTPException(status_code=500, detail=f"Failed to read file: {e}")
-    else:
+    elif content is None:
         from app.core.local_project_manager import local_project_manager
         lp_dir = local_project_manager.get_local_project_dir(template.slug or template.id, version="latest")
         if lp_dir:
@@ -3831,122 +4458,34 @@ async def get_preview_file_content(
 
 
 @router.post("/live/{template_id}/file-save")
-async def save_preview_file(
-    template_id: str,
-    body: SaveFileRequest,
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db)
-):
-    """
-    Direct code saving endpoint:
-    Saves edited source code directly into the user draft project on disk,
-    updates the database zip archive, and refreshes the live preview.
-    0 tokens for auto-save, 1 token for explicit manual save.
-    """
-    from app.core.local_project_manager import _clean_rel_path, local_project_manager
-    clean_p = _clean_rel_path(body.path)
-    if not clean_p:
+async def save_preview_file(template_id: str, body: SaveFileRequest,
+    current_user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    from app.core.local_project_manager import _clean_rel_path
+    from app.services.editor_drafts import persist_changes
+    path = _clean_rel_path(body.path)
+    if not path:
         raise HTTPException(status_code=400, detail="Invalid or unsafe file path")
-
-    template_repo = TemplateRepository(db)
-    template = await template_repo.get_by_id(template_id)
-    if not template:
-        res = await db.execute(select(Template).where(Template.slug == template_id))
-        template = res.scalar_one_or_none()
+    template = await TemplateRepository(db).get_by_id_or_slug(template_id)
     if not template:
         raise HTTPException(status_code=404, detail="Template not found")
-
     template = await _editable_draft(db, current_user, template)
-    template_id = str(template.id)
-    # Enforce token limit (0 for auto-save, 2 for explicit normal save)
-    token_cost = 0 if body.is_auto_save else 2
-    remaining_tokens = await check_and_deduct_tokens(current_user, db, cost=token_cost, operation_name="code_edit")
-
-    preview_dir = os.path.join(tempfile.gettempdir(), "ai_site_studio", "live_previews", str(template.id))
-    file_disk_path = os.path.join(preview_dir, clean_p)
-
-    download_assets = template.download_assets or {}
-    zip_url = download_assets.get("zip")
-    archive_data = None
-    if zip_url:
-        match = re.search(r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})", str(zip_url))
-        if match:
-            archive_data = await _archive_bytes(db, uuid.UUID(match.group(1)))
-
-    def _sync_save_file_and_rebuild_zip() -> bytes:
-        os.makedirs(preview_dir, exist_ok=True)
-        os.makedirs(os.path.dirname(file_disk_path), exist_ok=True)
-        with open(file_disk_path, "w", encoding="utf-8") as f:
-            f.write(body.content)
-
+    changed = await persist_changes(db, template, {path: body.content},
+        instruction=f"Code editor: {path}", create_revision=not body.is_auto_save)
+    remaining = current_user.ai_credits
+    if changed:
+        remaining = await check_and_deduct_tokens(current_user, db, cost=0 if body.is_auto_save else 2, operation_name="code_edit", commit=False)
+    await commit_draft(db, template)
+    diagnostics = []
+    if changed:
+        from app.services.editor_drafts import read_files
+        from app.services.editor_diagnostics import collect_preview_diagnostics
         try:
-            patched = local_project_manager.patch_project_files(
-                template_id=template.id,
-                changed_files={clean_p: body.content},
-                instruction=f"Direct code editor update: {clean_p}",
-                slug=template.slug or "",
-                create_revision=not body.is_auto_save,
-            )
-            if patched is None:
-                local_project_manager.save_project_revision(
-                    template_id=template.id,
-                    files={clean_p: body.content},
-                    instruction=f"Direct code editor update: {clean_p}",
-                    slug=template.slug or "",
-                )
-        except Exception as e_lp:
-            logger.warning(f"Failed to save revision to local_project_manager: {e_lp}")
-
-        in_mem = io.BytesIO()
-        if archive_data:
-            with zipfile.ZipFile(io.BytesIO(archive_data), "r") as zin:
-                with zipfile.ZipFile(in_mem, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as zout:
-                    replaced_any = False
-                    for item in zin.infolist():
-                        norm_item = os.path.normpath(item.filename).replace("\\", "/")
-                        if norm_item == clean_p or norm_item.endswith("/" + clean_p):
-                            zout.writestr(item, body.content.encode("utf-8"))
-                            replaced_any = True
-                        else:
-                            raw_bytes = zin.read(item.filename)
-                            ext = os.path.splitext(norm_item.lower())[1]
-                            if ext in _COMPRESSED_MEDIA_EXTS:
-                                zout.writestr(item.filename, raw_bytes, compress_type=zipfile.ZIP_STORED)
-                            else:
-                                zout.writestr(item, raw_bytes)
-                    if not replaced_any:
-                        zout.writestr(clean_p, body.content.encode("utf-8"))
-        else:
-            with zipfile.ZipFile(in_mem, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as zout:
-                for root, _, files in os.walk(preview_dir):
-                    if any(d in root.replace("\\", "/").split("/") for d in ["node_modules", ".git", "dist", "build"]):
-                        continue
-                    for fname in files:
-                        fp = os.path.join(root, fname)
-                        rel_zip = os.path.relpath(fp, preview_dir).replace("\\", "/")
-                        zout.write(fp, rel_zip)
-
-        for b_dir in ["dist", "build", ".output", "out"]:
-            b_p = os.path.join(preview_dir, b_dir)
-            if os.path.exists(b_p):
-                shutil.rmtree(b_p, ignore_errors=True)
-        return in_mem.getvalue()
-
-    try:
-        new_zip_bytes = await asyncio.to_thread(_sync_save_file_and_rebuild_zip)
-        await _save_private_archive(db, template, new_zip_bytes)
-        await db.commit()
-    except Exception as e_zip:
-        await db.rollback()
-        raise HTTPException(status_code=500, detail="Could not save the edited source.") from e_zip
-
-    return {
-        "status": "success",
-        "message": f"Successfully saved {clean_p} to your draft codebase.",
-        "path": clean_p,
-        "template_id": str(template.id),
-        "ai_credits": remaining_tokens
-    }
+            diagnostics = collect_preview_diagnostics(await read_files(db, template))
+        except Exception:
+            diagnostics = []
+    return {"status": "success" if changed else "noop", "saved_changes": bool(changed), "updated_files": changed,
+        "message": f"Saved {path}. Build verification required." if changed else "No source bytes changed.",
+        "diagnostics": diagnostics, "path": path, "build_verified": False, "template_id": str(template.id), "ai_credits": remaining}
 
 
 _COMPRESSED_MEDIA_EXTS = {
@@ -3955,21 +4494,42 @@ _COMPRESSED_MEDIA_EXTS = {
 }
 
 
-def _read_editable_files_from_zip(zip_data: bytes) -> tuple[dict[str, str], bool]:
+def _read_editable_files_from_zip(
+    zip_data: bytes,
+    *,
+    include_backend_and_data: bool = False,
+) -> tuple[dict[str, str], bool]:
     """Read editable source files from a ZIP archive and report whether build dirs exist."""
     import io
     import zipfile
+    from app.services.editor_safety import BACKEND_DATA_SUFFIXES, LOCKFILE_NAMES, SOURCE_SUFFIXES
 
     files_dict: dict[str, str] = {}
     has_build_dirs = False
-    code_suffixes = (".html", ".htm", ".jsx", ".js", ".css", ".tsx", ".ts", ".vue", ".svelte")
+    skip_dirs = {"dist", "build", "out", "node_modules", ".output", ".git", ".venv", "venv", "__pycache__", "target", "vendor", ".studio_trash"}
     with zipfile.ZipFile(io.BytesIO(zip_data), "r") as z_in:
-        for name in z_in.namelist():
-            is_build = any(d in name.replace("\\", "/").split("/") for d in ["dist", "build", "out", "node_modules", ".output"])
+        for info in z_in.infolist():
+            if info.is_dir():
+                continue
+            name = info.filename
+            norm = name.replace("\\", "/")
+            parts = norm.split("/")
+            is_build = any(d in {"dist", "build", "out", "node_modules", ".output"} for d in parts[:-1])
             if is_build:
                 has_build_dirs = True
                 continue
-            if name.endswith(code_suffixes):
+            if any(d.lower() in skip_dirs for d in parts[:-1]):
+                continue
+            base_low = parts[-1].lower()
+            is_frontend = base_low.endswith(SOURCE_SUFFIXES)
+            is_env_file = base_low == ".env" or base_low.startswith(".env.")
+            is_backend_data = (
+                include_backend_and_data
+                and base_low not in LOCKFILE_NAMES
+                and (base_low.endswith(BACKEND_DATA_SUFFIXES) or is_env_file)
+                and info.file_size <= 1024 * 1024
+            )
+            if is_frontend or is_backend_data:
                 try:
                     files_dict[name] = z_in.read(name).decode("utf-8", errors="ignore")
                 except Exception:
@@ -3982,11 +4542,14 @@ def _rebuild_zip_bytes_fast(
     files_dict: dict[str, str],
     updated_filenames: set[str],
     strip_build_dirs: bool = True,
+    delete_filenames: Optional[set[str]] = None,
 ) -> bytes:
-    """Rebuild ZIP quickly: deflate level 1 for code/text and store untouched compressed media."""
+    """Rebuild ZIP quickly: deflate level 1 for code/text, write new entries, omit deleted ones."""
     import io
     import zipfile
 
+    skip_set = {p.replace("\\", "/").lstrip("/") for p in (delete_filenames or set())}
+    written_norm: set[str] = set()
     new_zip_buffer = io.BytesIO()
     with zipfile.ZipFile(io.BytesIO(zip_data), "r") as z_in:
         with zipfile.ZipFile(new_zip_buffer, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as z_out:
@@ -3994,10 +4557,14 @@ def _rebuild_zip_bytes_fast(
                 if item.is_dir():
                     continue
                 norm_f = item.filename.replace("\\", "/").strip("/").lower()
+                rel_clean = item.filename.replace("\\", "/").lstrip("/")
+                if rel_clean in skip_set:
+                    continue
                 if strip_build_dirs:
                     f_parts = norm_f.split("/")
                     if any(p in ("dist", "build", ".output", "out") for p in f_parts[:-1]) or norm_f in ("dist", "build", ".output", "out"):
                         continue
+                written_norm.add(rel_clean)
                 if item.filename in updated_filenames and item.filename in files_dict:
                     z_out.writestr(item, files_dict[item.filename].encode("utf-8"))
                 else:
@@ -4007,6 +4574,13 @@ def _rebuild_zip_bytes_fast(
                         z_out.writestr(item.filename, content, compress_type=zipfile.ZIP_STORED)
                     else:
                         z_out.writestr(item, content)
+            # Persist newly created files (e.g. .studio_trash/removed_sections.json)
+            for new_name in updated_filenames:
+                rel_new = new_name.replace("\\", "/").lstrip("/")
+                if rel_new in skip_set or rel_new in written_norm or new_name not in files_dict:
+                    continue
+                z_out.writestr(rel_new, files_dict[new_name].encode("utf-8"))
+                written_norm.add(rel_new)
     return new_zip_buffer.getvalue()
 
 
@@ -4064,6 +4638,8 @@ def _sync_edited_preview_dir_fast(
         if u_name not in files_dict:
             continue
         norm_rel = u_name.replace("\\", "/").lstrip("/")
+        if norm_rel.startswith(".studio_trash/"):
+            continue
         target_disk_path = _safe_contained_file(root_resolved, norm_rel)
         # serve_live_preview flattens a single wrapper directory on disk (e.g. site/about.html -> about.html).
         # If the flattened path already exists on disk while the prefixed folder does not, patch the flattened file.
@@ -4139,6 +4715,88 @@ _manual_save_slots = asyncio.Semaphore(1)
 _save_logger = logging.getLogger("app.editor_save")
 
 
+async def _edit_anchored_nodes(template_id, request, current_user, db):
+    from app.services.editor_drafts import read_files, persist_changes, TEXT
+    from app.services.editor_nodes import apply_node_edit, apply_node_style_to_files, source_nodes
+    from app.services.editor_diagnostics import collect_preview_diagnostics
+    from app.services.shared_shell import NAVBAR_PARTIAL_PATH, FOOTER_PARTIAL_PATH
+    raw_tid = (template_id or "").partition("~")[0].strip()
+    template = await TemplateRepository(db).get_by_id_or_slug(raw_tid)
+    if not template:
+        raise HTTPException(status_code=404, detail="Template not found")
+    template = await _editable_draft(db, current_user, template)
+    files = await read_files(db, template)
+    text_files = {k: v.decode("utf-8", errors="replace") for k, v in files.items() if k.endswith(TEXT)}
+    changes = {}
+    shell_sync_pages: list[tuple[str, bool, bool]] = []
+    try:
+        for edit in request.node_edits:
+            raw_name = str(edit.get("file", "")).replace("\\", "/").lstrip("/")
+            name = raw_name if raw_name in files else next(
+                (k for k in files if k.replace("\\", "/").endswith("/" + raw_name)),
+                "",
+            )
+            if not name or name not in files or not name.endswith((".html", ".htm", ".jsx", ".tsx")):
+                raise ValueError("The selected source file is unavailable")
+            source = changes.get(name, files[name].decode("utf-8"))
+            target_node = next((n for n in source_nodes(source, name) if n["id"] == edit.get("node_id")), None)
+            if edit.get("operation") == "style":
+                merged_view = {**text_files, **{k: v for k, v in changes.items() if isinstance(v, str)}}
+                style_changes, _ = apply_node_style_to_files(merged_view, name, edit)
+                changes.update(style_changes)
+                text_files.update(style_changes)
+            else:
+                updated_src = apply_node_edit(source, name, edit)
+                changes[name] = updated_src
+                text_files[name] = updated_src
+            if name.endswith((".html", ".htm")) and target_node is not None:
+                path_low = target_node.get("path", "").lower()
+                sec_low = (target_node.get("section_id") or "").lower()
+                in_hdr = sec_low in ("navbar", "header") or "/header[" in path_low or "/nav[" in path_low
+                in_ftr = sec_low == "footer" or "/footer[" in path_low
+                if in_hdr or in_ftr:
+                    shell_sync_pages.append((name, in_hdr, in_ftr))
+
+        if shell_sync_pages:
+            text_files.update({k: v for k, v in changes.items() if isinstance(v, str)})
+            for primary_name, sync_hdr, sync_ftr in shell_sync_pages:
+                synced_siblings = _sync_header_footer_to_sibling_pages(
+                    primary_page=primary_name,
+                    files_dict=text_files,
+                    sync_header=sync_hdr,
+                    sync_footer=sync_ftr,
+                )
+                for sp in synced_siblings:
+                    if sp in text_files:
+                        changes[sp] = text_files[sp]
+                # Keep standalone shared partials aligned with header/footer node edits when present
+                primary_html = text_files.get(primary_name, "")
+                if sync_hdr:
+                    hdr_m = re.search(r"(<header\b[^>]*>[\s\S]*?</header>)", primary_html, re.I)
+                    if hdr_m and any(k.endswith(NAVBAR_PARTIAL_PATH) or k == NAVBAR_PARTIAL_PATH for k in files):
+                        p_key = next(k for k in files if k == NAVBAR_PARTIAL_PATH or k.endswith("/" + NAVBAR_PARTIAL_PATH))
+                        changes[p_key] = hdr_m.group(1)
+                if sync_ftr:
+                    ftr_m = re.search(r"(<footer\b[^>]*>[\s\S]*?</footer>)", primary_html, re.I)
+                    if ftr_m and any(k.endswith(FOOTER_PARTIAL_PATH) or k == FOOTER_PARTIAL_PATH for k in files):
+                        p_key = next(k for k in files if k == FOOTER_PARTIAL_PATH or k.endswith("/" + FOOTER_PARTIAL_PATH))
+                        changes[p_key] = ftr_m.group(1)
+
+        updated = await persist_changes(db, template, changes, instruction="Canvas node edit", create_revision=not request.is_auto_save)
+        remaining = current_user.ai_credits
+        if updated:
+            remaining = await check_and_deduct_tokens(current_user, db, cost=0 if request.is_auto_save else 2, operation_name="manual_edit", commit=False)
+        await commit_draft(db, template)
+    except ValueError as exc:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    diagnostics = collect_preview_diagnostics({**files, **{k: v.encode("utf-8") if isinstance(v, str) else v for k, v in changes.items()}})
+    return {"status": "success" if updated else "noop", "template_id": str(template.id),
+            "updated_files": updated, "saved_changes": bool(updated), "build_verified": False,
+            "diagnostics": diagnostics, "ai_credits": remaining,
+            "message": "Saved selected node." if updated else "No source bytes changed."}
+
+
 @router.post("/live/{template_id}/edit-manual")
 async def edit_live_preview_manual(
     template_id: str,
@@ -4156,7 +4814,10 @@ async def edit_live_preview_manual(
     started = time.monotonic()
     _save_logger.info("Editor save started template=%s autosave=%s", template_id, request.is_auto_save)
     try:
-        result = await _edit_live_preview_manual(template_id, request, raw_request, current_user, db)
+        if request.node_edits is not None:
+            result = await _edit_anchored_nodes(template_id, request, current_user, db)
+        else:
+            result = await _edit_live_preview_manual(template_id, request, raw_request, current_user, db)
         _save_logger.info("Editor save completed template=%s duration_ms=%.0f",
                           template_id, (time.monotonic() - started) * 1000)
         return result
@@ -4191,7 +4852,7 @@ async def _edit_live_preview_manual(
     template_id = str(template.id)
     # Enforce token limit: 0 tokens deducted for debounced background auto-save, 2 credits for explicit normal save
     token_cost = 0 if request.is_auto_save else 2
-    remaining_tokens = await check_and_deduct_tokens(current_user, db, cost=token_cost, operation_name="manual_edit")
+    remaining_tokens = await check_and_deduct_tokens(current_user, db, cost=token_cost, operation_name="manual_edit", commit=False)
 
     download_assets = template.download_assets or {}
     zip_url = download_assets.get("zip")
@@ -4227,8 +4888,16 @@ async def _edit_live_preview_manual(
     except ValueError as exc:
         raise HTTPException(status_code=413, detail=str(exc)) from exc
     
-    # 1. Read all editable files in the ZIP (HTML, JS, JSX, CSS) off the event loop
-    files_dict, has_build_dirs = await asyncio.to_thread(_read_editable_files_from_zip, zip_data)
+    # 1. Read all editable files in the ZIP (HTML, JS/TS/JSX/TSX, CSS, JSON, backend code & configs) off the event loop
+    files_dict, has_build_dirs = await asyncio.to_thread(
+        _read_editable_files_from_zip,
+        zip_data,
+        include_backend_and_data=True,
+    )
+    from app.services.editor_drafts import read_files, TEXT
+    draft_files = await read_files(db, template)
+    files_dict.update({name: data.decode("utf-8", errors="replace") for name, data in draft_files.items()
+                       if name.endswith(TEXT) or name.endswith(".env")})
     original_files_snapshot = files_dict.copy()
 
     if not files_dict:
@@ -4246,32 +4915,77 @@ async def _edit_live_preview_manual(
         esc = esc.replace(r"\-", r"(?:&ndash;|&mdash;|&#8211;|&#8212;|[-–—])")
         return esc
 
-    from app.services.editor_safety import replace_editor_text
+    from app.services.editor_safety import (
+        BACKEND_DATA_SUFFIXES,
+        SOURCE_SUFFIXES,
+        is_email_like,
+        is_phone_like,
+        replace_editor_text,
+        replace_email_in_code,
+        replace_key_text_in_code,
+        replace_phone_in_code,
+    )
     smart_replace_in_code = replace_editor_text
 
     target_page_lower = os.path.basename(request.page).lower() if request.page else ""
+    _backend_code_exts = (".py", ".php", ".rb", ".java", ".kt", ".rs", ".go", ".cs")
 
-    def apply_smart_replace(old_val: str, new_val: str, *, replace_all: bool = False) -> bool:
-        if not old_val or not new_val or str(old_val).strip() == str(new_val).strip():
+    def _is_frontend_file(fname: str) -> bool:
+        return os.path.basename(fname.replace("\\", "/")).lower().endswith(SOURCE_SUFFIXES)
+
+    def _file_sort_priority(fname: str) -> int:
+        base_low = os.path.basename(fname.replace("\\", "/")).lower()
+        if target_page_lower and (base_low == target_page_lower or os.path.splitext(base_low)[0] == os.path.splitext(target_page_lower)[0]):
+            return 0
+        if base_low.endswith((".html", ".htm", ".jsx", ".tsx", ".vue", ".svelte")):
+            return 1
+        if base_low.endswith((".js", ".ts", ".mjs", ".cjs", ".css", ".json")):
+            return 2
+        if base_low.endswith(BACKEND_DATA_SUFFIXES) or base_low == ".env" or base_low.startswith(".env."):
+            return 3
+        return 4
+
+    def apply_smart_replace(
+        old_val: str,
+        new_val: str,
+        *,
+        replace_all: bool = False,
+        include_backend: Optional[bool] = None,
+        skip_html: bool = False,
+        word_boundary_in_backend: bool = False,
+        allow_empty: bool = False,
+    ) -> bool:
+        if not old_val or new_val is None:
             return False
         ov = str(old_val).strip()
         nv = str(new_val).strip()
-        # Sort files so target page is modified first
-        sorted_fnames = sorted(
-            files_dict.keys(),
-            key=lambda fn: 0 if (target_page_lower and (os.path.basename(fn).lower() == target_page_lower or os.path.splitext(os.path.basename(fn))[0].lower() == os.path.splitext(target_page_lower)[0])) else 1
-        )
+        if not ov or ov == nv or (not nv and not allow_empty):
+            return False
+        allow_backend = replace_all if include_backend is None else include_backend
+        sorted_fnames = sorted(files_dict.keys(), key=_file_sort_priority)
         any_replaced = False
+        _skip_license_docs = {"watermark-license.html", "commercial-license.html", "license.html"}
         for fname in sorted_fnames:
+            base_low = os.path.basename(fname.replace("\\", "/")).lower()
+            if base_low in _skip_license_docs:
+                continue
+            if skip_html and base_low.endswith((".html", ".htm")):
+                continue
+            is_fe = _is_frontend_file(fname)
+            if not allow_backend and not is_fe:
+                continue
             code = files_dict[fname]
             if replace_all:
-                # Single-pass safe replacement so "Nova" -> "Nova Tech" never loops infinitely.
-                updated_code, n_hits = re.subn(re.escape(ov), lambda _m: nv, code)
+                use_wb = word_boundary_in_backend and base_low.endswith(_backend_code_exts)
+                if use_wb or (not is_fe and len(ov) <= 12):
+                    updated_code, n_hits = replace_key_text_in_code(code, ov, nv, word_boundary=True)
+                else:
+                    updated_code, n_hits = re.subn(re.escape(ov), lambda _m: nv, code)
                 if n_hits > 0 and updated_code != code:
                     files_dict[fname] = updated_code
                     updated_filenames.add(fname)
                     any_replaced = True
-                else:
+                elif is_fe:
                     updated_code2, replaced = smart_replace_in_code(code, ov, nv)
                     if replaced:
                         files_dict[fname] = updated_code2
@@ -4285,6 +4999,28 @@ async def _edit_live_preview_manual(
                     any_replaced = True
         return any_replaced
 
+    def apply_phone_everywhere(old_phone: str, new_phone: str) -> bool:
+        any_hit = False
+        for fname in sorted(files_dict.keys(), key=_file_sort_priority):
+            code = files_dict[fname]
+            updated_code, n_hits = replace_phone_in_code(code, old_phone, new_phone)
+            if n_hits > 0 and updated_code != code:
+                files_dict[fname] = updated_code
+                updated_filenames.add(fname)
+                any_hit = True
+        return any_hit
+
+    def apply_email_everywhere(old_email: str, new_email: str) -> bool:
+        any_hit = False
+        for fname in sorted(files_dict.keys(), key=_file_sort_priority):
+            code = files_dict[fname]
+            updated_code, n_hits = replace_email_in_code(code, old_email, new_email)
+            if n_hits > 0 and updated_code != code:
+                files_dict[fname] = updated_code
+                updated_filenames.add(fname)
+                any_hit = True
+        return any_hit
+
     # 2. Fast, Guaranteed Direct Deterministic Replacements across all files
     try:
         extracted = await get_live_preview_extracted_data(template_id, page=request.page, db=db, current_user=current_user)
@@ -4297,9 +5033,21 @@ async def _edit_live_preview_manual(
     orig_sections = extracted.get("sections", {})
 
     from app.services.shared_shell import (
+        TRASH_MANIFEST_PATH,
         apply_shared_shell_edits_and_sync,
+        dump_section_trash,
         is_shared_shell_partial_path,
+        list_removed_items_for_page,
+        load_section_trash,
+        remove_cards_from_html_files,
+        remove_sections_from_html_files,
     )
+
+    deleted_sec_list = [str(s).strip() for s in (request.deleted_sections or []) if str(s or "").strip()]
+    deleted_sec_set = {s.lower() for s in deleted_sec_list}
+    deleted_cards_list = [c for c in (request.deleted_cards or []) if isinstance(c, dict)]
+    trash_store = load_section_trash(draft_files)
+    trash_delete_set: set[str] = set()
 
     def _run_deterministic_replacements() -> None:
         # (0) Shared-shell DOM editing & deterministic cross-page propagation
@@ -4308,17 +5056,19 @@ async def _edit_live_preview_manual(
         page_edits_map = request.page_edits if isinstance(request.page_edits, dict) else {}
         shell_updated, shell_handled = apply_shared_shell_edits_and_sync(
             files_dict,
-            business_name=request.business_name,
-            navbar_edits=page_edits_map.get("navbar"),
-            footer_edits=page_edits_map.get("footer"),
+            business_name=None if "navbar" in deleted_sec_set else request.business_name,
+            navbar_edits=None if "navbar" in deleted_sec_set else page_edits_map.get("navbar"),
+            footer_edits=None if "footer" in deleted_sec_set else page_edits_map.get("footer"),
             contact_email=request.contact_email,
             contact_phone=request.contact_phone,
         )
         updated_filenames.update(shell_updated)
 
-        # (a) Business Name Replacement across all case variations (skip when shared shell already updated brand cleanly)
-        if request.business_name and "brandName" not in shell_handled:
+        # (a) Business Name Replacement across all case variations & backend/JS configs
+        # When shared shell already edited HTML navbar/footer, still sync non-HTML JS/JSON/backend files.
+        if request.business_name:
             new_bname = request.business_name.strip()
+            brand_skip_html = "brandName" in shell_handled
             names_to_replace = []
             if orig_brand and orig_brand.strip() and orig_brand.strip() != new_bname:
                 ob = orig_brand.strip()
@@ -4328,11 +5078,12 @@ async def _edit_live_preview_manual(
                     (ob.lower(), new_bname.lower()),
                     (ob.title(), new_bname.title()),
                 ])
-                parts = ob.split()
-                if len(parts) > 1:
-                    names_to_replace.append((ob.replace(" ", "<br>"), new_bname))
-                    names_to_replace.append((ob.upper().replace(" ", "<br>"), new_bname.upper()))
-            if template.title and template.title.strip() != new_bname and "(Customized)" not in template.title and not template.title.startswith("Customized "):
+                if not brand_skip_html:
+                    parts = ob.split()
+                    if len(parts) > 1:
+                        names_to_replace.append((ob.replace(" ", "<br>"), new_bname))
+                        names_to_replace.append((ob.upper().replace(" ", "<br>"), new_bname.upper()))
+            if not brand_skip_html and template.title and template.title.strip() != new_bname and "(Customized)" not in template.title and not template.title.startswith("Customized "):
                 tb = template.title.strip()
                 names_to_replace.extend([
                     (tb, new_bname),
@@ -4343,7 +5094,14 @@ async def _edit_live_preview_manual(
 
             for old_str, new_str in names_to_replace:
                 if len(old_str) > 1:
-                    apply_smart_replace(old_str, new_str, replace_all=True)
+                    apply_smart_replace(
+                        old_str,
+                        new_str,
+                        replace_all=True,
+                        include_backend=True,
+                        skip_html=brand_skip_html,
+                        word_boundary_in_backend=True,
+                    )
 
         # (b) Primary Theme Color Replacement — update CSS variables only (never blind-replace hex codes used by backgrounds/borders)
         if request.primary_color:
@@ -4362,94 +5120,157 @@ async def _edit_live_preview_manual(
                             files_dict[fname] = replaced_css
                             updated_filenames.add(fname)
 
-        # (c) Global Contact Email & Phone (update both mailto:/tel: hrefs and visible text together)
+        # (c) Global Contact Email, Phone/Mobile & Address sync across HTML, JS, JSON, URLs (tel:/sms:/wa.me/), and backend code
+        email_replacements: list[tuple[str, str]] = []
+        phone_replacements: list[tuple[str, str]] = []
+        address_replacements: list[tuple[str, str]] = []
+
+        def _collect_pair(bucket: list[tuple[str, str]], old_v: Any, new_v: Any) -> None:
+            o = str(old_v or "").strip()
+            n = str(new_v or "").strip()
+            if o and n and o != n and (o, n) not in bucket:
+                bucket.append((o, n))
+
+        brand_meta = extracted.get("brand") if isinstance(extracted.get("brand"), dict) else {}
         if request.contact_email:
-            new_email = request.contact_email.strip()
+            new_em = request.contact_email.strip()
+            _collect_pair(email_replacements, brand_meta.get("contact_email"), new_em)
             for s_data in orig_sections.values():
-                if isinstance(s_data, dict) and s_data.get("email"):
-                    old_email = s_data["email"].strip()
-                    if old_email and old_email != new_email:
-                        apply_smart_replace(old_email, new_email, replace_all=True)
+                if isinstance(s_data, dict):
+                    _collect_pair(email_replacements, s_data.get("email"), new_em)
 
         if request.contact_phone:
-            new_phone = request.contact_phone.strip()
+            new_ph = request.contact_phone.strip()
+            _collect_pair(phone_replacements, brand_meta.get("contact_phone"), new_ph)
             for s_data in orig_sections.values():
-                if isinstance(s_data, dict) and s_data.get("phone"):
-                    old_phone = s_data["phone"].strip()
-                    if old_phone and old_phone != new_phone:
-                        apply_smart_replace(old_phone, new_phone, replace_all=True)
+                if isinstance(s_data, dict):
+                    _collect_pair(phone_replacements, s_data.get("phone"), new_ph)
+
+        # Also harvest edited phone/email/address from every section (including baselines and inline text edits)
+        for p_name, p_data in page_edits_map.items():
+            if not isinstance(p_data, dict) or str(p_name).strip().lower() in deleted_sec_set:
+                continue
+            orig_s = orig_sections.get(p_name, {}) if isinstance(orig_sections.get(p_name), dict) else {}
+            base_s = p_data.get("_baseline") if isinstance(p_data.get("_baseline"), dict) else {}
+            if p_data.get("email"):
+                _collect_pair(email_replacements, orig_s.get("email"), p_data.get("email"))
+                _collect_pair(email_replacements, base_s.get("email"), p_data.get("email"))
+            if p_data.get("phone"):
+                _collect_pair(phone_replacements, orig_s.get("phone"), p_data.get("phone"))
+                _collect_pair(phone_replacements, base_s.get("phone"), p_data.get("phone"))
+            if p_data.get("address"):
+                _collect_pair(address_replacements, orig_s.get("address"), p_data.get("address"))
+                _collect_pair(address_replacements, base_s.get("address"), p_data.get("address"))
+            for item_key in ("textItems", "tagElements"):
+                for el_item in p_data.get(item_key, []) or []:
+                    if not isinstance(el_item, dict):
+                        continue
+                    old_t = str(el_item.get("originalText") or "").strip()
+                    new_t = str(el_item.get("text") or "").strip()
+                    if not old_t or not new_t or old_t == new_t:
+                        continue
+                    if is_phone_like(old_t) and is_phone_like(new_t):
+                        _collect_pair(phone_replacements, old_t, new_t)
+                    elif is_email_like(old_t) and is_email_like(new_t):
+                        _collect_pair(email_replacements, old_t, new_t)
+
+        for old_em, new_em in email_replacements:
+            apply_email_everywhere(old_em, new_em)
+            apply_smart_replace(old_em, new_em, replace_all=True, include_backend=True)
+
+        for old_ph, new_ph in phone_replacements:
+            apply_phone_everywhere(old_ph, new_ph)
+            apply_smart_replace(old_ph, new_ph, replace_all=True, include_backend=True)
+
+        for old_addr, new_addr in address_replacements:
+            if len(old_addr) >= 8:
+                apply_smart_replace(old_addr, new_addr, replace_all=True, include_backend=True)
 
         # (d) Section-by-Section Edits (Titles, Subtitles, Descriptions, CTAs, Cards, Tabs, Filters, Text Items)
-        def _replace_with_baseline(new_val: str, *old_candidates: str) -> None:
-            nv = (new_val or "").strip()
-            if not nv:
+        def _replace_with_baseline(new_val: str, *old_candidates: str, allow_empty: bool = False) -> None:
+            if new_val is None:
+                return
+            nv = str(new_val).strip()
+            if not nv and not allow_empty:
                 return
             seen_candidates: set[str] = set()
             for cand in old_candidates:
-                ov = (cand or "").strip()
+                ov = str(cand or "").strip()
                 if not ov or ov == nv or ov in seen_candidates:
                     continue
                 seen_candidates.add(ov)
-                if apply_smart_replace(ov, nv):
+                if apply_smart_replace(ov, nv, allow_empty=allow_empty):
                     return
 
         if request.page_edits and isinstance(request.page_edits, dict):
             for p_name, p_data in request.page_edits.items():
-                if not isinstance(p_data, dict):
+                if not isinstance(p_data, dict) or str(p_name).strip().lower() in deleted_sec_set:
                     continue
                 orig_s = orig_sections.get(p_name, {})
                 base_s = p_data.get("_baseline") if isinstance(p_data.get("_baseline"), dict) else {}
 
                 # Logo Monogram / Code
                 if not (p_name == "navbar" and "logoText" in shell_handled):
-                    new_logo = (p_data.get("logoText") or p_data.get("logo_text") or "").strip()
-                    _replace_with_baseline(
-                        new_logo,
-                        orig_s.get("logoText") or orig_s.get("logo_text") or extracted.get("brand", {}).get("logo_text") or "",
-                        base_s.get("logoText") or base_s.get("logo_text") or "",
-                    )
+                    if "logoText" in p_data or "logo_text" in p_data:
+                        new_logo = str(p_data.get("logoText") if "logoText" in p_data else p_data.get("logo_text") or "").strip()
+                        _replace_with_baseline(
+                            new_logo,
+                            orig_s.get("logoText") or orig_s.get("logo_text") or "",
+                            base_s.get("logoText") or base_s.get("logo_text") or "",
+                            allow_empty=True,
+                        )
 
                 # Title / Headline (skip navbar/footer brand fields already updated via shared-shell DOM)
                 if not ((p_name == "navbar" and "brandName" in shell_handled) or (p_name == "footer" and "footer_brandName" in shell_handled)):
-                    new_title = (p_data.get("title") or p_data.get("headline") or p_data.get("sectionTitle") or p_data.get("brandName") or "").strip()
-                    _replace_with_baseline(
-                        new_title,
-                        orig_s.get("title") or orig_s.get("headline") or orig_s.get("brandName") or "",
-                        base_s.get("title") or base_s.get("headline") or base_s.get("sectionTitle") or base_s.get("brandName") or "",
-                    )
+                    if any(k in p_data for k in ("title", "headline", "sectionTitle", "brandName")):
+                        new_title = str(p_data.get("headline") if "headline" in p_data else (p_data.get("title") if "title" in p_data else (p_data.get("sectionTitle") if "sectionTitle" in p_data else p_data.get("brandName"))) or "").strip()
+                        _replace_with_baseline(
+                            new_title,
+                            orig_s.get("title") or orig_s.get("headline") or orig_s.get("brandName") or "",
+                            base_s.get("title") or base_s.get("headline") or base_s.get("sectionTitle") or base_s.get("brandName") or "",
+                            allow_empty=True,
+                        )
 
                 # Badge Text
-                new_badge = (p_data.get("badgeText") or p_data.get("badge") or "").strip()
-                _replace_with_baseline(
-                    new_badge,
-                    orig_s.get("badgeText") or orig_s.get("badge") or "",
-                    base_s.get("badgeText") or base_s.get("badge") or "",
-                )
+                if "badgeText" in p_data or "badge" in p_data:
+                    new_badge = str(p_data.get("badgeText") if "badgeText" in p_data else p_data.get("badge") or "").strip()
+                    _replace_with_baseline(
+                        new_badge,
+                        orig_s.get("badgeText") or orig_s.get("badge") or "",
+                        base_s.get("badgeText") or base_s.get("badge") or "",
+                        allow_empty=True,
+                    )
 
                 # Subtitle / Subheadline
-                new_sub = (p_data.get("subtitle") or p_data.get("subheadline") or p_data.get("sectionSubtitle") or "").strip()
-                _replace_with_baseline(
-                    new_sub,
-                    orig_s.get("subtitle") or orig_s.get("subheadline") or "",
-                    base_s.get("subtitle") or base_s.get("subheadline") or base_s.get("sectionSubtitle") or "",
-                )
+                if any(k in p_data for k in ("subtitle", "subheadline", "sectionSubtitle")):
+                    new_sub = str(p_data.get("subheadline") if "subheadline" in p_data else (p_data.get("subtitle") if "subtitle" in p_data else p_data.get("sectionSubtitle")) or "").strip()
+                    _replace_with_baseline(
+                        new_sub,
+                        orig_s.get("subtitle") or orig_s.get("subheadline") or "",
+                        base_s.get("subtitle") or base_s.get("subheadline") or base_s.get("sectionSubtitle") or "",
+                        allow_empty=True,
+                    )
 
                 # Description / Story
-                new_desc = (p_data.get("description") or p_data.get("story") or "").strip()
-                _replace_with_baseline(
-                    new_desc,
-                    orig_s.get("description") or orig_s.get("story") or "",
-                    base_s.get("description") or base_s.get("story") or "",
-                )
+                if "description" in p_data or "story" in p_data:
+                    new_desc = str(p_data.get("description") if "description" in p_data else p_data.get("story") or "").strip()
+                    _replace_with_baseline(
+                        new_desc,
+                        orig_s.get("description") or orig_s.get("story") or "",
+                        base_s.get("description") or base_s.get("story") or "",
+                        allow_empty=True,
+                    )
 
                 # CTA Text / Primary CTA / Button Text
                 if not (p_name == "navbar" and "ctaText" in shell_handled):
-                    new_cta = (p_data.get("cta_text") or p_data.get("primaryCta") or p_data.get("buttonText") or "").strip()
-                    _replace_with_baseline(
-                        new_cta,
-                        orig_s.get("primaryCta") or orig_s.get("buttonText") or orig_s.get("ctaText") or "",
-                        base_s.get("cta_text") or base_s.get("primaryCta") or base_s.get("buttonText") or base_s.get("ctaText") or "",
-                    )
+                    if any(k in p_data for k in ("cta_text", "primaryCta", "buttonText")):
+                        new_cta = str(p_data.get("primaryCta") if "primaryCta" in p_data else (p_data.get("cta_text") if "cta_text" in p_data else p_data.get("buttonText")) or "").strip()
+                        _replace_with_baseline(
+                            new_cta,
+                            orig_s.get("primaryCta") or orig_s.get("buttonText") or orig_s.get("ctaText") or "",
+                            base_s.get("cta_text") or base_s.get("primaryCta") or base_s.get("buttonText") or base_s.get("ctaText") or "",
+                            allow_empty=True,
+                        )
 
                 # CTA Links
                 if not (p_name == "navbar" and "ctaLink" in shell_handled):
@@ -4461,12 +5282,14 @@ async def _edit_live_preview_manual(
                     )
 
                 # Secondary CTA
-                new_sec_cta = (p_data.get("secondaryCta") or "").strip()
-                _replace_with_baseline(
-                    new_sec_cta,
-                    orig_s.get("secondaryCta") or "",
-                    base_s.get("secondaryCta") or "",
-                )
+                if "secondaryCta" in p_data:
+                    new_sec_cta = str(p_data.get("secondaryCta") or "").strip()
+                    _replace_with_baseline(
+                        new_sec_cta,
+                        orig_s.get("secondaryCta") or "",
+                        base_s.get("secondaryCta") or "",
+                        allow_empty=True,
+                    )
 
                 new_sec_cta_link = (p_data.get("secondaryCtaLink") or "").strip()
                 _replace_with_baseline(
@@ -4517,7 +5340,13 @@ async def _edit_live_preview_manual(
                         if isinstance(o_card, dict) and isinstance(n_card, dict):
                             b_dict = b_card if isinstance(b_card, dict) else {}
                             for c_field in ("title", "desc", "tag", "stack", "link", "href", "url"):
-                                _replace_with_baseline(n_card.get(c_field), o_card.get(c_field), b_dict.get(c_field))
+                                if c_field in n_card:
+                                    _replace_with_baseline(
+                                        n_card.get(c_field),
+                                        o_card.get(c_field),
+                                        b_dict.get(c_field),
+                                        allow_empty=c_field in ("title", "desc", "tag", "stack"),
+                                    )
 
                     # Extra cards added by user beyond original count: replicate markup of the reference card
                     if len(new_cards) > len(old_cards) and len(old_cards) > 0:
@@ -4536,6 +5365,8 @@ async def _edit_live_preview_manual(
                                 continue
 
                             for fname, code in list(files_dict.items()):
+                                if not fname.lower().endswith((".html", ".htm", ".jsx", ".tsx", ".vue", ".svelte")):
+                                    continue
                                 anchor = ref_title if (ref_title and ref_title in code) else (ref_desc if (ref_desc and ref_desc in code) else None)
                                 if not anchor:
                                     continue
@@ -4583,14 +5414,15 @@ async def _edit_live_preview_manual(
                                         ref_desc = e_desc
                                         break
 
-                # Text Items
+                # Text Items (allow clearing to empty string "")
                 for ti in p_data.get("textItems", []):
-                    apply_smart_replace(ti.get("originalText"), ti.get("text"))
+                    if isinstance(ti, dict) and "text" in ti:
+                        apply_smart_replace(ti.get("originalText"), ti.get("text"), allow_empty=True)
 
-                # Tag & Class Elements text updates
+                # Tag & Class Elements text updates (allow clearing to empty string "")
                 for te in p_data.get("tagElements", []):
-                    if isinstance(te, dict):
-                        _replace_with_baseline(te.get("text"), te.get("originalText"))
+                    if isinstance(te, dict) and "text" in te:
+                        _replace_with_baseline(te.get("text"), te.get("originalText"), allow_empty=True)
 
                 # Direct top-level fields (e.g. card1_link, card1_title, ctaLink, primaryCtaLink)
                 _shell_skip_keys = set()
@@ -4609,13 +5441,19 @@ async def _edit_live_preview_manual(
                 for k, val in p_data.items():
                     if k in _shell_skip_keys or k == "_baseline":
                         continue
-                    if isinstance(val, str) and val.strip():
+                    if isinstance(val, str):
                         orig_val = orig_s.get(k)
                         if orig_val and isinstance(orig_val, str) and orig_val.strip() and orig_val != val:
+                            if val.strip():
+                                if k.lower() in ("phone", "contact_phone"):
+                                    apply_phone_everywhere(orig_val.strip(), val.strip())
+                                elif k.lower() in ("email", "contact_email"):
+                                    apply_email_everywhere(orig_val.strip(), val.strip())
                             apply_smart_replace(
                                 orig_val.strip(),
                                 val.strip(),
-                                replace_all=k.lower() in ("email", "phone", "contact_email", "contact_phone"),
+                                replace_all=bool(val.strip()) and k.lower() in ("email", "phone", "contact_email", "contact_phone", "address"),
+                                allow_empty=k.lower() not in ("themekey", "themecolor", "primarycolor", "secondarycolor"),
                             )
 
             # (e) Persist Custom Element Colors into HTML/CSS files (preserving untouched sections on partial auto-save)
@@ -4925,6 +5763,38 @@ async def _edit_live_preview_manual(
                         files_dict[fname] = updated_html
                         updated_filenames.add(fname)
 
+        # (f) Restorable Section & Card Deletions (navbar/footer sync across all pages; others scoped to active page)
+        trash_changed = False
+        if deleted_sec_list:
+            removed_sec_files = remove_sections_from_html_files(
+                files_dict,
+                deleted_sec_list,
+                active_page=request.page,
+                section_meta=orig_sections,
+                trash_store=trash_store,
+                section_names=request.section_names,
+            )
+            if removed_sec_files:
+                updated_filenames.update(removed_sec_files)
+                trash_changed = True
+        if deleted_cards_list:
+            removed_card_files = remove_cards_from_html_files(
+                files_dict,
+                deleted_cards_list,
+                active_page=request.page,
+                section_meta=orig_sections,
+                trash_store=trash_store,
+            )
+            if removed_card_files:
+                updated_filenames.update(removed_card_files)
+                trash_changed = True
+        if trash_changed:
+            if trash_store.get("sections") or trash_store.get("cards"):
+                files_dict[TRASH_MANIFEST_PATH] = dump_section_trash(trash_store)
+                updated_filenames.add(TRASH_MANIFEST_PATH)
+            else:
+                trash_delete_set.add(TRASH_MANIFEST_PATH)
+
     await asyncio.to_thread(_run_deterministic_replacements)
 
     # 3. AI Code Refactor (Step 2): Only invoked when user chooses "AI Save" (request.use_ai=True)
@@ -4950,9 +5820,12 @@ async def _edit_live_preview_manual(
         # Keep prompt + requested JSON output beneath the common 8k-token TPM tier.
         # One character is conservatively budgeted as ~4 tokens for source code.
         context_budget = 48_000
+        _ai_skip_docs = {"watermark-license.html", "commercial-license.html", "license.html"}
         for name, content in ordered_files:
             if context_budget <= 0:
                 break
+            if os.path.basename(name.replace("\\", "/")).lower() in _ai_skip_docs:
+                continue
             # Include complete files only; skipping a large generated bundle is safer than
             # handing the model a syntactically truncated component.
             block = f"\n--- FILE: {name} ---\n{content}\n"
@@ -5013,7 +5886,7 @@ Rules:
 1. Return a JSON list of search-and-replace blocks. Do NOT return the entire file content.
 2. The "find" string must match the target code exactly, including leading spaces and indentation.
 3. The "replace" string must contain the updated code to replace it.
-4. Replace all occurrences of old business names, descriptions, accent colors, and contact info in the code.
+4. Replace all occurrences of old business names, descriptions, accent colors, and contact info across HTML, JS/TS, JSON, URLs (`tel:`, `sms:`, `wa.me/`), `.env`, and backend code files.
 5. If the template is a single-page template (index.html), apply all page/section overrides to the corresponding sections inside index.html.
 6. If new items or cards were added that do not yet exist in the file, duplicate the previous item's surrounding HTML/JSX element markup, populate it with the new item's details, and insert it right after the previous item.
 
@@ -5040,7 +5913,7 @@ Here are the codebase files:
         if not deducted:
             raise HTTPException(status_code=402, detail=message)
         edit_allocation = dict(getattr(current_user, "_last_ai_credit_allocation", {}))
-        await db.commit()
+        await commit_draft(db, template)
 
         def clean_code_response(text: str, language: str) -> str:
             text = text.strip()
@@ -5059,9 +5932,9 @@ Here are the codebase files:
                 response_mime_type="application/json",
                 feature_name="template_code_editor",
                 preferred_provider="gemini",
-                provider_order_override=["gemini", "groq", "openrouter", "openai", "azure", "cline", "ollama"],
+                provider_order_override=["gemini", "groq", "cline"],
                 request_timeout_seconds=60.0,
-                max_local_model_attempts=1,
+                max_local_model_attempts=2,
             )
             chunks = robust_json_loads(clean_code_response(raw_code, "json"))
             if isinstance(chunks, list):
@@ -5069,22 +5942,30 @@ Here are the codebase files:
                     filename = chunk.get("filename")
                     find_str = chunk.get("find")
                     replace_str = chunk.get("replace")
-                    if not filename or find_str is None or replace_str is None:
+                    if not filename or find_str is None or replace_str is None or find_str == replace_str:
                         continue
                     matched_name = None
                     for name in files_dict:
+                        if os.path.basename(name.replace("\\", "/")).lower() in _ai_skip_docs:
+                            continue
                         if name == filename or name.endswith("/" + filename) or name.endswith("\\" + filename) or os.path.basename(name) == filename:
                             matched_name = name
                             break
                     if matched_name:
-                        if find_str in files_dict[matched_name]:
-                            files_dict[matched_name] = files_dict[matched_name].replace(find_str, replace_str)
-                            updated_filenames.add(matched_name)
+                        prev_content = files_dict[matched_name]
+                        if find_str in prev_content:
+                            next_content = prev_content.replace(find_str, replace_str)
+                            if next_content != prev_content:
+                                files_dict[matched_name] = next_content
+                                updated_filenames.add(matched_name)
                         else:
                             cleaned_find = find_str.strip()
-                            if cleaned_find and cleaned_find in files_dict[matched_name]:
-                                files_dict[matched_name] = files_dict[matched_name].replace(cleaned_find, replace_str.strip())
-                                updated_filenames.add(matched_name)
+                            cleaned_rep = replace_str.strip()
+                            if cleaned_find and cleaned_find != cleaned_rep and cleaned_find in prev_content:
+                                next_content = prev_content.replace(cleaned_find, cleaned_rep)
+                                if next_content != prev_content:
+                                    files_dict[matched_name] = next_content
+                                    updated_filenames.add(matched_name)
         except Exception as e_ai:
             await ent_svc.refund_ai_credits(
                 user=current_user,
@@ -5093,18 +5974,29 @@ Here are the codebase files:
                 allocation=edit_allocation,
                 metadata={"reason": "provider_or_response_failed"},
             )
-            await db.commit()
+            await commit_draft(db, template)
             logger.warning(f"AI edit refactor fallback notice: {e_ai}")
     else:
         logger.info("Manual edit direct save: use_ai=False - applied Step 1 fast direct replacements without invoking AI LLM.")
 
     def _finalize_updated_syntax() -> None:
-        # If no files updated by AI or direct text, update business name directly
+        # Remove no-op files before syntax repair so untouched docs never gain fake trailing newlines
+        for name in list(updated_filenames):
+            if name in original_files_snapshot and files_dict.get(name, "").rstrip() == original_files_snapshot[name].rstrip():
+                updated_filenames.discard(name)
+
+        # If no files updated by AI or direct text, update business name directly only where text actually matches
         if not updated_filenames and request.business_name:
-            for name in files_dict:
-                if name.endswith(".html") or name.endswith(".jsx") or name.endswith(".tsx"):
-                    files_dict[name] = files_dict[name].replace(template.title or "Port", request.business_name)
-                    updated_filenames.add(name)
+            old_t = template.title or ""
+            if old_t and old_t != request.business_name and "(Customized)" not in old_t:
+                for name in files_dict:
+                    if os.path.basename(name.replace("\\", "/")).lower() in {"watermark-license.html", "commercial-license.html", "license.html"}:
+                        continue
+                    if name.endswith(".html") or name.endswith(".jsx") or name.endswith(".tsx"):
+                        new_c = files_dict[name].replace(old_t, request.business_name)
+                        if new_c != files_dict[name]:
+                            files_dict[name] = new_c
+                            updated_filenames.add(name)
 
         # Pre-run verification on all updated code files to guarantee syntax & bracket integrity
         for name in list(updated_filenames):
@@ -5116,9 +6008,12 @@ Here are the codebase files:
                 except Exception:
                     pass
             elif name.endswith((".html", ".htm")):
+                # Never run full-document truncation repair on partial shell fragments
+                if is_shared_shell_partial_path(name):
+                    continue
                 try:
                     from app.services.ai_service import repair_truncated_html
-                    if name in files_dict:
+                    if name in files_dict and "</html>" not in files_dict[name].lower():
                         files_dict[name] = repair_truncated_html(files_dict[name])
                 except Exception:
                     pass
@@ -5139,85 +6034,16 @@ Here are the codebase files:
         template.title = new_title
 
     if updated_filenames or has_build_dirs:
-        # 4. Rebuild ZIP off the event loop (fast deflate level 1 + store untouched media)
-        new_zip_bytes = await asyncio.to_thread(
-            _rebuild_zip_bytes_fast,
-            zip_data,
-            files_dict,
-            updated_filenames,
-            True,
-        )
-
-        # 5. Save the updated ZIP back to the database as an isolated StoredFile (avoid stacking "customized_" > 255 chars)
-        raw_orig_fname = os.path.basename(str(stored_file.original_filename or "template.zip").strip()) or "template.zip"
-        clean_orig_fname = re.sub(r"^(?:customized_)+", "", raw_orig_fname) or "template.zip"
-        safe_orig_fname = f"customized_{clean_orig_fname}"
-        if len(safe_orig_fname) > 255:
-            stem, ext = os.path.splitext(safe_orig_fname)
-            safe_orig_fname = f"{stem[:max(1, 255 - len(ext))]}{ext}"[:255]
-        new_stored_file = StoredFile(
-            storage_key=f"templates/{template.id}/{uuid.uuid4().hex}/customized.zip",
-            original_filename=safe_orig_fname,
-            content_type=stored_file.content_type or "application/zip",
-            size=len(new_zip_bytes),
-            data=new_zip_bytes,
-        )
-        db.add(new_stored_file)
-        await db.flush()
-        template.download_assets = {
-            "zip": f"/api/v1/files/{new_stored_file.id}"
-        }
-
-        # Automatically update SVG snapshot thumbnail only on explicit user saves (skip during 1.5s auto-save)
-        if not request.is_auto_save:
-            try:
-                from app.services.screenshot_service import screenshot_service
-                cat_name = "Modern Website"
-                if hasattr(template, "category") and template.category:
-                    cat_name = template.category.name if hasattr(template.category, "name") else str(template.category)
-                thumb_url = await asyncio.to_thread(
-                    screenshot_service.save_thumbnail,
-                    template_id=str(template.id),
-                    title=template.title or "Custom Website",
-                    framework=template.framework or "HTML",
-                    category=cat_name,
-                )
-                template.thumbnail_url = thumb_url
-            except Exception as thumb_err:
-                logger.warning(f"Could not auto-generate thumbnail: {thumb_err}")
-
-        db.add(template)
-        await db.flush()
-
-        # 6. Incrementally patch ONLY changed files in preview_dir & local_project_manager concurrently off-thread
-        preview_dir = os.path.join(tempfile.gettempdir(), "ai_site_studio", "live_previews", str(template_id))
-        try:
-            await asyncio.gather(
-                asyncio.to_thread(
-                    _sync_edited_preview_dir_fast,
-                    preview_dir,
-                    new_zip_bytes,
-                    files_dict,
-                    updated_filenames,
-                ),
-                asyncio.to_thread(
-                    _sync_edited_local_project_fast,
-                    template.id,
-                    template.slug,
-                    new_zip_bytes,
-                    files_dict,
-                    updated_filenames,
-                    not request.is_auto_save,
-                ),
-            )
-        except Exception as save_err:
-            logger.warning(f"Could not synchronize edited files to disk: {save_err}")
+        from app.services.editor_drafts import persist_changes
+        await persist_changes(db, template,
+            {name: files_dict[name] for name in updated_filenames if name in files_dict},
+            deleted=trash_delete_set, instruction="Manual editor changes", create_revision=not request.is_auto_save)
     elif title_changed:
         db.add(template)
 
     # Commit session changes (credits, title, or new StoredFile)
     if updated_filenames or has_build_dirs or title_changed or token_cost > 0:
-        await db.commit()
+        await commit_draft(db, template)
 
     # 7. Invalidate template caches in Redis so fresh customized code is immediately served
     if updated_filenames or title_changed:
@@ -5229,6 +6055,7 @@ Here are the codebase files:
         except Exception:
             pass
     
+    rem_secs, rem_cards = list_removed_items_for_page(trash_store, request.page)
     return {
         "status": "success",
         "template_id": str(template_id),
@@ -5236,386 +6063,227 @@ Here are the codebase files:
         "thumbnail_url": template.thumbnail_url,
         "original_template_id": original_template_id,
         "ai_credits": remaining_tokens,
-        "updated_files": sorted(updated_filenames),
+        "updated_files": sorted(f for f in updated_filenames if not f.startswith(".studio_trash/")),
+        "build_verified": False,
         "saved_changes": bool(updated_filenames or title_changed or has_build_dirs),
+        "removed_sections": rem_secs,
+        "removed_cards": rem_cards,
+    }
+
+
+async def _persist_restored_draft_zip(
+    *,
+    db: AsyncSession,
+    template: Template,
+    stored_file: Any,
+    zip_data: bytes,
+    files_dict: dict[str, str],
+    updated_filenames: set[str],
+    trash_store: dict[str, Any],
+    active_page: Optional[str],
+    original_template_id: str,
+) -> dict[str, Any]:
+    """Save a section/card restoration back into the draft ZIP and refresh preview caches."""
+    from app.models.stored_file import StoredFile
+    from app.services.shared_shell import TRASH_MANIFEST_PATH, dump_section_trash, list_removed_items_for_page
+
+    trash_delete_set: set[str] = set()
+    if trash_store.get("sections") or trash_store.get("cards"):
+        files_dict[TRASH_MANIFEST_PATH] = dump_section_trash(trash_store)
+        updated_filenames.add(TRASH_MANIFEST_PATH)
+    else:
+        trash_delete_set.add(TRASH_MANIFEST_PATH)
+
+    from app.services.editor_drafts import persist_changes
+    await persist_changes(db, template,
+        {name: files_dict[name] for name in updated_filenames if name in files_dict},
+        deleted=trash_delete_set, instruction="Restore removed content")
+    await commit_draft(db, template)
+
+    try:
+        from app.core.redis import cache_delete
+        await cache_delete(f"template:{template.id}")
+        await cache_delete(f"template:{template.slug}")
+        await cache_delete(f"template:{original_template_id}")
+    except Exception:
+        pass
+
+    rem_secs, rem_cards = list_removed_items_for_page(trash_store, active_page)
+    return {
+        "updated_files": sorted(f for f in updated_filenames if not f.startswith(".studio_trash/")),
+        "removed_sections": rem_secs,
+        "removed_cards": rem_cards,
+    }
+
+
+@router.post("/live/{template_id}/restore-section")
+async def restore_live_preview_section(
+    template_id: str,
+    request: RestoreSectionRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Restore a previously deleted section (including shared navbar/footer) from draft trash."""
+    from app.core.storage import storage
+    from app.models.stored_file import StoredFile
+    from app.repositories.template_repo import TemplateRepository
+    from app.services.shared_shell import load_section_trash, restore_section_from_trash
+
+    template_repo = TemplateRepository(db)
+    template = await template_repo.get_by_id(template_id) or await template_repo.get_by_slug(template_id)
+    if not template:
+        raise HTTPException(status_code=404, detail="Template not found")
+    original_template_id = str(template.id)
+    template = await _editable_draft(db, current_user, template)
+
+    download_assets = template.download_assets or {}
+    zip_url = download_assets.get("zip")
+    match = re.search(r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})", str(zip_url or ""))
+    if not match:
+        raise HTTPException(status_code=400, detail="Template archive not found")
+    file_id = uuid.UUID(match.group(1))
+    stored_file = await db.get(StoredFile, file_id)
+    zip_data = stored_file.data if stored_file and stored_file.data else None
+    if not zip_data:
+        got = await storage.get_file(db, file_id)
+        if not got:
+            raise HTTPException(status_code=404, detail="Source template archive data not found")
+        zip_data = got[0]
+
+    from app.services.editor_drafts import read_files, TEXT
+    draft_files = await read_files(db, template)
+    files_dict = {name: data.decode("utf-8", errors="replace") for name, data in draft_files.items() if name.endswith(TEXT)}
+    trash_store = load_section_trash(draft_files)
+
+    updated_files, restored = restore_section_from_trash(
+        files_dict, trash_store, request.section_id, active_page=request.page
+    )
+    if not restored or not updated_files:
+        raise HTTPException(status_code=404, detail="Deleted section snapshot not found for restoration.")
+
+    saved = await _persist_restored_draft_zip(
+        db=db,
+        template=template,
+        stored_file=stored_file,
+        zip_data=zip_data,
+        files_dict=files_dict,
+        updated_filenames=updated_files,
+        trash_store=trash_store,
+        active_page=request.page,
+        original_template_id=original_template_id,
+    )
+    return {
+        "status": "success",
+        "template_id": str(template.id),
+        "restored": restored,
+        **saved,
+    }
+
+
+@router.post("/live/{template_id}/restore-card")
+async def restore_live_preview_card(
+    template_id: str,
+    request: RestoreCardRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Restore a previously deleted card item from draft trash."""
+    from app.core.storage import storage
+    from app.models.stored_file import StoredFile
+    from app.repositories.template_repo import TemplateRepository
+    from app.services.shared_shell import load_section_trash, restore_card_from_trash
+
+    template_repo = TemplateRepository(db)
+    template = await template_repo.get_by_id(template_id) or await template_repo.get_by_slug(template_id)
+    if not template:
+        raise HTTPException(status_code=404, detail="Template not found")
+    original_template_id = str(template.id)
+    template = await _editable_draft(db, current_user, template)
+
+    download_assets = template.download_assets or {}
+    zip_url = download_assets.get("zip")
+    match = re.search(r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})", str(zip_url or ""))
+    if not match:
+        raise HTTPException(status_code=400, detail="Template archive not found")
+    file_id = uuid.UUID(match.group(1))
+    stored_file = await db.get(StoredFile, file_id)
+    zip_data = stored_file.data if stored_file and stored_file.data else None
+    if not zip_data:
+        got = await storage.get_file(db, file_id)
+        if not got:
+            raise HTTPException(status_code=404, detail="Source template archive data not found")
+        zip_data = got[0]
+
+    from app.services.editor_drafts import read_files, TEXT
+    draft_files = await read_files(db, template)
+    files_dict = {name: data.decode("utf-8", errors="replace") for name, data in draft_files.items() if name.endswith(TEXT)}
+    trash_store = load_section_trash(draft_files)
+
+    updated_files, restored = restore_card_from_trash(
+        files_dict, trash_store, request.card_id, active_page=request.page
+    )
+    if not restored or not updated_files:
+        raise HTTPException(status_code=404, detail="Deleted item snapshot not found for restoration.")
+
+    saved = await _persist_restored_draft_zip(
+        db=db,
+        template=template,
+        stored_file=stored_file,
+        zip_data=zip_data,
+        files_dict=files_dict,
+        updated_filenames=updated_files,
+        trash_store=trash_store,
+        active_page=request.page,
+        original_template_id=original_template_id,
+    )
+    return {
+        "status": "success",
+        "template_id": str(template.id),
+        "restored": restored,
+        **saved,
     }
 
 
 
 
 class ApplyThemeColorRequest(BaseModel):
-    primary_color: str = Field(min_length=3, max_length=30)
+    primary_color: Optional[str] = None
     secondary_color: Optional[str] = None
     section_id: Optional[str] = None
+    tokens: Optional[Dict[str, str]] = None
 
 
 @router.post("/live/{template_id}/apply-theme-color")
-async def apply_live_preview_theme_color(
-    template_id: str,
-    request: ApplyThemeColorRequest,
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db)
-):
-    """
-    Applies theme color changes directly into the website code (CSS variables, stylesheets, and HTML meta tags)
-    both on local disk (latest/ & revisions/) and in the stored template zip file.
-    """
-    import os
-    import re
-    import io
-    import json
-    import zipfile
-    import uuid
-    import tempfile
-    import shutil
-    from pathlib import Path
-    from app.repositories.template_repo import TemplateRepository
-    from app.core.local_project_manager import local_project_manager
-    from app.core.storage import storage
-    from app.models.stored_file import StoredFile
-
-    template_repo = TemplateRepository(db)
-    template = await template_repo.get_by_id(template_id)
-    if not template:
-        template = await template_repo.get_by_slug(template_id)
-
+async def apply_live_preview_theme_color(template_id: str, request: ApplyThemeColorRequest,
+    current_user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    from app.services.editor_drafts import read_files, persist_changes, TEXT
+    from app.services.editor_theme import apply_theme_tokens
+    template = await TemplateRepository(db).get_by_id_or_slug(template_id)
     if not template:
         raise HTTPException(status_code=404, detail="Template not found")
-    original_id = template.id
     template = await _editable_draft(db, current_user, template)
-    template_id = str(template.id)
-    local_dir = local_project_manager.get_local_project_dir(template_id, version="latest")
-    if not local_dir and template.slug:
-        local_dir = local_project_manager.get_local_project_dir(template.slug, version="latest")
-    remaining_tokens = await check_and_deduct_tokens(current_user, db, cost=0, operation_name="apply_theme_color")
-
-    new_color = request.primary_color.strip()
-    clean_hex = new_color.lstrip("#")
-    if len(clean_hex) == 3:
-        clean_hex = "".join([c * 2 for c in clean_hex])
-    if len(clean_hex) != 6:
-        clean_hex = "4f46e5"
-
-    hex_formatted = f"#{clean_hex.upper()}"
+    tokens = dict(request.tokens or {})
+    if request.primary_color:
+        tokens.setdefault("--btn-primary-bg", request.primary_color)
+        tokens.setdefault("--accent", request.primary_color)
+    if request.secondary_color:
+        tokens.setdefault("--btn-secondary-bg", request.secondary_color)
+    if not tokens:
+        raise HTTPException(status_code=422, detail="Choose a theme color role")
+    files = await read_files(db, template)
+    text_files = {p: c.decode("utf-8", errors="replace") for p, c in files.items() if p.endswith(TEXT)}
     try:
-        r = int(clean_hex[0:2], 16)
-        g = int(clean_hex[2:4], 16)
-        b = int(clean_hex[4:6], 16)
-    except Exception:
-        r, g, b = 79, 70, 229
-
-    r_hover = max(0, int(r * 0.82))
-    g_hover = max(0, int(g * 0.82))
-    b_hover = max(0, int(b * 0.82))
-    hover_hex = f"#{r_hover:02x}{g_hover:02x}{b_hover:02x}".upper()
-    border_subtle = f"rgba({r}, {g}, {b}, 0.25)"
-
-    luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0
-    # Never hijack the entire website's background into dark mode when picking a dark primary color.
-    # Primary color strictly updates primary buttons, shared CTA, brand mark, and primary accents.
-    btn_bg_color = hex_formatted
-    btn_hover_color = hover_hex
-    btn_text_color = "#0F172A" if luminance > 0.65 else "#FFFFFF"
-    btn_grad_css = f"linear-gradient(135deg, {hex_formatted} 0%, {hover_hex} 100%)"
-    btn_grad_rev_css = f"linear-gradient(135deg, {hover_hex} 0%, {hex_formatted} 100%)"
-
-    is_new_clone = original_id != template.id
-    updated_files = []
-
-    # Universal override block scoped strictly to primary/CTA tokens (never overwrites page backgrounds or secondary/outline buttons)
-    override_rule = (
-        f"/* [STUDIO_APPLIED_THEME_COLOR] */\n"
-        f":root, :root[data-theme='light'], :root[data-theme='dark'], html, body {{\n"
-        f"  --c-primary: {hex_formatted} !important;\n"
-        f"  --c-primary-hover: {hover_hex} !important;\n"
-        f"  --color-primary: {hex_formatted} !important;\n"
-        f"  --color-primary-dark: {hover_hex} !important;\n"
-        f"  --color-primary-hover: {hover_hex} !important;\n"
-        f"  --primary: {hex_formatted} !important;\n"
-        f"  --primary-color: {hex_formatted} !important;\n"
-        f"  --primary-hover: {hover_hex} !important;\n"
-        f"  --primary-dark: {hover_hex} !important;\n"
-        f"  --theme-color: {hex_formatted} !important;\n"
-        f"  --cta-bg: {hex_formatted} !important;\n"
-        f"  --ss-cta-bg: {hex_formatted} !important;\n"
-        f"  --ss-cta-hover-bg: {hover_hex} !important;\n"
-        f"  --ss-cta-fg: {btn_text_color} !important;\n"
-        f"  --ss-cta-hover-fg: {btn_text_color} !important;\n"
-        f"  --ss-brand-badge-bg: {hex_formatted} !important;\n"
-        f"  --ss-brand-badge-fg: {btn_text_color} !important;\n"
-        f"  --ss-header-accent: {hex_formatted} !important;\n"
-        f"  --ss-footer-accent: {hex_formatted} !important;\n"
-        f"  --glow-blue: rgba({r}, {g}, {b}, 0.25) !important;\n"
-        f"}}\n"
-        f".btn-primary, .nav-cta, .hero-cta, .primary-btn, .cta-btn, .cta-button, "
-        f".ss-cta-btn, [data-ss-nav-cta], "
-        f"a.btn-primary, button.btn-primary, button[type='submit'], input[type='submit'], "
-        f"[data-theme-color='true'], [class*='btn-primary'], [class*='nav-cta'] {{\n"
-        f"  background: {btn_grad_css} !important;\n"
-        f"  background-color: {btn_bg_color} !important;\n"
-        f"  background-image: {btn_grad_css} !important;\n"
-        f"  border-color: {btn_bg_color} !important;\n"
-        f"  color: {btn_text_color} !important;\n"
-        f"  box-shadow: 0 4px 18px rgba({r}, {g}, {b}, 0.30) !important;\n"
-        f"}}\n"
-        f".btn-primary:hover, .nav-cta:hover, .hero-cta:hover, .primary-btn:hover, "
-        f".cta-btn:hover, .ss-cta-btn:hover, [data-ss-nav-cta]:hover {{\n"
-        f"  background: {btn_grad_rev_css} !important;\n"
-        f"  background-color: {btn_hover_color} !important;\n"
-        f"  background-image: {btn_grad_rev_css} !important;\n"
-        f"  border-color: {btn_hover_color} !important;\n"
-        f"  color: {btn_text_color} !important;\n"
-        f"}}\n"
-        f".text-primary, [class*='text-primary'], .nav-links a:hover, .brand-text, .gold-text {{\n"
-        f"  color: {btn_bg_color} !important;\n"
-        f"}}\n"
-        f".pulse, .status-dot {{\n"
-        f"  background: {hex_formatted} !important;\n"
-        f"  box-shadow: 0 0 0 0 rgba({r}, {g}, {b}, 0.45) !important;\n"
-        f"}}\n"
-        f"#crosshair, .tape-stripe {{ border-color: {hex_formatted} !important; }}\n"
-        f"#crosshair::before, #crosshair::after {{ background: {hex_formatted} !important; }}\n"
-        f"::selection {{ background: {hex_formatted} !important; color: {btn_text_color} !important; }}\n"
-        f"/* [/STUDIO_APPLIED_THEME_COLOR] */\n"
-    )
-
-    def update_css_text(css_text: str) -> str:
-        # 1. Update ONLY primary/CTA CSS variables (do NOT clobber --accent, --blue, --cyan, --green, --red, or page backgrounds)
-        css_text = re.sub(r'(--c-primary\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', css_text)
-        css_text = re.sub(r'(--c-primary-hover\s*:\s*)[^;]+;', rf'\g<1>{hover_hex};', css_text)
-        css_text = re.sub(r'(--color-primary\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', css_text)
-        css_text = re.sub(r'(--color-primary-dark\s*:\s*)[^;]+;', rf'\g<1>{hover_hex};', css_text)
-        css_text = re.sub(r'(--color-primary-hover\s*:\s*)[^;]+;', rf'\g<1>{hover_hex};', css_text)
-        css_text = re.sub(r'(--primary\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', css_text)
-        css_text = re.sub(r'(--primary-hover\s*:\s*)[^;]+;', rf'\g<1>{hover_hex};', css_text)
-        css_text = re.sub(r'(--primary-dark\s*:\s*)[^;]+;', rf'\g<1>{hover_hex};', css_text)
-        css_text = re.sub(r'(--primary-color\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', css_text)
-        css_text = re.sub(r'(--theme-color\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', css_text)
-        css_text = re.sub(r'(--border-subtle\s*:\s*)[^;]+;', rf'\g<1>{border_subtle};', css_text)
-        css_text = re.sub(r'(--cta-bg\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', css_text)
-        css_text = re.sub(r'(--ss-cta-bg\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', css_text)
-        css_text = re.sub(r'(--ss-cta-hover-bg\s*:\s*)[^;]+;', rf'\g<1>{hover_hex};', css_text)
-        css_text = re.sub(r'(--ss-cta-fg\s*:\s*)[^;]+;', rf'\g<1>{btn_text_color};', css_text)
-        css_text = re.sub(r'(--ss-cta-hover-fg\s*:\s*)[^;]+;', rf'\g<1>{btn_text_color};', css_text)
-        css_text = re.sub(r'(--ss-brand-badge-bg\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', css_text)
-        css_text = re.sub(r'(--ss-brand-badge-fg\s*:\s*)[^;]+;', rf'\g<1>{btn_text_color};', css_text)
-        css_text = re.sub(r'(--ss-header-accent\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', css_text)
-        css_text = re.sub(r'(--ss-footer-accent\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', css_text)
-        css_text = re.sub(r'(--glow-blue\s*:\s*)[^;]+;', rf'\g<1>rgba({r}, {g}, {b}, 0.25);', css_text)
-
-        # 2. Universal override block at top of CSS file to guarantee priority
-        if "/* [STUDIO_APPLIED_THEME_COLOR] */" in css_text:
-            css_text = re.sub(
-                r'/\* \[STUDIO_APPLIED_THEME_COLOR\] \*/[\s\S]*?/\* \[/STUDIO_APPLIED_THEME_COLOR\] \*/\n',
-                override_rule,
-                css_text
-            )
-            if "/* [STUDIO_APPLIED_THEME_COLOR] */" not in css_text:
-                # If regex didn't match end marker, fallback
-                css_text = re.sub(
-                    r'/\* \[STUDIO_APPLIED_THEME_COLOR\] \*/[\s\S]*?\n\}\n',
-                    override_rule,
-                    css_text
-                )
-        else:
-            css_text = override_rule + css_text
-        return css_text
-
-    def update_html_text(html_text: str) -> str:
-        # 1. Update <meta name="theme-color"> if present
-        if '<meta name="theme-color"' in html_text or "<meta name='theme-color'" in html_text:
-            html_text = re.sub(r"""(<meta\s+name=["']theme-color["']\s+content=["'])[^"']*(["'])""", rf"\g<1>{hex_formatted}\g<2>", html_text, flags=re.I)
-
-        # 2. Strip any previously injected raw CSS comments or style blocks
-        html_text = re.sub(r'<style[^>]*id=["\']studio-applied-theme-style["\'][^>]*>[\s\S]*?</style>\s*', '', html_text, flags=re.I)
-        html_text = re.sub(r'/\* \[STUDIO_APPLIED_THEME_COLOR\] \*/[\s\S]*?/\* \[/STUDIO_APPLIED_THEME_COLOR\] \*/\s*', '', html_text)
-
-        # 3. Update CSS variables inside existing <style>...</style> blocks
-        def _replace_style_content(m):
-            tag_open = m.group(1)
-            content = m.group(2)
-            tag_close = m.group(3)
-            content = re.sub(r'(--c-primary\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', content)
-            content = re.sub(r'(--c-primary-hover\s*:\s*)[^;]+;', rf'\g<1>{hover_hex};', content)
-            content = re.sub(r'(--color-primary\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', content)
-            content = re.sub(r'(--color-primary-dark\s*:\s*)[^;]+;', rf'\g<1>{hover_hex};', content)
-            content = re.sub(r'(--color-primary-hover\s*:\s*)[^;]+;', rf'\g<1>{hover_hex};', content)
-            content = re.sub(r'(--primary\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', content)
-            content = re.sub(r'(--primary-color\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', content)
-            content = re.sub(r'(--primary-hover\s*:\s*)[^;]+;', rf'\g<1>{hover_hex};', content)
-            content = re.sub(r'(--ss-cta-bg\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', content)
-            content = re.sub(r'(--ss-cta-hover-bg\s*:\s*)[^;]+;', rf'\g<1>{hover_hex};', content)
-            content = re.sub(r'(--ss-cta-fg\s*:\s*)[^;]+;', rf'\g<1>{btn_text_color};', content)
-            content = re.sub(r'(--ss-cta-hover-fg\s*:\s*)[^;]+;', rf'\g<1>{btn_text_color};', content)
-            content = re.sub(r'(--ss-brand-badge-bg\s*:\s*)[^;]+;', rf'\g<1>{hex_formatted};', content)
-            content = re.sub(r'(--ss-brand-badge-fg\s*:\s*)[^;]+;', rf'\g<1>{btn_text_color};', content)
-            return f"{tag_open}{content}{tag_close}"
-
-        html_text = re.sub(r'(<style\b[^>]*>)([\s\S]*?)(</style>)', _replace_style_content, html_text, flags=re.I)
-
-        # 4. Wrap override rule in a proper HTML <style> tag so the browser executes it as CSS instead of displaying text
-        wrapped_style = f'<style id="studio-applied-theme-style">\n{override_rule}\n</style>'
-        if "</head>" in html_text:
-            html_text = html_text.replace("</head>", f"  {wrapped_style}\n</head>")
-        elif "<body" in html_text:
-            html_text = re.sub(r'(<body[^>]*>)', rf'{wrapped_style}\n\g<1>', html_text, count=1)
-        else:
-            html_text = f"{wrapped_style}\n{html_text}"
-
-        return html_text
-
-
-    files_for_revision = {}
-    target_dirs = []
-    if local_dir and os.path.isdir(str(local_dir)):
-        target_dirs.append(str(local_dir))
-
-    # Also include live_previews temporary directories so in-memory/disk preview reflects changes immediately & on refresh
-    temp_preview_base = os.path.join(tempfile.gettempdir(), "ai_site_studio", "live_previews")
-    for tid in (str(template_id), str(template.id) if template else None, template.slug if template else None):
-        if tid:
-            p_dir = os.path.join(temp_preview_base, tid)
-            if os.path.isdir(p_dir) and p_dir not in target_dirs:
-                target_dirs.append(p_dir)
-
-    def _apply_theme_to_disk_sync() -> None:
-        from app.services.shared_shell import is_shared_shell_partial_path as _is_partial_path
-        for t_dir in target_dirs:
-            for root, dirs, files in os.walk(t_dir):
-                dirs[:] = [d for d in dirs if d not in ["dist", "build", "node_modules", ".output", ".git", "__MACOSX", ".venv"]]
-                for f_name in files:
-                    f_path = os.path.join(root, f_name)
-                    rel_path = os.path.relpath(f_path, t_dir).replace("\\", "/")
-                    if f_name.endswith(".css"):
-                        try:
-                            with open(f_path, "r", encoding="utf-8", errors="ignore") as _f:
-                                original = _f.read()
-                            updated = update_css_text(original)
-                            if updated != original:
-                                with open(f_path, "w", encoding="utf-8") as _f:
-                                    _f.write(updated)
-                                if rel_path not in updated_files:
-                                    updated_files.append(rel_path)
-                                files_for_revision[rel_path] = updated
-                        except Exception as err:
-                            logger.warning(f"Failed updating CSS file {rel_path}: {err}")
-                    elif f_name.endswith(".html") or f_name.endswith(".htm"):
-                        if _is_partial_path(rel_path) or f_name.lower() in ("watermark-license.html", "commercial-license.html", "license.html"):
-                            continue
-                        try:
-                            with open(f_path, "r", encoding="utf-8", errors="ignore") as _f:
-                                original = _f.read()
-                            updated = update_html_text(original)
-                            if updated != original:
-                                with open(f_path, "w", encoding="utf-8") as _f:
-                                    _f.write(updated)
-                                if rel_path not in updated_files:
-                                    updated_files.append(rel_path)
-                                files_for_revision[rel_path] = updated
-                        except Exception as err:
-                            logger.warning(f"Failed updating HTML file {rel_path}: {err}")
-
-        if files_for_revision and local_dir:
-            try:
-                patched = local_project_manager.patch_project_files(
-                    template_id=template_id,
-                    changed_files=files_for_revision,
-                    instruction=f"Applied theme color {hex_formatted}",
-                    slug=(template.slug if template else str(template_id)),
-                    create_revision=True,
-                )
-                if patched is None:
-                    local_project_manager.save_project_revision(
-                        template_id=template_id,
-                        files=files_for_revision,
-                        instruction=f"Applied theme color {hex_formatted}",
-                        slug=(template.slug if template else str(template_id))
-                    )
-            except Exception as rev_err:
-                logger.warning(f"Could not save revision: {rev_err}")
-
-        if local_dir:
-            try:
-                meta_file = Path(local_dir).parent / "metadata.json"
-                if meta_file.exists():
-                    m_data = json.loads(meta_file.read_text(encoding="utf-8"))
-                    m_data["primary_color"] = hex_formatted
-                    m_data["theme_color"] = hex_formatted
-                    meta_file.write_text(json.dumps(m_data, indent=2), encoding="utf-8")
-            except Exception:
-                pass
-
-    await asyncio.to_thread(_apply_theme_to_disk_sync)
-
-    # Only update stored zip archive in database if template is a private DRAFT owned by the current user
-    if template and template.status == TemplateStatus.DRAFT and current_user and template.seller_id == current_user.id:
-        download_assets = template.download_assets or {}
-        zip_url = download_assets.get("zip")
-        if zip_url:
-            match = re.search(r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})", str(zip_url))
-            if match:
-                file_id = uuid.UUID(match.group(1))
-                archive_data = await _archive_bytes(db, file_id)
-
-                def _rebuild_theme_zip() -> bytes:
-                    with zipfile.ZipFile(io.BytesIO(archive_data), "r") as z_in:
-                        dedup_items = {}
-                        for item in z_in.infolist():
-                            dedup_items[item.filename] = (item, z_in.read(item.filename))
-                        new_zip_io = io.BytesIO()
-                        with zipfile.ZipFile(new_zip_io, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as z_out:
-                            for fname, (item, f_bytes) in dedup_items.items():
-                                norm_zip_name = fname.replace("\\", "/")
-                                if not any(d in norm_zip_name.split("/") for d in ["dist", "build", "node_modules", ".output", ".git", "__MACOSX"]):
-                                    if fname.endswith(".css"):
-                                        try:
-                                            t_str = f_bytes.decode("utf-8", errors="ignore")
-                                            t_upd = update_css_text(t_str)
-                                            if t_upd != t_str:
-                                                f_bytes = t_upd.encode("utf-8")
-                                                if norm_zip_name not in updated_files:
-                                                    updated_files.append(norm_zip_name)
-                                        except Exception:
-                                            pass
-                                    elif (fname.endswith(".html") or fname.endswith(".htm")) and os.path.basename(norm_zip_name).lower() != "watermark-license.html":
-                                        try:
-                                            t_str = f_bytes.decode("utf-8", errors="ignore")
-                                            t_upd = update_html_text(t_str)
-                                            if t_upd != t_str:
-                                                f_bytes = t_upd.encode("utf-8")
-                                                if norm_zip_name not in updated_files:
-                                                    updated_files.append(norm_zip_name)
-                                        except Exception:
-                                            pass
-                                ext = os.path.splitext(norm_zip_name.lower())[1]
-                                if ext in _COMPRESSED_MEDIA_EXTS:
-                                    z_out.writestr(fname, f_bytes, compress_type=zipfile.ZIP_STORED)
-                                else:
-                                    z_out.writestr(item, f_bytes)
-                    return new_zip_io.getvalue()
-
-                try:
-                    rebuilt_theme_zip = await asyncio.to_thread(_rebuild_theme_zip)
-                    await _save_private_archive(db, template, rebuilt_theme_zip)
-                except Exception as zip_err:
-                    raise HTTPException(status_code=500, detail="Could not save the theme.") from zip_err
-
-        template.color_scheme = hex_formatted
-        db.add(template)
-        await db.commit()
-
-    return {
-        "status": "success",
-        "primary_color": hex_formatted,
-        "hover_color": hover_hex,
-        "updated_files": updated_files,
-        "template_id": str(template.id) if template else template_id,
-        "draft_id": str(template.id) if template else template_id,
-        "draft_slug": template.slug if template else None,
-        "is_new_clone": is_new_clone,
-        "ai_credits": remaining_tokens,
-        "message": f"Theme color {hex_formatted} successfully applied to website code ({len(updated_files)} files updated)."
-    }
+        changed_files, values = apply_theme_tokens(text_files, tokens)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    changed = await persist_changes(db, template, changed_files, instruction="Update semantic theme tokens")
+    if request.primary_color:
+        template.color_scheme = request.primary_color
+    await commit_draft(db, template)
+    return {"status": "success" if changed else "noop", "template_id": str(template.id),
+        "updated_files": changed, "saved_changes": bool(changed), "build_verified": False,
+        "draft_id": str(template.id), "primary_color": values["--btn-primary-bg"], "tokens": values,
+        "ai_credits": current_user.ai_credits, "message": "Theme tokens saved." if changed else "No source bytes changed."}
 
 
 @router.post("/live/{template_id}/revoke")
@@ -5654,6 +6322,12 @@ async def revoke_live_preview_changes(
 
     # If it is a published marketplace template, never purge the canonical project or alter database color_scheme
     is_published = template.status == TemplateStatus.PUBLISHED or template.template_origin == "studio"
+
+    if not is_published and (template.download_assets or {}).get("_draft_revision"):
+        from app.services.editor_drafts import undo_changes
+        await undo_changes(db, template, revoke=True)
+        return {"status": "success", "template_id": str(template.id), "build_verified": False,
+                "message": "Draft changes revoked.", "restored_revision": 0}
 
     result = {}
     if not is_published:
@@ -5734,6 +6408,14 @@ async def undo_live_preview_revision(
     if template.status == TemplateStatus.PUBLISHED or template.template_origin == "studio":
         return {"status": "noop", "message": "Marketplace template cannot be modified directly.", "restored_revision": 0, "remaining_revisions": 0}
 
+    if (template.download_assets or {}).get("_draft_revision"):
+        from app.services.editor_drafts import undo_changes
+        changed = await undo_changes(db, template)
+        count = len((template.download_assets or {}).get("_draft_history", []))
+        return {"status": "success" if changed else "noop", "build_verified": False,
+                "restored_revision": count, "remaining_revisions": count,
+                "message": "Previous source revision restored." if changed else "Already at the oldest saved revision."}
+
     def _sync_undo() -> dict[str, Any]:
         undo_res = local_project_manager.undo_last_revision(str(template.id), slug=template.slug or "")
         if undo_res.get("status") != "success":
@@ -5794,112 +6476,44 @@ async def edit_live_preview_find_replace(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
-    import zipfile
-    import io
-    import shutil
-    import tempfile
-    from app.models.template import Template, TemplateStatus
-    from app.core.storage import storage
-    
+    from app.services.editor_drafts import read_files, persist_changes, TEXT
+
     template_repo = TemplateRepository(db)
-    template = await template_repo.get_by_id(template_id)
+    raw_tid = (template_id or "").partition("~")[0].strip()
+    template = await template_repo.get_by_id_or_slug(raw_tid)
     if not template:
         raise HTTPException(status_code=404, detail="Template not found")
 
     template = await _editable_draft(db, current_user, template)
     template_id = str(template.id)
-    # Enforce token limit (1 token per text replacement)
-    remaining_tokens = await check_and_deduct_tokens(current_user, db, cost=1, operation_name="find_replace")
 
-    download_assets = template.download_assets or {}
-    zip_url = download_assets.get("zip")
-    if not zip_url:
-        raise HTTPException(status_code=400, detail="Template does not have source ZIP assets")
-        
-    match = re.search(r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})", str(zip_url))
-    if not match:
-        raise HTTPException(status_code=400, detail="External/Invalid zip storage format")
-    file_id = uuid.UUID(match.group(1))
-        
-    result = await db.execute(select(StoredFile).where(StoredFile.id == file_id))
-    stored_file = result.scalar_one_or_none()
-    if not stored_file:
-        raise HTTPException(status_code=404, detail="Source template archive file not found")
-
-    zip_data = stored_file.data if stored_file and stored_file.data else None
-    if not zip_data:
-        stored_file_data = await storage.get_file(db, file_id)
-        if not stored_file_data:
-            raise HTTPException(status_code=404, detail="Source template archive data not found")
-        zip_data = stored_file_data[0]
-    
-    # 1. Read files and do find-and-replace
-    updated_filenames = set()
-    new_zip_buffer = io.BytesIO()
-    
-    with zipfile.ZipFile(io.BytesIO(zip_data), "r") as z_in:
-        with zipfile.ZipFile(new_zip_buffer, "w", zipfile.ZIP_DEFLATED) as z_out:
-            for item in z_in.infolist():
-                content = z_in.read(item.filename)
-                is_build = any(d in item.filename.replace("\\", "/").split("/") for d in ["dist", "build", "out", "node_modules", ".output"])
-                is_package_or_env = any(x in item.filename.lower() for x in ["package.json", "package-lock.json", ".env", "pnpm-lock", "yarn.lock"])
-                is_text = (item.filename.endswith(".html") or 
-                           item.filename.endswith(".jsx") or 
-                           item.filename.endswith(".js") or 
-                           item.filename.endswith(".css") or 
-                           item.filename.endswith(".tsx") or 
-                           item.filename.endswith(".ts") or
-                           item.filename.endswith(".json")) and not is_build and not is_package_or_env
-                           
-                if is_text:
-                    try:
-                        text_content = content.decode("utf-8", errors="ignore")
-                        if request.find_text in text_content:
-                            text_content = text_content.replace(request.find_text, request.replace_text)
-                            content = text_content.encode("utf-8")
-                            updated_filenames.add(item.filename)
-                            print(f"Replaced text in: {item.filename}")
-                    except Exception:
-                        pass
-                z_out.writestr(item, content)
-                
-    if not updated_filenames:
-        return {"status": "success", "template_id": str(template_id), "matches_found": 0}
-        
-    new_zip_bytes = new_zip_buffer.getvalue()
-    
-    # 2. Save the updated ZIP back to the database
-    new_zip_url = await storage.upload_file(
-        db=db,
-        file_content=new_zip_bytes,
-        folder=f"templates/{template.id}/customized",
-        original_filename=stored_file.original_filename or "template.zip",
-        content_type="application/zip",
-    )
-    template.download_assets = {**download_assets, "zip": new_zip_url}
-    db.add(template)
-    await db.flush()
-    
-    # 3. Clear local preview directory cache
-    preview_dir = os.path.join(tempfile.gettempdir(), "ai_site_studio", "live_previews", str(template_id))
-    shutil.rmtree(preview_dir, ignore_errors=True)
-    
-    # Also sync updated ZIP to local_project_manager (latest/) so disk projects stay updated
     try:
-        from app.core.local_project_manager import local_project_manager
-        local_project_manager.unpack_zip_bytes_to_local(
-            template_id=template.id,
-            slug=template.slug or str(template.id),
-            zip_bytes=new_zip_bytes,
-            title=template.title,
-            is_initial=False,
-            instruction=f"Find/replace: {request.find_text[:80]}",
-        )
-    except Exception:
-        pass
+        draft_files = await read_files(db, template)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    # Commit session changes & invalidate template Redis cache
-    await db.commit()
+    changes: dict[str, str] = {}
+    for fname, raw_bytes in draft_files.items():
+        norm = fname.replace("\\", "/")
+        parts = set(norm.split("/"))
+        is_build = bool(parts & {"dist", "build", "out", "node_modules", ".output", ".studio_trash"})
+        is_package_or_env = any(x in norm.lower() for x in ("package.json", "package-lock.json", ".env", "pnpm-lock", "yarn.lock"))
+        if is_build or is_package_or_env or not fname.endswith(TEXT):
+            continue
+        text_content = raw_bytes.decode("utf-8", errors="ignore")
+        if request.find_text in text_content:
+            updated_text = text_content.replace(request.find_text, request.replace_text)
+            if updated_text != text_content:
+                changes[fname] = updated_text
+
+    if not changes:
+        return {"status": "success", "template_id": str(template_id), "matches_found": 0, "build_verified": False}
+
+    remaining_tokens = await check_and_deduct_tokens(current_user, db, cost=1, operation_name="find_replace", commit=False)
+    updated_filenames = await persist_changes(
+        db, template, changes, instruction=f"Find/replace: {request.find_text[:80]}"
+    )
+    await commit_draft(db, template)
     try:
         from app.core.redis import cache_delete
         await cache_delete(f"template:{template.id}")
@@ -5907,8 +6521,15 @@ async def edit_live_preview_find_replace(
             await cache_delete(f"template:{template.slug}")
     except Exception:
         pass
-    
-    return {"status": "success", "template_id": str(template_id), "matches_found": len(updated_filenames), "ai_credits": remaining_tokens}
+
+    return {
+        "status": "success",
+        "template_id": str(template_id),
+        "matches_found": len(updated_filenames),
+        "updated_files": updated_filenames,
+        "build_verified": False,
+        "ai_credits": remaining_tokens,
+    }
 
 
 _AI_CODE_EXTS = (".html", ".htm", ".jsx", ".js", ".css", ".tsx", ".ts", ".vue", ".svelte", ".py", ".sql", ".json", ".md")
@@ -5924,6 +6545,9 @@ _AI_VENDOR_SKIP = (
 
 async def _load_template_zip_bytes(db: AsyncSession, template: Template) -> bytes:
     """Load the template's source ZIP bytes from DB/storage."""
+    if (template.download_assets or {}).get("_draft_revision"):
+        from app.services.editor_drafts import export_archive
+        return await export_archive(db, template, clean=False)
     from app.core.storage import storage
 
     download_assets = template.download_assets or {}
@@ -5955,13 +6579,14 @@ def _extract_ai_source_files_from_zip(zip_data: bytes) -> tuple[dict[str, str], 
     import zipfile
     import io
 
-    with zipfile.ZipFile(io.BytesIO(zip_data)) as archive:
-        files_dict = {
-            name: archive.read(name).decode("utf-8", errors="replace")
-            for name in archive.namelist()
-            if name.lower().endswith(_AI_CODE_EXTS)
-            and not (set(name.replace("\\", "/").split("/")) & _AI_SKIP_DIRS)
-        }
+    if isinstance(zip_data, dict):
+        raw_files = zip_data
+    else:
+        with zipfile.ZipFile(io.BytesIO(zip_data)) as archive:
+            raw_files = {name: archive.read(name) for name in archive.namelist() if not name.endswith("/")}
+    files_dict = {name: data.decode("utf-8", errors="replace") for name, data in raw_files.items()
+                  if name.lower().endswith(_AI_CODE_EXTS)
+                  and not (set(name.replace("\\", "/").split("/")) & _AI_SKIP_DIRS)}
     if not files_dict:
         raise HTTPException(status_code=400, detail="Could not locate code files in template archive")
 
@@ -6893,7 +7518,8 @@ async def plan_live_preview_ai(
     available_credits = int(getattr(current_user, "ai_credits", 0) or 0)
     estimated_cost = calculate_ai_edit_token_credits(request.prompt)
 
-    zip_data = await _load_template_zip_bytes(db, template)
+    from app.services.editor_drafts import read_files
+    zip_data = await read_files(db, template)
     files_dict, prompt_files, frontend_prefix = _extract_ai_source_files_from_zip(zip_data)
 
     req_scope = (request.scope or "all_pages").strip().lower()
@@ -7106,7 +7732,8 @@ async def edit_live_preview_ai(
     template = await _editable_draft(db, current_user, template)
     template_id = str(template.id)
 
-    zip_data = await _load_template_zip_bytes(db, template)
+    from app.services.editor_drafts import read_files
+    zip_data = await read_files(db, template)
 
     # Edit the saved sources, never stale, transformed or compiled preview files.
     from app.services.preview_styles import edit_styles
@@ -7245,7 +7872,7 @@ Here are the codebase files for batch {batch_idx + 1}/{total_batches}:
                     response_mime_type="application/json",
                     feature_name="template_code_editor",
                     preferred_provider="gemini",
-                    provider_order_override=["gemini", "groq", "openrouter", "openai", "azure", "cline", "ollama"],
+                    provider_order_override=["gemini", "groq", "cline", "ollama"],
                     request_timeout_seconds=75.0,
                     max_local_model_attempts=1,
                 )
@@ -7438,46 +8065,11 @@ Here are the codebase files for batch {batch_idx + 1}/{total_batches}:
     # Deduct tokens only after at least one file edit was matched and applied
     remaining_tokens = await check_and_deduct_tokens(current_user, db, cost=token_cost, operation_name="ai_edit", commit=False)
 
-    # Only replace updated entries and append newly created entries without reformatting untouched markup.
-    new_zip_buffer = io.BytesIO()
-    seen_zip_names: set[str] = set()
-    with zipfile.ZipFile(io.BytesIO(zip_data)) as source, zipfile.ZipFile(new_zip_buffer, "w") as output:
-        for item in source.infolist():
-            if item.filename in seen_zip_names:
-                continue
-            seen_zip_names.add(item.filename)
-            data = files_dict[item.filename].encode("utf-8") if item.filename in updated_filenames else source.read(item)
-            output.writestr(item, data)
-        for new_fname in sorted(created_filenames):
-            if new_fname not in seen_zip_names and new_fname in files_dict:
-                seen_zip_names.add(new_fname)
-                output.writestr(new_fname, files_dict[new_fname].encode("utf-8"))
-
-    new_zip_bytes = new_zip_buffer.getvalue()
-
-    await _save_private_archive(db, template, new_zip_bytes)
-
-    # 5. Extract updated files into this user draft's isolated live preview directory
+    from app.services.editor_drafts import persist_changes
+    await persist_changes(db, template,
+        {name: files_dict[name] for name in updated_filenames if name in files_dict},
+        instruction=request.prompt)
     preview_dir = os.path.join(tempfile.gettempdir(), "ai_site_studio", "live_previews", str(template_id))
-    shutil.rmtree(preview_dir, ignore_errors=True)
-    os.makedirs(preview_dir, exist_ok=True)
-    from app.services.security_scanner import security_scanner
-    security_scanner.sanitize_extract_zip(new_zip_bytes, Path(preview_dir))
-    _flatten_single_wrapper_dir(Path(preview_dir))
-
-    # Also sync updated ZIP to local_project_manager (latest/) so disk projects stay updated
-    try:
-        from app.core.local_project_manager import local_project_manager
-        local_project_manager.unpack_zip_bytes_to_local(
-            template_id=template.id,
-            slug=template.slug or str(template.id),
-            zip_bytes=new_zip_bytes,
-            title=template.title,
-            is_initial=False,
-            instruction=request.prompt,
-        )
-    except Exception:
-        pass
 
     fw_label = template.framework.value if template.framework else "HTML5"
     pages_list, _ = build_template_pages_list(template, files_dict, preview_dir, fw_label, request.active_page)
@@ -7486,7 +8078,7 @@ Here are the codebase files for batch {batch_idx + 1}/{total_batches}:
         template.pages_count = max(1, len(pages_list))
 
     # Commit session changes & invalidate template Redis cache
-    await db.commit()
+    await commit_draft(db, template)
     try:
         from app.core.redis import cache_delete
         await cache_delete(f"template:{template.id}")
@@ -7543,23 +8135,18 @@ async def create_live_preview_page(
     template = await _editable_draft(db, current_user, template)
     template_id = str(template.id)
 
-    download_assets = template.download_assets or {}
-    zip_url = download_assets.get("zip")
-    if not zip_url:
-        raise HTTPException(status_code=400, detail="Template does not have source ZIP assets")
-    match = re.search(r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})", str(zip_url))
-    if not match:
-        raise HTTPException(status_code=400, detail="Invalid template ZIP storage format")
-    file_id = uuid.UUID(match.group(1))
-    archive_bytes = await _archive_bytes(db, file_id)
+    from app.services.editor_drafts import read_files
+    try:
+        raw_draft_files = await read_files(db, template)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    with zipfile.ZipFile(io.BytesIO(archive_bytes)) as zf:
-        files_dict = {
-            name: zf.read(name).decode("utf-8", errors="replace")
-            for name in zf.namelist()
-            if name.lower().endswith((".html", ".htm", ".jsx", ".tsx", ".vue", ".svelte", ".css", ".js", ".ts", ".py", ".sql"))
-            and not set(name.replace("\\", "/").split("/")) & {"dist", "build", "out", "node_modules", ".output", ".git", "__pycache__", ".venv"}
-        }
+    files_dict = {
+        name: raw_bytes.decode("utf-8", errors="replace")
+        for name, raw_bytes in raw_draft_files.items()
+        if name.lower().endswith((".html", ".htm", ".jsx", ".tsx", ".vue", ".svelte", ".css", ".js", ".ts", ".py", ".sql"))
+        and not set(name.replace("\\", "/").split("/")) & {"dist", "build", "out", "node_modules", ".output", ".git", "__pycache__", ".venv", ".studio_trash"}
+    }
 
     is_react = any(n.lower().endswith((".jsx", ".tsx")) for n in files_dict) or (template.framework and template.framework.value in ("react", "nextjs"))
     is_vue = any(n.lower().endswith(".vue") for n in files_dict) or (template.framework and template.framework.value in ("vue", "nuxt"))
@@ -7665,7 +8252,7 @@ Existing codebase files:
                 response_mime_type="application/json",
                 feature_name="template_code_editor",
                 preferred_provider="gemini",
-                provider_order_override=["gemini", "groq", "openrouter", "openai", "azure", "cline", "ollama"],
+                provider_order_override=["gemini", "groq", "cline", "ollama"],
                 request_timeout_seconds=60.0,
                 max_local_model_attempts=1,
             )
@@ -8050,48 +8637,20 @@ export default function {comp_name}() {{
 
     _heal_edited_html_css_integrity(files_dict, files_dict.copy(), updated_files)
 
-    new_zip_io = io.BytesIO()
-    seen_names: set[str] = set()
-    with zipfile.ZipFile(io.BytesIO(archive_bytes)) as src_z, zipfile.ZipFile(new_zip_io, "w", zipfile.ZIP_DEFLATED) as out_z:
-        for item in src_z.infolist():
-            if item.filename in seen_names:
-                continue
-            seen_names.add(item.filename)
-            content_bytes = files_dict[item.filename].encode("utf-8") if item.filename in updated_files else src_z.read(item)
-            out_z.writestr(item, content_bytes)
-        for f_name in sorted(updated_files):
-            if f_name not in seen_names:
-                seen_names.add(f_name)
-                out_z.writestr(f_name, files_dict[f_name].encode("utf-8"))
-
-    new_zip_bytes = new_zip_io.getvalue()
-    await _save_private_archive(db, template, new_zip_bytes)
-
+    from app.services.editor_drafts import persist_changes
+    await persist_changes(
+        db,
+        template,
+        {name: files_dict[name] for name in updated_files if name in files_dict},
+        instruction=f"Created page {raw_title} ({page_id})",
+    )
     preview_dir = os.path.join(tempfile.gettempdir(), "ai_site_studio", "live_previews", str(template_id))
-    shutil.rmtree(preview_dir, ignore_errors=True)
-    os.makedirs(preview_dir, exist_ok=True)
-    from app.services.security_scanner import security_scanner
-    security_scanner.sanitize_extract_zip(new_zip_bytes, Path(preview_dir))
-    _flatten_single_wrapper_dir(Path(preview_dir))
-
-    try:
-        from app.core.local_project_manager import local_project_manager
-        local_project_manager.unpack_zip_bytes_to_local(
-            template_id=template.id,
-            slug=template.slug or str(template.id),
-            zip_bytes=new_zip_bytes,
-            title=template.title,
-            is_initial=False,
-            instruction=f"Created page {raw_title} ({page_id})",
-        )
-    except Exception:
-        pass
 
     fw_label = template.framework.value if template.framework else ("React" if is_react else "HTML5")
     pages_list, _ = build_template_pages_list(template, files_dict, preview_dir, fw_label, page_id)
     template.included_pages = [p["title"] for p in pages_list]
     template.pages_count = max(1, len(pages_list))
-    await db.commit()
+    await commit_draft(db, template)
 
     new_page_obj = next((p for p in pages_list if p["id"].lower() == page_id.lower()), {
         "id": page_id, "title": raw_title, "icon": "⚛️" if is_react else "📄", "path": page_id, "sectionKey": clean_slug, "is_home": False
@@ -8264,27 +8823,29 @@ async def get_preview_access(
     return {"url": f"{preview_base}/api/v1/preview/live/{template.id}~{token}/"}
 
 
+class DebugRequest(BaseModel):
+    error: Optional[str] = Field(default=None, max_length=6000)
+
+
 @router.post("/live/{template_id}/ai-debug")
 async def ai_debug_template_code(
     template_id: str,
+    body: Optional[DebugRequest] = Body(default=None),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
     On-demand AI Debugger endpoint:
-    Scans the template codebase, detects any broken JSX/TSX/HTML or syntax defects,
-    invokes Gemini AI Debugger to fix them, rebuilds the project, and persists the fixes.
+    Scans the template codebase, detects any broken JSX/TSX/HTML or syntax/compile defects,
+    invokes Gemini AI Debugger to fix them, and persists incremental fixes.
     """
     import shutil
     import tempfile
-    import zipfile
-    import io
-    from sqlalchemy import select
     from app.services.debugger_service import ai_debugger
-    from app.models.template import Template
-    from app.models.stored_file import StoredFile
+    from app.services.editor_drafts import read_files, persist_changes, TEXT
 
-    template = await TemplateRepository(db).get_by_id_or_slug(template_id)
+    raw_tid = (template_id or "").partition("~")[0].strip()
+    template = await TemplateRepository(db).get_by_id_or_slug(raw_tid)
     if not template:
         raise HTTPException(status_code=404, detail="Template not found")
     template = await _editable_draft(db, current_user, template)
@@ -8292,116 +8853,80 @@ async def ai_debug_template_code(
     preview_dir = os.path.join(tempfile.gettempdir(), "ai_site_studio", "live_previews", template_id)
     from app.core.request_limits import enforce_user_limit
     await enforce_user_limit(str(current_user.id), "template-ai-debug")
-    remaining_tokens = await check_and_deduct_tokens(current_user, db, cost=2, operation_name="ai_debug")
+    remaining_tokens = await check_and_deduct_tokens(current_user, db, cost=2, operation_name="ai_debug", commit=False)
 
-    download_assets = template.download_assets or {}
-    zip_url = download_assets.get("zip")
-    if not zip_url:
-        raise HTTPException(status_code=400, detail="Template does not have source ZIP archive")
+    try:
+        draft_files = await read_files(db, template)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    match = re.search(r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})", str(zip_url))
-    stored_file = None
-    if match:
-        try:
-            file_id = uuid.UUID(match.group(1))
-            sf_res = await db.execute(select(StoredFile).where(StoredFile.id == file_id))
-            stored_file = sf_res.scalar_one_or_none()
-        except Exception:
-            pass
-
-    if not stored_file:
-        raise HTTPException(status_code=404, detail="Source archive data not found")
-
-    from app.core.storage import storage
-    stored_file_data = await storage.get_file(db, file_id)
-    if not stored_file_data:
-        raise HTTPException(status_code=404, detail="Source archive data not found")
-    zip_bytes = stored_file_data[0]
-
-    # 2. Extract to preview_dir
-    os.makedirs(preview_dir, exist_ok=True)
-    from app.services.security_scanner import security_scanner
-    security_scanner.sanitize_extract_zip(zip_bytes, Path(preview_dir))
-
-    # 3. Locate package.json and scan all source files
+    repaired_map: dict[str, str] = {}
     fixed_files_count = 0
-    repaired_map = {}
+    runtime_error_hint = ((body.error if body else "") or "").strip()
 
-    for root, _, files in os.walk(preview_dir):
-        if any(d in root.replace("\\", "/").split("/") for d in ["dist", "node_modules", "build", ".output"]):
+    for rel_path, raw_bytes in draft_files.items():
+        norm_parts = set(rel_path.replace("\\", "/").split("/"))
+        if norm_parts & {"dist", "node_modules", "build", ".output", ".studio_trash"}:
             continue
-        for fname in files:
-            ext = os.path.splitext(fname)[1].lower()
-            if ext in [".jsx", ".tsx", ".js", ".ts", ".html"]:
-                fpath = os.path.join(root, fname)
-                try:
-                    with open(fpath, "r", encoding="utf-8", errors="ignore") as f:
-                        code = f.read()
+        ext = os.path.splitext(rel_path)[1].lower()
+        if ext not in (".jsx", ".tsx", ".js", ".ts", ".html", ".py"):
+            continue
+        try:
+            code = raw_bytes.decode("utf-8", errors="ignore")
+            healed = ai_debugger.sanitize_code_heuristics(code, ext)
+            has_syntax_suspect = (
+                ");</" in code
+                or ";</" in code
+                or (ext in (".jsx", ".tsx") and "export default" not in code)
+                or code.count("{") != code.count("}")
+                or code.count("(") != code.count(")")
+                or code.count("[") != code.count("]")
+                or code.count("<div") != code.count("</div")
+                or (runtime_error_hint and os.path.basename(rel_path).lower() in runtime_error_hint.lower())
+            )
+            if has_syntax_suspect:
+                err_msg = runtime_error_hint or "Fix unbalanced tags, stray semicolons, missing brackets, and broken exports."
+                healed = await ai_debugger.debug_code_with_ai(
+                    code=code,
+                    filename=rel_path,
+                    error_message=err_msg,
+                )
+            if healed and healed != code:
+                if ext == ".py":
+                    import ast as _dbg_ast
+                    try:
+                        _dbg_ast.parse(healed)
+                    except SyntaxError as py_err:
+                        logger.warning("AI Debugger skipped invalid Python repair for %s: %s", rel_path, py_err)
+                        continue
+                repaired_map[rel_path] = healed
+                fixed_files_count += 1
+        except Exception as e_file:
+            logger.warning(f"AI Debugger skipped {rel_path}: {e_file}")
 
-                    # Sanitize heuristics first
-                    healed = ai_debugger.sanitize_code_heuristics(code, ext)
-                    
-                    # If suspect syntax or defects detected, invoke Gemini AI Debugger
-                    if (
-                        ");</" in code
-                        or ";</" in code
-                        or "export default" not in code
-                        or code.count("{") != code.count("}")
-                        or code.count("(") != code.count(")")
-                        or code.count("[") != code.count("]")
-                        or code.count("<div") != code.count("</div")
-                    ):
-                        rel_path = os.path.relpath(fpath, preview_dir)
-                        healed = await ai_debugger.debug_code_with_ai(
-                            code=code,
-                            filename=rel_path,
-                            error_message="Fix unbalanced tags, stray semicolons, missing brackets, and broken exports."
-                        )
-
-                    if healed and healed != code:
-                        with open(fpath, "w", encoding="utf-8") as f:
-                            f.write(healed)
-                        rel_p = os.path.relpath(fpath, preview_dir)
-                        repaired_map[rel_p] = healed
-                        fixed_files_count += 1
-                except Exception as e_file:
-                    logger.warning(f"AI Debugger skipped {fname}: {e_file}")
-
-    # 4. If files were fixed, re-package the ZIP and save to DB
-    if repaired_map and stored_file:
-        in_mem = io.BytesIO()
-        with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zin:
-            with zipfile.ZipFile(in_mem, "w", zipfile.ZIP_DEFLATED) as zout:
-                for item in zin.infolist():
-                    item_data = zin.read(item.filename)
-                    norm_name = os.path.normpath(item.filename).replace("\\", "/")
-                    for rep_rel, rep_content in repaired_map.items():
-                        norm_rep = os.path.normpath(rep_rel).replace("\\", "/")
-                        if norm_name.endswith(norm_rep) or norm_rep.endswith(norm_name):
-                            item_data = rep_content.encode("utf-8")
-                            break
-                    zout.writestr(item, item_data)
-        from app.core.storage import storage
-        replacement_url = await storage.upload_file(
-            db=db,
-            file_content=in_mem.getvalue(),
-            folder=f"templates/{template.id}/debugged",
-            original_filename=stored_file.original_filename or "template.zip",
-            content_type="application/zip",
+    if repaired_map:
+        await persist_changes(
+            db,
+            template,
+            {name: content for name, content in repaired_map.items() if name.endswith(TEXT)},
+            instruction="AI Debugger repair",
         )
-        template.download_assets = {**download_assets, "zip": replacement_url}
-        db.add(template)
-        await db.commit()
+    await commit_draft(db, template)
 
-    # 5. Clear compiled dist/build directories in preview_dir to trigger fresh build
-    for b_dir in ["dist", "out", "build", ".output"]:
-        for root, dirs, _ in os.walk(preview_dir):
-            if b_dir in dirs:
-                shutil.rmtree(os.path.join(root, b_dir), ignore_errors=True)
+    for b_dir in ("dist", "out", "build", ".output"):
+        if os.path.isdir(preview_dir):
+            for root, dirs, _ in os.walk(preview_dir):
+                if b_dir in dirs:
+                    shutil.rmtree(os.path.join(root, b_dir), ignore_errors=True)
 
     return {
-        "status": "success",
-        "message": f"AI Debugger analyzed project and successfully fixed {fixed_files_count} file(s).",
+        "status": "success" if fixed_files_count > 0 else "no_changes",
+        "message": (
+            f"AI Debugger updated {fixed_files_count} file(s). Re-run preview/build to verify."
+            if fixed_files_count > 0
+            else "AI Debugger made no changes (0 files updated). Build/runtime verification was not run."
+        ),
+        "build_verified": False,
         "template_id": template_id,
         "fixed_files": list(repaired_map.keys()),
         "fixed_count": fixed_files_count,
@@ -8490,7 +9015,7 @@ async def preview_backend_api_bridge(
         raise HTTPException(status_code=404, detail="Template not found")
 
     if template.status != TemplateStatus.PUBLISHED:
-        from app.core.security import check_preview_token
+        from app.core.security import check_preview_token, make_preview_token
         if not _cap or check_preview_token(str(template.id), _cap) is None:
             raise HTTPException(status_code=403, detail="Open the authorized project preview first.")
 
@@ -8638,7 +9163,7 @@ async def serve_live_preview(
     from sqlalchemy import select
     from app.services.security_scanner import security_scanner
     from app.repositories.template_repo import TemplateRepository
-    from app.core.security import check_preview_token
+    from app.core.security import check_preview_token, make_preview_token
 
     raw_id, _, cap = template_id.partition("~")
     template = await TemplateRepository(db).get_by_id_or_slug(raw_id)
@@ -9072,7 +9597,7 @@ async def serve_live_preview(
                     pass
 
                 if lower_fp.endswith((".png", ".jpg", ".jpeg", ".svg", ".webp", ".gif", ".ico", ".avif")):
-                    placeholder_svg = f'<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400" viewBox="0 0 600 400"><rect width="100%" height="100%" fill="#1e293b"/><text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle" fill="#64748b" font-family="sans-serif" font-size="16">{os.path.basename(filepath)}</text></svg>'
+                    placeholder_svg = f'<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400" viewBox="0 0 600 400"><rect width="100%" height="100%" fill="#1e293b"/><text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle" fill="#94a3b8" font-family="sans-serif" font-size="16">Missing: {os.path.basename(filepath)}</text></svg>'
                     return Response(content=placeholder_svg.encode("utf-8"), media_type="image/svg+xml", headers=security_scanner.get_secure_preview_headers())
                 return Response(content=b"", media_type="application/octet-stream")
 
@@ -9082,31 +9607,72 @@ async def serve_live_preview(
         all_svelte_files = {}  # rel_path -> raw_code
         all_angular_files = {} # rel_path -> raw_code
         all_html_files = {}    # rel_path -> raw_code
+        all_css_map = {}
         all_css_chunks = []
         index_html_content = None
         package_json_content = None
 
+        if (template.download_assets or {}).get("_draft_revision"):
+            try:
+                from app.services.editor_drafts import read_files
+                draft_files = await read_files(db, template)
+                for zn_raw, raw_b in draft_files.items():
+                    zn = zn_raw.replace("\\", "/").lstrip("/")
+                    zn_lower = zn.lower()
+                    if any(d in zn_lower.split("/") for d in ["node_modules", "dist", "build", ".output", "__macosx", ".studio_trash"]):
+                        continue
+                    if zn_lower.endswith((".jsx", ".tsx")):
+                        all_jsx_files[zn] = raw_b.decode("utf-8", errors="ignore")
+                    elif zn_lower.endswith((".js", ".ts")) and not zn_lower.endswith((".config.js", ".config.ts", ".d.ts", ".min.js")):
+                        _zc = raw_b.decode("utf-8", errors="ignore")
+                        if ("import React" in _zc or "from 'react'" in _zc or 'from "react"' in _zc or "createRoot" in _zc or re.search(r'<[A-Z][a-zA-Z0-9_]+', _zc) or re.search(r'return\s*\(\s*<', _zc)):
+                            all_jsx_files[zn] = _zc
+                        elif zn_lower.endswith(".component.ts") or "@Component" in _zc:
+                            all_angular_files[zn] = _zc
+                    elif zn_lower.endswith(".vue"):
+                        all_vue_files[zn] = raw_b.decode("utf-8", errors="ignore")
+                    elif zn_lower.endswith(".component.html"):
+                        all_angular_files[zn] = raw_b.decode("utf-8", errors="ignore")
+                    elif zn_lower.endswith(".svelte"):
+                        all_svelte_files[zn] = raw_b.decode("utf-8", errors="ignore")
+                    elif zn_lower.endswith((".html", ".htm")):
+                        _zc = raw_b.decode("utf-8", errors="ignore")
+                        all_html_files[zn] = _zc
+                        if zn_lower.endswith(("index.html", "index.htm", "home.html")) or not index_html_content:
+                            index_html_content = _zc
+                    elif zn_lower.endswith(".css"):
+                        all_css_map[zn] = raw_b.decode("utf-8", errors="ignore")
+                    elif zn_lower == "package.json" and not package_json_content:
+                        package_json_content = raw_b.decode("utf-8", errors="ignore")
+                if all_css_map:
+                    for ck in sorted(all_css_map, key=lambda p: (2 if p.endswith("studio-layout.css") else 1 if p.endswith("theme.css") else 0, p)):
+                        all_css_chunks.append(all_css_map[ck])
+            except Exception as e_draft_read:
+                logger.warning(f"serve_fallback: Could not read incremental draft files: {e_draft_read}")
+
         preview_dir_loc = os.path.join(tempfile.gettempdir(), "ai_site_studio", "live_previews", str(raw_id))
-        scan_roots = [preview_dir_loc]
-        if hasattr(template, "id") and str(template.id) != str(raw_id):
-            p_id = os.path.join(tempfile.gettempdir(), "ai_site_studio", "live_previews", str(template.id))
-            if p_id not in scan_roots:
-                scan_roots.append(p_id)
-        if template.slug:
-            slug_loc = os.path.join(tempfile.gettempdir(), "ai_site_studio", "live_previews", str(template.slug))
-            if slug_loc not in scan_roots:
-                scan_roots.append(slug_loc)
-        try:
-            from app.core.local_project_manager import local_project_manager
-            lp_id = local_project_manager.get_local_project_dir(raw_id, version="latest")
-            if lp_id and os.path.isdir(str(lp_id)) and str(lp_id) not in scan_roots:
-                scan_roots.append(str(lp_id))
+        scan_roots = []
+        if not (all_jsx_files or all_vue_files or all_svelte_files or all_angular_files or all_html_files):
+            scan_roots = [preview_dir_loc]
+            if hasattr(template, "id") and str(template.id) != str(raw_id):
+                p_id = os.path.join(tempfile.gettempdir(), "ai_site_studio", "live_previews", str(template.id))
+                if p_id not in scan_roots:
+                    scan_roots.append(p_id)
             if template.slug:
-                lp_slug = local_project_manager.get_local_project_dir(template.slug, version="latest")
-                if lp_slug and os.path.isdir(str(lp_slug)) and str(lp_slug) not in scan_roots:
-                    scan_roots.append(str(lp_slug))
-        except Exception:
-            pass
+                slug_loc = os.path.join(tempfile.gettempdir(), "ai_site_studio", "live_previews", str(template.slug))
+                if slug_loc not in scan_roots:
+                    scan_roots.append(slug_loc)
+            try:
+                from app.core.local_project_manager import local_project_manager
+                lp_id = local_project_manager.get_local_project_dir(raw_id, version="latest")
+                if lp_id and os.path.isdir(str(lp_id)) and str(lp_id) not in scan_roots:
+                    scan_roots.append(str(lp_id))
+                if template.slug:
+                    lp_slug = local_project_manager.get_local_project_dir(template.slug, version="latest")
+                    if lp_slug and os.path.isdir(str(lp_slug)) and str(lp_slug) not in scan_roots:
+                        scan_roots.append(str(lp_slug))
+            except Exception:
+                pass
 
         for pr in scan_roots:
             if os.path.isdir(pr):
@@ -9219,6 +9785,9 @@ async def serve_live_preview(
                                         package_json_content = zf.read(zn).decode("utf-8", errors="ignore")
             except Exception as e_zip_read:
                 logger.warning(f"serve_fallback: Could not read sources from DB ZIP: {e_zip_read}")
+
+        from app.services.editor_nodes import normalize_nodes
+        all_jsx_files = {name: normalize_nodes(source, name) for name, source in all_jsx_files.items()}
 
         # Determine target framework
         requested_fw = (request.query_params.get("framework") or "").strip().lower()
@@ -9436,6 +10005,11 @@ async def serve_live_preview(
                     for tag in missing_tags
                 ])
 
+                google_font_imports = re.findall(r"@import\s+url\(['\"]?(https://fonts\.googleapis\.com/[^'\")]+)['\"]?\)\s*;?", _css)
+                extra_font_links = "\n".join(
+                    f'  <link rel="stylesheet" href="{gf_url}">'
+                    for gf_url in dict.fromkeys(google_font_imports)
+                )
                 safe_css = re.sub(r"</style", r"<\\/style", _css, flags=re.IGNORECASE)
                 safe_bundled_jsx = re.sub(r"</script", r"<\\/script", full_bundled_jsx, flags=re.IGNORECASE)
                 safe_primary_only_jsx = re.sub(r"</script", r"<\\/script", primary_cleaned, flags=re.IGNORECASE)
@@ -9446,6 +10020,7 @@ async def serve_live_preview(
                     f"  <title>{_title} - Live Preview (React)</title>\n"
                     "  <link rel=\"preconnect\" href=\"https://fonts.googleapis.com\">\n"
                     "  <link href=\"https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=Plus+Jakarta+Sans:wght@400;600;700;800&display=swap\" rel=\"stylesheet\">\n"
+                    f"{extra_font_links}\n"
                     "  <script src=\"https://cdn.tailwindcss.com\"></script>\n"
                     "  <script src=\"https://unpkg.com/react@18/umd/react.production.min.js\"></script>\n"
                     "  <script src=\"https://unpkg.com/react-dom@18/umd/react-dom.production.min.js\"></script>\n"
@@ -10461,8 +11036,11 @@ async def serve_live_preview(
                 from app.services.shared_shell import is_shared_shell_partial_content, wrap_shell_partial_for_preview
                 if is_shared_shell_partial_content(html_out, target_html_name or filepath):
                     html_out = wrap_shell_partial_for_preview(html_out, target_html_name or filepath, index_html_content or "")
+                from app.services.editor_canvas import INSPECTOR_JS as _HTML_INSPECTOR_JS
+                _safe_runner_inspector = _HTML_INSPECTOR_JS.replace("</script", "<\\/script")
                 preloader_failsafe_block = f"""<head>
   <base href="/api/v1/preview/live/{template_id}/" />
+  <script id="studio-canvas-inspector">{_safe_runner_inspector}</script>
   <style id="studio-preloader-failsafe-style">
     @keyframes studioKillPreloaderFailsafe {{
       0% {{ opacity: 1; }}
@@ -11379,44 +11957,53 @@ async def serve_live_preview(
                     if len(set(matches)) == 1:
                         found_match = matches[0]
 
-                # 3c. Direct ZIP Archive Fallback: If still not on disk, extract it directly from the template StoredFile zip!
-                if not found_match and is_asset_request:
+                # 3c. Direct Incremental Draft / ZIP Fallback: resolve missing asset/page directly from DB
+                if not found_match and (is_asset_request or clean_target.lower().endswith((".html", ".htm"))):
                     try:
-                        d_assets = template.download_assets or {}
-                        z_url = d_assets.get("zip")
-                        if z_url:
-                            uuid_m = re.search(r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})", str(z_url))
-                            if uuid_m:
-                                from app.models import StoredFile
-                                sf_res = await db.execute(select(StoredFile).where(StoredFile.id == uuid.UUID(uuid_m.group(1))))
-                                sf_obj = sf_res.scalar_one_or_none()
-                                if sf_obj and sf_obj.data and zipfile.is_zipfile(io.BytesIO(sf_obj.data)):
-                                    with zipfile.ZipFile(io.BytesIO(sf_obj.data), "r") as zf:
-                                        zf_names = zf.namelist()
-                                        matched_entry = None
-                                        # First try exact path suffix match
-                                        for zn in zf_names:
-                                            zn_clean = zn.replace("\\", "/").lower()
-                                            if zn_clean.endswith(clean_target.lower()):
-                                                matched_entry = zn
-                                                break
-                                        # Second try filename match
-                                        if not matched_entry and target_base:
+                        matched_bytes: Optional[bytes] = None
+                        matched_name: str = clean_target
+                        if (template.download_assets or {}).get("_draft_revision"):
+                            from app.services.editor_drafts import read_files
+                            draft_files = await read_files(db, template)
+                            draft_matches = _select_zip_entries(list(draft_files), clean_target)
+                            if draft_matches:
+                                matched_name = draft_matches[0]
+                                matched_bytes = draft_files[matched_name]
+                        if matched_bytes is None:
+                            d_assets = template.download_assets or {}
+                            z_url = d_assets.get("zip")
+                            if z_url:
+                                uuid_m = re.search(r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})", str(z_url))
+                                if uuid_m:
+                                    from app.models import StoredFile
+                                    sf_res = await db.execute(select(StoredFile).where(StoredFile.id == uuid.UUID(uuid_m.group(1))))
+                                    sf_obj = sf_res.scalar_one_or_none()
+                                    if sf_obj and sf_obj.data and zipfile.is_zipfile(io.BytesIO(sf_obj.data)):
+                                        with zipfile.ZipFile(io.BytesIO(sf_obj.data), "r") as zf:
+                                            zf_names = zf.namelist()
+                                            matched_entry = None
                                             for zn in zf_names:
-                                                if os.path.basename(zn).lower() == target_base:
+                                                zn_clean = zn.replace("\\", "/").lower()
+                                                if zn_clean.endswith(clean_target.lower()):
                                                     matched_entry = zn
                                                     break
-                                        if matched_entry:
-                                            asset_bytes = zf.read(matched_entry)
-                                            # Cache onto disk at candidate_path so subsequent requests are fast
-                                            try:
-                                                os.makedirs(os.path.dirname(full_path), exist_ok=True)
-                                                with open(full_path, "wb") as _cached:
-                                                    _cached.write(asset_bytes)
-                                                found_match = full_path
-                                            except Exception:
-                                                m_type, _ = mimetypes.guess_type(matched_entry)
-                                                return Response(content=asset_bytes, media_type=m_type or "application/octet-stream", headers=security_scanner.get_secure_preview_headers())
+                                            if not matched_entry and target_base:
+                                                for zn in zf_names:
+                                                    if os.path.basename(zn).lower() == target_base:
+                                                        matched_entry = zn
+                                                        break
+                                            if matched_entry:
+                                                matched_name = matched_entry
+                                                matched_bytes = zf.read(matched_entry)
+                        if matched_bytes is not None:
+                            try:
+                                os.makedirs(os.path.dirname(full_path), exist_ok=True)
+                                with open(full_path, "wb") as _cached:
+                                    _cached.write(matched_bytes)
+                                found_match = full_path
+                            except Exception:
+                                m_type, _ = mimetypes.guess_type(matched_name)
+                                return Response(content=matched_bytes, media_type=m_type or "application/octet-stream", headers=security_scanner.get_secure_preview_headers())
                     except Exception as z_err:
                         logger.warning(f"Live preview ZIP asset extraction fallback notice: {z_err}")
 
@@ -11426,7 +12013,7 @@ async def serve_live_preview(
                     # NEVER serve index.html for images or assets!
                     if is_image_request:
                         clean_name = os.path.basename(clean_target)
-                        placeholder_svg = f'<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400" viewBox="0 0 600 400"><rect width="100%" height="100%" fill="#1e293b"/><text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle" fill="#64748b" font-family="sans-serif" font-size="16">{clean_name}</text></svg>'
+                        placeholder_svg = f'<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400" viewBox="0 0 600 400"><rect width="100%" height="100%" fill="#1e293b"/><text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle" fill="#94a3b8" font-family="sans-serif" font-size="16">Missing: {clean_name}</text></svg>'
                         return Response(content=placeholder_svg.encode("utf-8"), media_type="image/svg+xml", headers=security_scanner.get_secure_preview_headers())
                     raise HTTPException(status_code=404, detail=f"Asset '{filepath}' not found in template")
                 elif os.path.exists(index_file_path):
@@ -11455,6 +12042,8 @@ async def serve_live_preview(
         if mime_type == "text/html":
             try:
                 html_content = content.decode("utf-8", errors="ignore")
+                from app.services.editor_nodes import normalize_nodes
+                html_content = normalize_nodes(html_content, rel_check or filepath or "index.html")
 
                 # 0. Wrap standalone shared-shell partial fragments (navbar.html / footer.html) with shell.css/shell.js
                 from app.services.shared_shell import is_shared_shell_partial_content, wrap_shell_partial_for_preview
@@ -11529,8 +12118,11 @@ async def serve_live_preview(
                 from app.models.template import TemplateFramework
                 should_rewrite_history = "true" if template.framework != TemplateFramework.HTML else "false"
                 
-                # 2. Inject client-side routing and location sandboxing script (including absolute <base> tag)
+                # 2. Inject client-side routing, canvas inspector, and location sandboxing script (including absolute <base> tag)
+                from app.services.editor_canvas import INSPECTOR_JS as _LIVE_INSPECTOR_JS
+                _safe_live_inspector = _LIVE_INSPECTOR_JS.replace("</script", "<\\/script")
                 sandbox_script = f"""<base href="/api/v1/preview/live/{template_id}/" />
+    <script id="studio-canvas-inspector">{_safe_live_inspector}</script>
     <style id="studio-preloader-failsafe-style">
       @keyframes studioKillPreloaderFailsafe {{
         0% {{ opacity: 1; }}
@@ -11974,14 +12566,17 @@ async def serve_live_preview(
             return;
           }}
 
-          // (1) Brand / Business Name across headers, navbars, and signatures
+          // (1) Brand / Business Name (scope to footer when editing footer so header logo stays independent)
           if (key === 'brandName' || key === 'businessName') {{
-            const brandEls = document.querySelectorAll('.ss-brand, .brand-logo, .brand-name, .logo, .nav-logo, .navbar-brand, a.brand-logo, [data-bind="brandName"], [data-bind="businessName"], .logo-text, header .brand, .footer-logo');
+            const isFooterEdit = sIdClean.includes('foot');
+            const brandEls = isFooterEdit
+              ? document.querySelectorAll('footer .ss-brand, footer .footer-logo, footer .brand-name, .ss-footer-bottom .ss-footer-meta:nth-child(2)')
+              : document.querySelectorAll('.ss-brand, .brand-logo, .brand-name, .logo, .nav-logo, .navbar-brand, a.brand-logo, [data-bind="brandName"], [data-bind="businessName"], .logo-text, header .brand, .footer-logo');
             brandEls.forEach(function(el) {{
               const span = el.querySelector('.ss-brand-text, .brand-text, span:not(.pulse):not(.ss-brand-mark):not(.brand-code):not(.logo-mark), strong');
               if (span) {{ span.textContent = value; }} else {{ el.textContent = value; }}
             }});
-            document.title = value + ' – Live Preview';
+            if (!isFooterEdit) document.title = value ? (value + ' – Live Preview') : 'Live Preview';
             return;
           }}
 
@@ -12005,16 +12600,7 @@ async def serve_live_preview(
             if (!h1 && secEl) h1 = secEl.querySelector('h1, h2, .title');
             if (!h1) h1 = document.querySelector('h1, .hero-title');
             if (h1) {{
-              const highlightSpan = h1.querySelector('.highlight, .text-primary, .accent, .accent-text, span');
-              if (highlightSpan && typeof value === 'string' && value.includes(' ')) {{
-                const words = value.split(' ');
-                const lastWord = words.pop();
-                h1.textContent = words.join(' ') + ' ';
-                highlightSpan.textContent = lastWord;
-                h1.appendChild(highlightSpan);
-              }} else {{
-                h1.textContent = value;
-              }}
+              h1.textContent = value;
             }}
             return;
           }}
@@ -12932,7 +13518,7 @@ async def serve_live_preview(
         if mime_type == "image/svg+xml":
             preview_headers.update({
                 "Content-Security-Policy": "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox",
-                "Cross-Origin-Resource-Policy": "same-site",
+                "Cross-Origin-Resource-Policy": "cross-origin",
             })
         return Response(content=content, media_type=mime_type, headers=preview_headers)
     except Exception as e:
@@ -12950,7 +13536,7 @@ async def get_dynamic_thumbnail(
     from fastapi.responses import FileResponse, Response
     from app.services.screenshot_service import screenshot_service, _THUMBNAILS_DIR
     from app.core.local_project_manager import local_project_manager
-    from app.core.security import check_preview_token
+    from app.core.security import check_preview_token, make_preview_token
     from app.models.user import UserRole
 
     raw_id, _, cap = template_id.partition("~")

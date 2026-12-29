@@ -359,6 +359,11 @@ def _render_shell_css(tokens: dict[str, str]) -> str:
   --ss-shell-font-heading: {tokens['heading_font']};
   --ss-shell-font-body: {tokens['body_font']};
   --ss-shell-ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --navbar-bg: {tokens['header_bg']};
+  --footer-bg: {tokens['footer_bg']};
+  --btn-primary-bg: {tokens['cta_bg']};
+  --btn-primary-fg: {tokens['cta_fg']};
+  --accent: {tokens['header_accent']};
 }}
 
 html {{
@@ -371,7 +376,7 @@ html {{
   top: 0;
   z-index: 1000;
   width: 100%;
-  background-color: var(--ss-header-bg);
+  background-color: var(--navbar-bg, var(--ss-header-bg));
   color: var(--ss-header-fg);
   border-bottom: 1px solid var(--ss-header-border);
   backdrop-filter: blur(14px);
@@ -524,8 +529,8 @@ html {{
   min-height: 44px;
   padding: 0 1.2rem;
   border-radius: 10px;
-  background-color: var(--ss-cta-bg);
-  color: var(--ss-cta-fg);
+  background-color: var(--btn-primary-bg, var(--ss-cta-bg));
+  color: var(--btn-primary-fg, var(--ss-cta-fg));
   font-family: var(--ss-shell-font-body);
   font-size: 0.92rem;
   font-weight: 650;
@@ -705,7 +710,7 @@ html {{
 /* ---- FOOTER ---- */
 .ss-footer {{
   width: 100%;
-  background-color: var(--ss-footer-bg);
+  background-color: var(--footer-bg, var(--ss-footer-bg));
   color: var(--ss-footer-fg);
   border-top: 1px solid var(--ss-footer-border);
   padding: clamp(2.75rem, 5vw, 4.5rem) 0 1.75rem;
@@ -1439,7 +1444,7 @@ def build_shell_prompt_contract(shell: SharedShellBundle) -> str:
   * `{SHELL_CSS_PATH}` (scoped `.ss-header`, `.ss-drawer`, `.ss-footer` styles — contrast-verified)
   * `{SHELL_JS_PATH}` (drawer toggle, Escape close, scroll state, active-link highlight)
 - Brand: "{shell.brand_name}" | Navigation items: {page_links}
-- Header height: sticky `{SHELL_HEADER_HEIGHT}` (`var(--ss-header-height)`).
+- Header height: sticky `{SHELL_HEADER_HEIGHT}` (`var(--ss-header-height)`), in normal document flow — do NOT add `main {{ padding-top: 80px; }}` or `120px` hero top padding offsets.
 - EXACT MARKERS TO EMIT:
   * Place `{NAVBAR_MARKER}` right after `<body>` and `{FOOTER_MARKER}` right before `</body>`.
   * Wrap all page-specific content inside `<main id="main-content">...</main>`.
@@ -1447,7 +1452,9 @@ def build_shell_prompt_contract(shell: SharedShellBundle) -> str:
   * Do NOT hand-code a custom `<header>`, `<aside class="mobile-drawer">`, or `<footer>` (the compiler injects the canonical partials automatically).
   * Do NOT type raw `SITE_STUDIO_SHELL_HEADER_START/END` or `FOOTER_START/END` markers yourself (emit ONLY `{NAVBAR_MARKER}` and `{FOOTER_MARKER}`).
   * Do NOT repeat the homepage's `<h1>` on interior pages — every page must have its own unique, page-specific `<h1>`.
-  * Do NOT leave any `<img src="">` empty (use a valid asset or transparent 1×1 SVG data URI) and do NOT use generic `alt` phrases like `"Hero Background Image photo"`.
+  * Do NOT leave any `<img src="">` empty (use a valid asset or transparent 1×1 SVG data URI), do NOT use generic or raw-filename `alt` phrases (`"Hero Background Image photo"`, `"images"`, `"WhatsApp Image..."`, hash IDs, `"Team Photo photo"`), and do NOT reuse the brand's `logo.*` file as client/partner logos inside `<main>`.
+  * Do NOT invent secondary street addresses — use the exact single canonical HQ address across every page and footer. Use `placeholder="you@company.com"` and `placeholder="Your phone number"` (never `name@example.com` or `000-0000`).
+  * In JS, always null-check `document.getElementById(...)` / `document.querySelector(...)` before `.textContent`, `.innerHTML`, `.style`, `.classList`, or `.addEventListener`.
   * Do NOT define CSS classes starting with `.ss-` and do NOT write un-scoped global CSS targeting `header`, `nav`, `footer`, or `h4`/`p`/`a`/`button` colors that assume only light or only dark backgrounds.
   * In body CTAs, link to real sibling files ({", ".join(p["href"] for p in shell.pages)}). Never use `alert(...)` anywhere in JS (forms or validation) or invent placeholder emails/addresses."""
 
@@ -1879,7 +1886,17 @@ _PLAN_SUFFIX_RE = re.compile(
     re.IGNORECASE,
 )
 _GENERIC_ALT_RE = re.compile(
-    r"^(?:hero\s+background(?:\s+image)?(?:\s+photo)?|background\s+(?:image|photo)|image(?:\s+photo)?|photo|picture|screenshot(?:\s+photo)?|banner(?:\s+image)?|untitled|placeholder)$",
+    r"^(?:"
+    r"hero\s+background(?:\s+image)?(?:\s+photo)?|"
+    r"background\s+(?:image|photo)|"
+    r"product\s+screenshot(?:\s+photo)?(?:\s+showcasing.*)?|"
+    r"team\s+photo(?:\s+photo)?|"
+    r"whatsapp\s+image\b.*|"
+    r"(?:img|dsc|pxl|screenshot|photo)[_-]?\d+.*|"
+    r"images?(?:\s+photo)?|"
+    r"photo|picture|screenshot(?:\s+photo)?|banner(?:\s+image)?|untitled|placeholder|"
+    r"[A-Za-z0-9]{18,}(?:\s+[A-Za-z0-9]{1,80})*"
+    r")$",
     re.IGNORECASE,
 )
 _EMPTY_IMG_SVG_URI = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1' height='1'/%3E"
@@ -2008,7 +2025,7 @@ def inspect_html_quality(
     text_only = re.sub(r"<(script|style)\b[^>]*>.*?</\1\s*>", " ", html, flags=re.IGNORECASE | re.DOTALL)
     text_only = re.sub(r"<!--.*?-->", " ", text_only, flags=re.DOTALL)
     low_text = re.sub(r"<[^>]+>", " ", text_only).lower()
-    for pat in ("lorem ipsum", "123 serenity avenue", "contact@studio.local", "info@example.com"):
+    for pat in ("lorem ipsum", "123 serenity avenue", "contact@studio.local", "info@example.com", "name@example.com"):
         if pat in low_text:
             findings.append({
                 "severity": "high",
@@ -2016,6 +2033,33 @@ def inspect_html_quality(
                 "rule": "placeholder_content_leak",
                 "message": f"Placeholder text '{pat}' leaked into '{filename}'.",
             })
+
+    # Detect placeholder email/phone values inside form input placeholder attributes
+    for ph_m in re.finditer(r'\bplaceholder\s*=\s*(["\'])(.*?)\1', html, flags=re.IGNORECASE):
+        ph_val = ph_m.group(2).strip().lower()
+        if "name@example.com" in ph_val or "info@example.com" in ph_val or "000-0000" in ph_val:
+            findings.append({
+                "severity": "warning",
+                "file": filename,
+                "rule": "placeholder_attribute_leak",
+                "message": f"Placeholder attribute '{ph_m.group(2).strip()}' found in '{filename}'.",
+            })
+
+    # Detect the brand's own logo image repeated >= 3 times inside <main> (fake client logo grid)
+    main_m = re.search(r"<main\b[^>]*>([\s\S]*?)</main\s*>", html, flags=re.IGNORECASE)
+    if main_m:
+        logo_counts: dict[str, int] = {}
+        for lm in re.finditer(r'<img\b[^>]*\bsrc\s*=\s*(["\'])([^"\']*\blogo\.[a-z0-9]+)\1', main_m.group(1), flags=re.IGNORECASE):
+            lsrc = lm.group(2).split("?", 1)[0].lstrip("./").lstrip("/").lower()
+            logo_counts[lsrc] = logo_counts.get(lsrc, 0) + 1
+        for lsrc, cnt in logo_counts.items():
+            if cnt >= 3:
+                findings.append({
+                    "severity": "warning",
+                    "file": filename,
+                    "rule": "repeated_logo_in_gallery",
+                    "message": f"Brand logo '{lsrc}' is repeated {cnt} times inside <main> on '{filename}' (avoid reusing own logo as client/partner logos).",
+                })
 
     # Detect white-on-white hero heading override leaked onto light interior pages
     if _has_white_hero_heading_override(html) and _page_first_section_has_light_bg(html, css_files):
@@ -2071,10 +2115,16 @@ def inspect_html_quality(
 _UNGUARDED_DOM_LISTENER_RE = re.compile(
     r"(document\.(?:getElementById|querySelector)\s*\((?:[^()'\"\n]|'[^'\n]*'|\"[^\n\"]*\"|\([^()\n]*\))+\))\s*\.addEventListener\s*\("
 )
+_UNGUARDED_DOM_METHOD_RE = re.compile(
+    r"(document\.(?:getElementById|querySelector)\s*\((?:[^()'\"\n]|'[^'\n]*'|\"[^\n\"]*\"|\([^()\n]*\))+\))\s*\.(setAttribute|removeAttribute|appendChild|scrollIntoView|classList)\b"
+)
+_UNGUARDED_DOM_PROP_ASSIGN_RE = re.compile(
+    r"(?m)^([ \t]*)(document\.(?:getElementById|querySelector)\s*\((?:[^()'\"\n]|'[^'\n]*'|\"[^\n\"]*\"|\([^()\n]*\))+\))\s*\.(textContent|innerHTML|value|style\.[A-Za-z0-9_]+)\s*=\s*([^;\n]+);"
+)
 
 
 def inspect_js_quality(js_code: str, filename: str) -> list[dict[str, str]]:
-    """Inspect external JS assets for blocking dialogs, unguarded DOM listeners, and placeholder leaks."""
+    """Inspect external JS assets for blocking dialogs, unguarded DOM listeners/access, and placeholder leaks."""
     findings: list[dict[str, str]] = []
     if not js_code or "site-studio-runtime" in filename.lower():
         return findings
@@ -2102,11 +2152,18 @@ def inspect_js_quality(js_code: str, filename: str) -> list[dict[str, str]]:
             "rule": "unguarded_dom_listener",
             "message": f"Unguarded getElementById()/querySelector().addEventListener() found in '{filename}' (can throw TypeError on pages missing that element).",
         })
+    if _UNGUARDED_DOM_METHOD_RE.search(stripped) or _UNGUARDED_DOM_PROP_ASSIGN_RE.search(stripped):
+        findings.append({
+            "severity": "warning",
+            "file": filename,
+            "rule": "unguarded_dom_access",
+            "message": f"Unguarded getElementById()/querySelector() DOM property/method access found in '{filename}' (can throw TypeError if element is absent).",
+        })
     return findings
 
 
 def heal_common_static_js_bugs(js_code: str) -> str:
-    """Replace blocking alert(...) calls and guard unguarded DOM addEventListener() calls in generated JS."""
+    """Replace blocking alert(...) calls and guard unguarded DOM calls/assignments in generated JS."""
     if not js_code:
         return js_code
 
@@ -2127,6 +2184,14 @@ def heal_common_static_js_bugs(js_code: str) -> str:
 
     if "addEventListener(" in js_code:
         js_code = _UNGUARDED_DOM_LISTENER_RE.sub(r"\1?.addEventListener(", js_code)
+
+    if "getElementById" in js_code or "querySelector" in js_code:
+        # Wrap LHS assignments safely (never emit invalid optional-chaining on LHS!)
+        js_code = _UNGUARDED_DOM_PROP_ASSIGN_RE.sub(
+            r"\1(function(_el){ if(_el) _el.\3 = \4; })(\2);",
+            js_code,
+        )
+        js_code = _UNGUARDED_DOM_METHOD_RE.sub(r"\1?.\2", js_code)
 
     return js_code
 
@@ -2215,7 +2280,7 @@ def heal_common_static_html_bugs(
             flags=re.IGNORECASE,
         )
 
-    # 6. Replace generic alt phrases like "Hero Background Image photo" with clean contextual alt
+    # 6. Replace generic/raw-filename alt phrases (e.g. "Hero Background Image photo", "WhatsApp Image...", hash IDs)
     title_m = re.search(r"<title[^>]*>(.*?)</title>", html, flags=re.IGNORECASE | re.DOTALL)
     fallback_alt = _clean_text(re.sub(r"[–—|-].*$", "", title_m.group(1)), 60) if title_m else "Section visual"
 
@@ -2228,6 +2293,20 @@ def heal_common_static_html_bugs(
     html = re.sub(
         r'(<img\b[^>]*?\balt\s*=\s*)(["\'])(.*?)\2',
         _clean_generic_alt,
+        html,
+        flags=re.IGNORECASE,
+    )
+
+    # 6b. Replace placeholder example emails / dummy 000-0000 phones inside form placeholder attributes
+    html = re.sub(
+        r'(\bplaceholder\s*=\s*)(["\'])(?:name|info|user|john\.doe)@example\.com\2',
+        r'\1\2you@company.com\2',
+        html,
+        flags=re.IGNORECASE,
+    )
+    html = re.sub(
+        r'(\bplaceholder\s*=\s*)(["\'])[^"\']*000[-.\s]?0000[^"\']*\2',
+        r'\1\2Your phone number\2',
         html,
         flags=re.IGNORECASE,
     )
@@ -2427,7 +2506,7 @@ def extract_shared_shell_header_fields(html: str) -> dict[str, Any]:
     brand_name = _clean_ws(brand_text_el.get_text()) if brand_text_el else ""
     logo_text = _clean_ws(brand_mark_el.get_text()) if brand_mark_el else ""
 
-    if not brand_name:
+    if not brand_text_el:
         brand_el = header.select_one("[data-ss-brand]") or header.select_one(".ss-brand")
         if brand_el:
             clone_parts = [
@@ -2668,25 +2747,31 @@ def _apply_header_edits_to_block(
 
     if brand_name is not None:
         new_bn = brand_name.strip()
-        if new_bn:
-            for el in soup.select(".ss-brand-text"):
-                if _clean_ws(el.get_text()) != new_bn:
-                    el.string = new_bn
-                    changed = True
-            for brand_a in soup.select("[data-ss-brand], .ss-brand"):
-                target_aria = f"{new_bn} Home"
-                if brand_a.get("aria-label") != target_aria:
-                    brand_a["aria-label"] = target_aria
-                    changed = True
+        bn_els = soup.select(".ss-brand-text")
+        for el in bn_els:
+            if _clean_ws(el.get_text()) != new_bn:
+                el.string = new_bn
+                changed = True
+        for brand_a in soup.select("[data-ss-brand], .ss-brand"):
+            target_aria = f"{new_bn} Home" if new_bn else "Home"
+            if brand_a.get("aria-label") != target_aria:
+                brand_a["aria-label"] = target_aria
+                changed = True
+        if bn_els or soup.select("[data-ss-brand], .ss-brand"):
             handled.add("brandName")
 
     if logo_text is not None:
         new_lt = logo_text.strip()
-        if new_lt:
-            for el in soup.select(".ss-brand-mark"):
-                if _clean_ws(el.get_text()) != new_lt:
-                    el.string = new_lt
-                    changed = True
+        lt_els = soup.select(".ss-brand-mark")
+        for el in lt_els:
+            if _clean_ws(el.get_text()) != new_lt:
+                el.string = new_lt
+                changed = True
+            if not new_lt:
+                el["style"] = "display:none;"
+            elif el.get("style") == "display:none;":
+                el.attrs.pop("style", None)
+        if lt_els:
             handled.add("logoText")
 
     if isinstance(nav_links, list) and any(str(x or "").strip() for x in nav_links):
@@ -2707,14 +2792,17 @@ def _apply_header_edits_to_block(
 
     if cta_text is not None:
         new_ct = cta_text.strip()
-        if new_ct:
-            ctas = soup.select("[data-ss-nav-cta], .ss-cta-btn")
-            for el in ctas:
-                if _clean_ws(el.get_text()) != new_ct:
-                    el.string = new_ct
-                    changed = True
-            if ctas:
-                handled.add("ctaText")
+        ctas = soup.select("[data-ss-nav-cta], .ss-cta-btn")
+        for el in ctas:
+            if _clean_ws(el.get_text()) != new_ct:
+                el.string = new_ct
+                changed = True
+            if not new_ct:
+                el["style"] = "display:none;"
+            elif el.get("style") == "display:none;":
+                el.attrs.pop("style", None)
+        if ctas:
+            handled.add("ctaText")
 
     if cta_link is not None:
         new_cl = cta_link.strip()
@@ -2771,50 +2859,47 @@ def _apply_footer_edits_to_block(
 
     if brand_name is not None:
         new_bn = brand_name.strip()
-        if new_bn:
-            for el in soup.select(".ss-brand-text"):
-                if _clean_ws(el.get_text()) != new_bn:
-                    el.string = new_bn
-                    changed = True
-            for brand_a in soup.select("[data-ss-brand], .ss-brand"):
-                target_aria = f"{new_bn} Home"
-                if brand_a.get("aria-label") != target_aria:
-                    brand_a["aria-label"] = target_aria
-                    changed = True
-            meta_els = soup.select(".ss-footer-bottom .ss-footer-meta")
-            if len(meta_els) >= 2 and _clean_ws(meta_els[1].get_text()) != new_bn:
-                meta_els[1].string = new_bn
+        for el in soup.select(".ss-brand-text"):
+            if _clean_ws(el.get_text()) != new_bn:
+                el.string = new_bn
                 changed = True
-            handled.add("footer_brandName")
+        for brand_a in soup.select("[data-ss-brand], .ss-brand"):
+            target_aria = f"{new_bn} Home" if new_bn else "Home"
+            if brand_a.get("aria-label") != target_aria:
+                brand_a["aria-label"] = target_aria
+                changed = True
+        meta_els = soup.select(".ss-footer-bottom .ss-footer-meta")
+        if len(meta_els) >= 2 and _clean_ws(meta_els[1].get_text()) != new_bn:
+            meta_els[1].string = new_bn
+            changed = True
+        handled.add("footer_brandName")
 
     if tagline is not None:
         new_tg = tagline.strip()
-        if new_tg:
-            copy_el = soup.select_one(".ss-footer-copy")
-            if copy_el:
-                if _clean_ws(copy_el.get_text()) != new_tg:
-                    copy_el.string = new_tg
-                    changed = True
-                handled.add("footer_tagline")
+        copy_el = soup.select_one(".ss-footer-copy")
+        if copy_el:
+            if _clean_ws(copy_el.get_text()) != new_tg:
+                copy_el.string = new_tg
+                changed = True
+            handled.add("footer_tagline")
 
     if copyright_text is not None:
         new_cp = copyright_text.strip()
-        if new_cp:
-            meta_els = soup.select(".ss-footer-bottom .ss-footer-meta")
-            if meta_els:
-                if _clean_ws(meta_els[0].get_text()) != new_cp:
-                    meta_els[0].clear()
-                    ym = re.search(r"\b(20\d{2})\b", new_cp)
-                    if ym:
-                        meta_els[0].append(new_cp[:ym.start()])
-                        yr_span = soup.new_tag("span", id="ssCurrentYear")
-                        yr_span.string = ym.group(1)
-                        meta_els[0].append(yr_span)
-                        meta_els[0].append(new_cp[ym.end():])
-                    else:
-                        meta_els[0].string = new_cp
-                    changed = True
-                handled.add("footer_copyright")
+        meta_els = soup.select(".ss-footer-bottom .ss-footer-meta")
+        if meta_els:
+            if _clean_ws(meta_els[0].get_text()) != new_cp:
+                meta_els[0].clear()
+                ym = re.search(r"\b(20\d{2})\b", new_cp)
+                if ym:
+                    meta_els[0].append(new_cp[:ym.start()])
+                    yr_span = soup.new_tag("span", id="ssCurrentYear")
+                    yr_span.string = ym.group(1)
+                    meta_els[0].append(yr_span)
+                    meta_els[0].append(new_cp[ym.end():])
+                elif new_cp:
+                    meta_els[0].string = new_cp
+                changed = True
+            handled.add("footer_copyright")
 
     if isinstance(nav_links, list) and any(str(x or "").strip() for x in nav_links):
         clean_labels = [str(x or "").strip() for x in nav_links if str(x or "").strip()]
@@ -2930,15 +3015,31 @@ def apply_shared_shell_edits_and_sync(
 
     nav_d = navbar_edits if isinstance(navbar_edits, dict) else {}
     ftr_d = footer_edits if isinstance(footer_edits, dict) else {}
-    nav_brand = (nav_d.get("brandName") or business_name or "").strip() or None if (nav_d.get("brandName") or business_name) else None
-    nav_logo = (nav_d.get("logoText") or nav_d.get("logo_text") or "").strip() or None if ("logoText" in nav_d or "logo_text" in nav_d) else None
+    nav_brand = (
+        str(nav_d.get("brandName") if "brandName" in nav_d else (business_name or "")).strip()
+        if ("brandName" in nav_d or business_name is not None)
+        else None
+    )
+    nav_logo = (
+        str(nav_d.get("logoText") if "logoText" in nav_d else nav_d.get("logo_text") or "").strip()
+        if ("logoText" in nav_d or "logo_text" in nav_d)
+        else None
+    )
     nav_links = nav_d.get("navLinks") or nav_d.get("nav_links") if ("navLinks" in nav_d or "nav_links" in nav_d) else None
-    nav_cta_text = (nav_d.get("ctaText") or nav_d.get("cta_text") or "").strip() or None if ("ctaText" in nav_d or "cta_text" in nav_d) else None
-    nav_cta_link = (nav_d.get("ctaLink") or nav_d.get("cta_link") or "").strip() or None if ("ctaLink" in nav_d or "cta_link" in nav_d) else None
+    nav_cta_text = (
+        str(nav_d.get("ctaText") if "ctaText" in nav_d else nav_d.get("cta_text") or "").strip()
+        if ("ctaText" in nav_d or "cta_text" in nav_d)
+        else None
+    )
+    nav_cta_link = (
+        str(nav_d.get("ctaLink") if "ctaLink" in nav_d else nav_d.get("cta_link") or "").strip()
+        if ("ctaLink" in nav_d or "cta_link" in nav_d)
+        else None
+    )
     nav_sticky = nav_d.get("stickyGlass") if "stickyGlass" in nav_d else None
 
     header_changed = False
-    if header_block and (nav_d or business_name):
+    if header_block and (nav_d or business_name is not None):
         new_hdr, h_chg, h_handled = _apply_header_edits_to_block(
             header_block,
             brand_name=nav_brand,
@@ -2957,14 +3058,18 @@ def apply_shared_shell_edits_and_sync(
                 files_dict[nav_partial_key] = p_synced + "\n"
                 updated_files.add(nav_partial_key)
 
-    ftr_brand = (ftr_d.get("brandName") or ("" if ftr_d else business_name) or "").strip() or None
-    ftr_tagline = (ftr_d.get("tagline") or "").strip() or None if "tagline" in ftr_d else None
-    ftr_copy = (ftr_d.get("copyright") or "").strip() or None if "copyright" in ftr_d else None
+    ftr_brand = (
+        str(ftr_d.get("brandName") or "").strip()
+        if "brandName" in ftr_d
+        else (str(business_name).strip() if business_name is not None else None)
+    )
+    ftr_tagline = str(ftr_d.get("tagline") or "").strip() if "tagline" in ftr_d else None
+    ftr_copy = str(ftr_d.get("copyright") or "").strip() if "copyright" in ftr_d else None
     ftr_phone = (ftr_d.get("phone") or contact_phone or "").strip() or None if ("phone" in ftr_d or contact_phone) else None
     ftr_email = (ftr_d.get("email") or contact_email or "").strip() or None if ("email" in ftr_d or contact_email) else None
 
     footer_changed = False
-    if footer_block and (ftr_d or business_name or contact_phone or contact_email or (isinstance(nav_links, list) and nav_links)):
+    if footer_block and (ftr_d or business_name is not None or contact_phone or contact_email or (isinstance(nav_links, list) and nav_links)):
         new_ftr, f_chg, f_handled = _apply_footer_edits_to_block(
             footer_block,
             brand_name=ftr_brand,
@@ -3000,3 +3105,874 @@ def apply_shared_shell_edits_and_sync(
                 updated_files.add(fk)
 
     return updated_files, handled_fields
+
+
+# ---------------------------------------------------------------------------
+# Live Editor: Permanent Section & Card Deletion
+# ---------------------------------------------------------------------------
+
+_SECTION_SEMANTIC_PATTERNS: dict[str, tuple[str, ...]] = {
+    "hero": ("hero", "banner", "intro"),
+    "banner": ("hero", "banner", "intro"),
+    "about": ("about", "story", "mission"),
+    "features": ("feature", "capabilit", "benefit"),
+    "services": ("service", "offering", "solution"),
+    "pricing": ("pricing", "plan"),
+    "portfolio": ("portfolio", "project", "work", "showcase"),
+    "projects": ("project", "portfolio", "work", "showcase"),
+    "work": ("work", "portfolio", "project"),
+    "testimonials": ("testimonial", "review", "quote"),
+    "faq": ("faq", "question"),
+    "contact": ("contact", "reach", "inquiry"),
+    "stats": ("stat", "metric", "number"),
+    "team": ("team", "leadership", "people"),
+    "cta": ("cta", "call-to-action", "callout"),
+}
+
+_EXCLUDED_DOC_BASENAMES = {"watermark-license.html", "commercial-license.html", "license.html"}
+TRASH_MANIFEST_PATH = ".studio_trash/removed_sections.json"
+
+
+def load_section_trash(zip_data: bytes | dict | None) -> dict[str, list[dict[str, Any]]]:
+    """Load persisted deleted-section / deleted-card snapshots from a template ZIP."""
+    empty: dict[str, list[dict[str, Any]]] = {"sections": [], "cards": []}
+    if not zip_data:
+        return empty
+    import io
+    import json as _json
+    import zipfile
+
+    if isinstance(zip_data, dict):
+        try:
+            raw = zip_data.get(TRASH_MANIFEST_PATH, b"{}")
+            data = _json.loads(raw.decode("utf-8") if isinstance(raw, bytes) else raw)
+            return {kind: data.get(kind, []) if isinstance(data.get(kind), list) else [] for kind in ("sections", "cards")}
+        except (ValueError, TypeError, AttributeError):
+            return empty
+
+    try:
+        with zipfile.ZipFile(io.BytesIO(zip_data), "r") as zf:
+            names = {n.replace("\\", "/").lstrip("/"): n for n in zf.namelist()}
+            key = names.get(TRASH_MANIFEST_PATH)
+            if not key:
+                return empty
+            data = _json.loads(zf.read(key).decode("utf-8", errors="ignore"))
+            if not isinstance(data, dict):
+                return empty
+            return {
+                "sections": list(data.get("sections") or []) if isinstance(data.get("sections"), list) else [],
+                "cards": list(data.get("cards") or []) if isinstance(data.get("cards"), list) else [],
+            }
+    except Exception:
+        return empty
+
+
+def dump_section_trash(trash: dict[str, Any]) -> str:
+    import json as _json
+    return _json.dumps(
+        {
+            "sections": list(trash.get("sections") or []),
+            "cards": list(trash.get("cards") or []),
+        },
+        ensure_ascii=False,
+        indent=2,
+    )
+
+
+def list_removed_items_for_page(
+    trash: dict[str, Any] | None,
+    active_page: str | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Return lightweight metadata (no raw HTML) for restorable sections & cards on active_page."""
+    if not isinstance(trash, dict):
+        return [], []
+    target_base = posixpath.basename(str(active_page or "index.html").replace("\\", "/")).lower()
+    sec_out: list[dict[str, Any]] = []
+    for item in trash.get("sections") or []:
+        if not isinstance(item, dict) or not item.get("id"):
+            continue
+        item_page = posixpath.basename(str(item.get("page") or "index.html").replace("\\", "/")).lower()
+        is_shared = bool(item.get("is_shared")) or str(item.get("id")).lower() in ("navbar", "footer")
+        if is_shared or item_page == target_base:
+            sec_out.append({
+                "id": str(item.get("id")),
+                "name": str(item.get("name") or item.get("id")).strip(),
+                "page": str(item.get("page") or "index.html"),
+                "is_shared": is_shared,
+                "deleted_at": str(item.get("deleted_at") or ""),
+            })
+    card_out: list[dict[str, Any]] = []
+    for c in trash.get("cards") or []:
+        if not isinstance(c, dict) or not c.get("id"):
+            continue
+        c_page = posixpath.basename(str(c.get("page") or "index.html").replace("\\", "/")).lower()
+        if c_page == target_base:
+            card_out.append({
+                "id": str(c.get("id")),
+                "section_id": str(c.get("section_id") or ""),
+                "title": str(c.get("title") or "Untitled Item"),
+                "desc": str(c.get("desc") or "")[:120],
+                "page": str(c.get("page") or "index.html"),
+                "deleted_at": str(c.get("deleted_at") or ""),
+            })
+    return sec_out, card_out
+
+
+def _extract_section_custom_colors(html: str, sec_id: str) -> tuple[str, dict[str, Any]]:
+    """Capture a section's custom CSS block & color metadata before deletion."""
+    if not html or "studio-custom-colors" not in html.lower():
+        return "", {}
+    safe_key = re.sub(r"[^a-zA-Z0-9_-]", "", str(sec_id or ""))
+    if not safe_key:
+        return "", {}
+    style_m = re.search(r'<style\b[^>]*\bid=["\']studio-custom-colors["\'][^>]*>([\s\S]*?)</style\s*>', html, flags=re.IGNORECASE)
+    if not style_m:
+        return "", {}
+    inner = style_m.group(1)
+    sec_m = re.search(
+        rf'/\*\s*\[sec:{re.escape(safe_key)}\]\s*\*/([\s\S]*?)/\*\s*\[/sec:{re.escape(safe_key)}\]\s*\*/',
+        inner,
+        flags=re.IGNORECASE,
+    )
+    css_body = sec_m.group(1).strip() if sec_m else ""
+    color_meta: dict[str, Any] = {}
+    meta_m = re.search(r"/\*\s*\[studio-color-meta\]\s*(\{[\s\S]*?\})\s*\[/studio-color-meta\]\s*\*/", inner)
+    if meta_m:
+        import json as _json
+        try:
+            meta_obj = _json.loads(meta_m.group(1))
+            if isinstance(meta_obj, dict) and isinstance(meta_obj.get(safe_key), dict):
+                color_meta = dict(meta_obj[safe_key])
+        except Exception:
+            pass
+    return css_body, color_meta
+
+
+def _restore_section_custom_colors(html: str, sec_id: str, css_body: str, color_meta: dict[str, Any]) -> str:
+    """Restore a previously saved custom CSS block & color metadata into studio-custom-colors."""
+    safe_key = re.sub(r"[^a-zA-Z0-9_-]", "", str(sec_id or ""))
+    if not safe_key or (not css_body and not color_meta):
+        return html
+    import json as _json
+
+    style_m = re.search(r'<style\b[^>]*\bid=["\']studio-custom-colors["\'][^>]*>([\s\S]*?)</style\s*>', html, flags=re.IGNORECASE)
+    existing_inner = style_m.group(1) if style_m else ""
+    preserved: dict[str, str] = {}
+    for sm in re.finditer(r'/\* \[sec:([a-zA-Z0-9_-]+)\] \*/([\s\S]*?)/\* \[/sec:\1\] \*/', existing_inner):
+        preserved[sm.group(1)] = sm.group(2).strip()
+    preserved_meta: dict[str, dict[str, Any]] = {}
+    mm = re.search(r"/\*\s*\[studio-color-meta\]\s*(\{[\s\S]*?\})\s*\[/studio-color-meta\]\s*\*/", existing_inner)
+    if mm:
+        try:
+            pm = _json.loads(mm.group(1))
+            if isinstance(pm, dict):
+                preserved_meta = pm
+        except Exception:
+            pass
+    if css_body:
+        preserved[safe_key] = css_body.strip()
+    if color_meta:
+        preserved_meta[safe_key] = color_meta
+    if not preserved and not preserved_meta:
+        return html
+    parts = ["/* AI Site Studio Custom Text & Element Colors */"]
+    for sk, body_txt in preserved.items():
+        if body_txt:
+            parts.append(f"/* [sec:{sk}] */\n{body_txt}\n/* [/sec:{sk}] */")
+    if preserved_meta:
+        parts.append(f"/* [studio-color-meta] {_json.dumps(preserved_meta, ensure_ascii=False)} [/studio-color-meta] */")
+    new_block = '<style id="studio-custom-colors">\n' + "\n".join(parts) + "\n</style>"
+    base_html = (html[: style_m.start()] + html[style_m.end() :]) if style_m else html
+    if "</head>" in base_html:
+        return base_html.replace("</head>", f"  {new_block}\n</head>", 1)
+    if "</body>" in base_html:
+        return base_html.replace("</body>", f"  {new_block}\n</body>", 1)
+    return base_html + "\n" + new_block
+
+
+def _capture_element_position(el: Any) -> dict[str, Any]:
+    """Capture DOM position anchors so a removed element can be restored at its exact spot."""
+    parent = getattr(el, "parent", None)
+    parent_id = str(parent.get("id") or "") if parent and getattr(parent, "get", None) else ""
+    parent_classes = list(parent.get("class") or []) if parent and getattr(parent, "get", None) else []
+    parent_tag = getattr(parent, "name", "") if parent else ""
+    prev_id = ""
+    sib = el.find_previous_sibling()
+    while sib is not None:
+        if getattr(sib, "get", None) and sib.get("id"):
+            prev_id = str(sib.get("id"))
+            break
+        sib = sib.find_previous_sibling()
+    next_id = ""
+    sib = el.find_next_sibling()
+    while sib is not None:
+        if getattr(sib, "get", None) and sib.get("id"):
+            next_id = str(sib.get("id"))
+            break
+        sib = sib.find_next_sibling()
+    elem_children = [c for c in (parent.children if parent else []) if getattr(c, "name", None)]
+    try:
+        child_idx = elem_children.index(el)
+    except ValueError:
+        child_idx = len(elem_children)
+    return {
+        "parent_tag": parent_tag,
+        "parent_id": parent_id,
+        "parent_classes": parent_classes,
+        "prev_sibling_id": prev_id,
+        "next_sibling_id": next_id,
+        "child_index": child_idx,
+    }
+
+
+def _insert_fragment_at_position(soup: Any, fragment_html: str, pos: dict[str, Any], *, fallback_scope: Any = None) -> bool:
+    """Re-insert saved HTML fragment near its original DOM position."""
+    from bs4 import BeautifulSoup
+
+    frag = BeautifulSoup(fragment_html, "html.parser")
+    nodes = [n for n in list(frag.contents) if str(n).strip()]
+    if not nodes:
+        return False
+
+    prev_id = str(pos.get("prev_sibling_id") or "").strip()
+    if prev_id:
+        prev_el = soup.find(id=prev_id)
+        if prev_el is not None:
+            anchor = prev_el
+            for n in nodes:
+                anchor.insert_after(n)
+                anchor = n
+            return True
+
+    next_id = str(pos.get("next_sibling_id") or "").strip()
+    if next_id:
+        next_el = soup.find(id=next_id)
+        if next_el is not None:
+            for n in nodes:
+                next_el.insert_before(n)
+            return True
+
+    target_parent = None
+    parent_id = str(pos.get("parent_id") or "").strip()
+    parent_classes = [str(c).strip() for c in (pos.get("parent_classes") or []) if str(c).strip()]
+    parent_tag = str(pos.get("parent_tag") or "").strip()
+    if parent_id:
+        target_parent = soup.find(id=parent_id)
+    if target_parent is None and parent_classes:
+        for cand in soup.find_all(parent_tag or True):
+            cand_cls = {str(c).strip() for c in (cand.get("class") or [])}
+            if set(parent_classes).issubset(cand_cls):
+                target_parent = cand
+                break
+    if target_parent is None:
+        target_parent = fallback_scope or soup.find("main") or soup.find("body") or soup
+
+    elem_children = [c for c in target_parent.children if getattr(c, "name", None)]
+    idx = int(pos.get("child_index") if pos.get("child_index") is not None else len(elem_children))
+    if 0 <= idx < len(elem_children):
+        ref = elem_children[idx]
+        for n in nodes:
+            ref.insert_before(n)
+    else:
+        for n in nodes:
+            target_parent.append(n)
+    return True
+
+
+def _norm_txt(value: str) -> str:
+    return re.sub(r"\s+", " ", str(value or "")).strip().lower()
+
+
+def _is_safe_removable_section(tag: Any) -> bool:
+    if not tag or getattr(tag, "name", None) in (None, "html", "body", "head", "main", "script", "style"):
+        return False
+    if tag.find("main") is not None:
+        return False
+    # Guard against accidentally deleting a page-level wrapper containing multiple sections.
+    if len(tag.find_all("section")) > 1:
+        return False
+    return True
+
+
+def _find_section_element(soup: Any, sec_id: str, section_meta: dict[str, Any] | None = None) -> Any:
+    """Locate the single best matching DOM element for a section ID inside BeautifulSoup."""
+    sid = (sec_id or "").strip().lower()
+    if not sid:
+        return None
+
+    candidate_tags = ("section", "header", "footer", "article", "aside", "div")
+
+    # 1. Exact data-section match
+    for el in soup.find_all(candidate_tags):
+        if str(el.get("data-section") or "").strip().lower() == sid and _is_safe_removable_section(el):
+            return el
+
+    # 2. Exact id match
+    for el in soup.find_all(candidate_tags):
+        if str(el.get("id") or "").strip().lower() == sid and _is_safe_removable_section(el):
+            return el
+
+    # 3. Semantic id / class match for well-known section types
+    patterns = _SECTION_SEMANTIC_PATTERNS.get(sid, ())
+    if patterns:
+        for preferred in (("section", "header", "article", "aside"), ("div",)):
+            for el in soup.find_all(preferred):
+                if not _is_safe_removable_section(el):
+                    continue
+                el_id = str(el.get("id") or "").lower()
+                el_cls = " ".join(el.get("class") or []).lower()
+                if any(p in el_id or p in el_cls for p in patterns):
+                    if sid in ("hero", "banner") and el.name == "header" and el.find("nav") and not el.find("h1"):
+                        continue
+                    return el
+
+        if sid in ("hero", "banner"):
+            main_el = soup.find("main")
+            first_sec = main_el.find("section", recursive=False) if main_el else None
+            if first_sec and _is_safe_removable_section(first_sec):
+                return first_sec
+
+    # 4. Class token match (e.g. .pricing, .pricing-section, .pricing_section)
+    tokens = {sid, f"{sid}-section", f"{sid}_section", f"{sid}section"}
+    for preferred in (("section", "article", "aside"), ("div",)):
+        for el in soup.find_all(preferred):
+            if not _is_safe_removable_section(el):
+                continue
+            cls_set = {str(c).strip().lower() for c in (el.get("class") or [])}
+            if cls_set & tokens:
+                return el
+
+    # 5. Heading text fallback using orig_sections metadata
+    meta = section_meta.get(sec_id) or section_meta.get(sid) if isinstance(section_meta, dict) else None
+    if isinstance(meta, dict):
+        titles = [
+            _norm_txt(meta.get(k) or "")
+            for k in ("headline", "title", "sectionTitle", "name")
+            if _norm_txt(meta.get(k) or "") and len(_norm_txt(meta.get(k) or "")) >= 3
+        ]
+        if titles:
+            for preferred in (("section", "article"), ("div",)):
+                for el in soup.find_all(preferred):
+                    if el.name == "div" and (el.find_parent("section") is not None or el.find("section") is not None):
+                        continue
+                    if not _is_safe_removable_section(el):
+                        continue
+                    for hd in el.find_all(("h1", "h2", "h3")):
+                        htxt = _norm_txt(hd.get_text(" "))
+                        if htxt and any(htxt == t or t in htxt or htxt in t for t in titles):
+                            return el
+
+    return None
+
+
+def _strip_section_custom_colors(html: str, sec_id: str) -> str:
+    """Remove persisted studio-custom-colors block and metadata entry for a deleted section."""
+    if not html or "studio-custom-colors" not in html.lower():
+        return html
+    safe_key = re.sub(r"[^a-zA-Z0-9_-]", "", str(sec_id or ""))
+    if not safe_key:
+        return html
+
+    style_m = re.search(r'<style\b[^>]*\bid=["\']studio-custom-colors["\'][^>]*>([\s\S]*?)</style\s*>', html, flags=re.IGNORECASE)
+    if not style_m:
+        return html
+
+    inner = style_m.group(1)
+    updated_inner = re.sub(
+        rf'\s*/\*\s*\[sec:{re.escape(safe_key)}\]\s*\*/[\s\S]*?/\*\s*\[/sec:{re.escape(safe_key)}\]\s*\*/\s*',
+        "\n",
+        inner,
+        flags=re.IGNORECASE,
+    )
+    meta_m = re.search(r"/\*\s*\[studio-color-meta\]\s*(\{[\s\S]*?\})\s*\[/studio-color-meta\]\s*\*/", updated_inner)
+    if meta_m:
+        import json as _json
+        try:
+            meta_obj = _json.loads(meta_m.group(1))
+            if isinstance(meta_obj, dict) and safe_key in meta_obj:
+                meta_obj.pop(safe_key, None)
+                if meta_obj:
+                    replacement = f"/* [studio-color-meta] {_json.dumps(meta_obj, ensure_ascii=False)} [/studio-color-meta] */"
+                    updated_inner = updated_inner[: meta_m.start()] + replacement + updated_inner[meta_m.end() :]
+                else:
+                    updated_inner = updated_inner[: meta_m.start()] + updated_inner[meta_m.end() :]
+        except Exception:
+            pass
+
+    if updated_inner == inner:
+        return html
+
+    body_check = re.sub(r"/\*[\s\S]*?\*/", "", updated_inner).strip()
+    if not body_check and "[studio-color-meta]" not in updated_inner:
+        return (html[: style_m.start()] + html[style_m.end() :]).replace("  \n", "\n")
+
+    new_style = f'<style id="studio-custom-colors">\n{updated_inner.strip()}\n</style>'
+    return html[: style_m.start()] + new_style + html[style_m.end() :]
+
+
+def _remove_header_from_html(html: str, *, is_partial: bool = False) -> str:
+    if is_partial:
+        if _SHELL_HEADER_BLOCK_RE.search(html):
+            return "<!-- SITE_STUDIO_SHELL_HEADER_START -->\n<!-- Navbar removed -->\n<!-- SITE_STUDIO_SHELL_HEADER_END -->\n"
+        return "<!-- Navbar removed -->\n"
+    updated = _SHELL_HEADER_BLOCK_RE.sub("", html)
+    if updated == html:
+        from bs4 import BeautifulSoup
+        soup = BeautifulSoup(html, "html.parser")
+        changed = False
+        for hdr in list(soup.find_all("header")):
+            if hdr.find_parent(("main", "article", "section")) is None:
+                hdr.decompose()
+                changed = True
+        for drawer in list(soup.find_all("aside")):
+            d_cls = " ".join(drawer.get("class") or []).lower()
+            d_id = str(drawer.get("id") or "").lower()
+            if "drawer" in d_cls or "drawer" in d_id:
+                drawer.decompose()
+                changed = True
+        if changed:
+            updated = str(soup)
+    return _strip_section_custom_colors(updated, "navbar")
+
+
+def _remove_footer_from_html(html: str, *, is_partial: bool = False) -> str:
+    if is_partial:
+        if _SHELL_FOOTER_BLOCK_RE.search(html):
+            return "<!-- SITE_STUDIO_SHELL_FOOTER_START -->\n<!-- Footer removed -->\n<!-- SITE_STUDIO_SHELL_FOOTER_END -->\n"
+        return "<!-- Footer removed -->\n"
+    updated = _SHELL_FOOTER_BLOCK_RE.sub("", html)
+    if updated == html:
+        from bs4 import BeautifulSoup
+        soup = BeautifulSoup(html, "html.parser")
+        changed = False
+        for ftr in list(soup.find_all("footer")):
+            if ftr.find_parent(("main", "article", "section")) is None:
+                ftr.decompose()
+                changed = True
+        if changed:
+            updated = str(soup)
+    return _strip_section_custom_colors(updated, "footer")
+
+
+def remove_sections_from_html_files(
+    files_dict: dict[str, str],
+    deleted_sections: list[str] | set[str],
+    *,
+    active_page: str | None = None,
+    section_meta: dict[str, Any] | None = None,
+    trash_store: dict[str, Any] | None = None,
+    section_names: dict[str, str] | None = None,
+) -> set[str]:
+    """Delete requested sections from HTML files (shared navbar/footer sync across all pages).
+
+    When ``trash_store`` is supplied, exact removed HTML markup, DOM positions, and custom
+    color blocks are archived into ``trash_store["sections"]`` so they remain restorable.
+    """
+    from datetime import datetime, timezone
+
+    updated_files: set[str] = set()
+    norm_deleted = [str(s or "").strip() for s in (deleted_sections or []) if str(s or "").strip()]
+    if not norm_deleted:
+        return updated_files
+
+    target_page_raw = str(active_page or "index.html").replace("\\", "/")
+    target_base = posixpath.basename(target_page_raw).lower()
+    full_html_keys = [
+        k for k in files_dict
+        if str(k).lower().endswith((".html", ".htm"))
+        and not is_shared_shell_partial_path(k)
+        and posixpath.basename(str(k).replace("\\", "/")).lower() not in _EXCLUDED_DOC_BASENAMES
+    ]
+
+    def _capture_header_block(src: str, *, is_partial: bool) -> str:
+        if is_partial:
+            return src
+        hm = _SHELL_HEADER_BLOCK_RE.search(src)
+        if hm:
+            return hm.group(0)
+        from bs4 import BeautifulSoup
+        soup_c = BeautifulSoup(src, "html.parser")
+        parts: list[str] = []
+        for hdr in soup_c.find_all("header"):
+            if hdr.find_parent(("main", "article", "section")) is None:
+                parts.append(str(hdr))
+        for drawer in soup_c.find_all("aside"):
+            if "drawer" in " ".join(drawer.get("class") or []).lower() or "drawer" in str(drawer.get("id") or "").lower():
+                parts.append(str(drawer))
+        return "\n".join(parts)
+
+    def _capture_footer_block(src: str, *, is_partial: bool) -> str:
+        if is_partial:
+            return src
+        fm = _SHELL_FOOTER_BLOCK_RE.search(src)
+        if fm:
+            return fm.group(0)
+        from bs4 import BeautifulSoup
+        soup_c = BeautifulSoup(src, "html.parser")
+        parts: list[str] = []
+        for ftr in soup_c.find_all("footer"):
+            if ftr.find_parent(("main", "article", "section")) is None:
+                parts.append(str(ftr))
+        return "\n".join(parts)
+
+    def _store_trash_record(sec_id: str, display_name: str, is_shared: bool, entries: list[dict[str, Any]]) -> None:
+        if trash_store is None or not entries:
+            return
+        bucket = trash_store.setdefault("sections", [])
+        sec_low = sec_id.lower()
+        bucket[:] = [
+            it for it in bucket
+            if not (
+                str(it.get("id") or "").lower() == sec_low
+                and (is_shared or posixpath.basename(str(it.get("page") or "index.html").replace("\\", "/")).lower() == target_base)
+            )
+        ]
+        bucket.append({
+            "id": sec_id,
+            "name": display_name,
+            "page": "all" if is_shared else (posixpath.basename(target_page_raw) or "index.html"),
+            "is_shared": is_shared,
+            "deleted_at": datetime.now(timezone.utc).isoformat(),
+            "entries": entries,
+        })
+
+    for raw_sec in norm_deleted:
+        sid = raw_sec.lower()
+        friendly_name = (
+            (section_names or {}).get(raw_sec)
+            or (section_names or {}).get(sid)
+            or ("Navigation Header" if sid == "navbar" else ("Website Footer" if sid == "footer" else raw_sec.replace("_", " ").replace("-", " ").title()))
+        )
+
+        if sid == "navbar":
+            entries: list[dict[str, Any]] = []
+            for fk in list(files_dict):
+                base = posixpath.basename(str(fk).replace("\\", "/")).lower()
+                if is_shared_shell_partial_path(fk) and base in ("navbar.html", "header.html"):
+                    src = files_dict[fk]
+                    out = _remove_header_from_html(src, is_partial=True)
+                    if out != src:
+                        entries.append({"file": fk, "is_partial": True, "html": _capture_header_block(src, is_partial=True)})
+                        files_dict[fk] = out
+                        updated_files.add(fk)
+            for fk in full_html_keys:
+                src = files_dict[fk]
+                css_body, color_meta = _extract_section_custom_colors(src, "navbar")
+                captured = _capture_header_block(src, is_partial=False)
+                out = _remove_header_from_html(src, is_partial=False)
+                if out != src:
+                    if captured:
+                        entries.append({
+                            "file": fk,
+                            "is_partial": False,
+                            "html": captured,
+                            "custom_color_block": css_body,
+                            "color_meta": color_meta,
+                        })
+                    files_dict[fk] = out
+                    updated_files.add(fk)
+            _store_trash_record("navbar", friendly_name, True, entries)
+            continue
+
+        if sid == "footer":
+            entries = []
+            for fk in list(files_dict):
+                base = posixpath.basename(str(fk).replace("\\", "/")).lower()
+                if is_shared_shell_partial_path(fk) and base == "footer.html":
+                    src = files_dict[fk]
+                    out = _remove_footer_from_html(src, is_partial=True)
+                    if out != src:
+                        entries.append({"file": fk, "is_partial": True, "html": _capture_footer_block(src, is_partial=True)})
+                        files_dict[fk] = out
+                        updated_files.add(fk)
+            for fk in full_html_keys:
+                src = files_dict[fk]
+                css_body, color_meta = _extract_section_custom_colors(src, "footer")
+                captured = _capture_footer_block(src, is_partial=False)
+                out = _remove_footer_from_html(src, is_partial=False)
+                if out != src:
+                    if captured:
+                        entries.append({
+                            "file": fk,
+                            "is_partial": False,
+                            "html": captured,
+                            "custom_color_block": css_body,
+                            "color_meta": color_meta,
+                        })
+                    files_dict[fk] = out
+                    updated_files.add(fk)
+            _store_trash_record("footer", friendly_name, True, entries)
+            continue
+
+        # Regular page section: delete ONLY on the active page
+        matched_keys = [
+            fk for fk in full_html_keys
+            if posixpath.basename(str(fk).replace("\\", "/")).lower() == target_base
+        ]
+        if not matched_keys and target_base in ("", "index.html"):
+            matched_keys = full_html_keys[:1]
+
+        entries = []
+        for fk in matched_keys:
+            from bs4 import BeautifulSoup
+            src = files_dict[fk]
+            css_body, color_meta = _extract_section_custom_colors(src, raw_sec)
+            soup = BeautifulSoup(src, "html.parser")
+            sec_el = _find_section_element(soup, raw_sec, section_meta=section_meta)
+            if sec_el is not None:
+                pos = _capture_element_position(sec_el)
+                captured_html = str(sec_el)
+                sec_el.decompose()
+                out = _strip_section_custom_colors(str(soup), raw_sec)
+                if out != src:
+                    entries.append({
+                        "file": fk,
+                        "is_partial": False,
+                        "html": captured_html,
+                        "position": pos,
+                        "custom_color_block": css_body,
+                        "color_meta": color_meta,
+                    })
+                    files_dict[fk] = out
+                    updated_files.add(fk)
+        _store_trash_record(raw_sec, friendly_name, False, entries)
+
+    return updated_files
+
+
+def restore_section_from_trash(
+    files_dict: dict[str, str],
+    trash_store: dict[str, Any],
+    section_id: str,
+    *,
+    active_page: str | None = None,
+) -> tuple[set[str], dict[str, Any] | None]:
+    """Restore a previously deleted section back to its original position & colors."""
+    from bs4 import BeautifulSoup
+
+    updated_files: set[str] = set()
+    bucket = trash_store.get("sections") if isinstance(trash_store, dict) else None
+    if not isinstance(bucket, list) or not section_id:
+        return updated_files, None
+
+    sid_low = section_id.strip().lower()
+    target_base = posixpath.basename(str(active_page or "index.html").replace("\\", "/")).lower()
+    match_idx = None
+    for idx, item in enumerate(bucket):
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("id") or "").lower() != sid_low:
+            continue
+        is_shared = bool(item.get("is_shared")) or sid_low in ("navbar", "footer")
+        item_page = posixpath.basename(str(item.get("page") or "index.html").replace("\\", "/")).lower()
+        if is_shared or item_page == target_base:
+            match_idx = idx
+            break
+    if match_idx is None:
+        return updated_files, None
+
+    record = bucket.pop(match_idx)
+    for entry in record.get("entries") or []:
+        fk = entry.get("file")
+        saved_html = str(entry.get("html") or "")
+        if not fk or fk not in files_dict or not saved_html:
+            continue
+        src = files_dict[fk]
+        if entry.get("is_partial"):
+            files_dict[fk] = saved_html
+            updated_files.add(fk)
+            continue
+
+        if sid_low == "navbar":
+            if _SHELL_HEADER_BLOCK_RE.search(src):
+                out = _SHELL_HEADER_BLOCK_RE.sub(lambda _m: saved_html, src, count=1)
+            else:
+                bm = re.search(r"<body\b[^>]*>", src, flags=re.IGNORECASE)
+                out = (src[: bm.end()] + "\n" + saved_html + "\n" + src[bm.end() :]) if bm else (saved_html + "\n" + src)
+        elif sid_low == "footer":
+            if _SHELL_FOOTER_BLOCK_RE.search(src):
+                out = _SHELL_FOOTER_BLOCK_RE.sub(lambda _m: saved_html, src, count=1)
+            else:
+                script_m = re.search(r'<script\b[^>]*\bid=["\']studio-shared-shell-js["\']', src, flags=re.IGNORECASE)
+                if script_m:
+                    out = src[: script_m.start()] + saved_html + "\n" + src[script_m.start() :]
+                elif re.search(r"</body\s*>", src, flags=re.IGNORECASE):
+                    out = re.sub(r"(</body\s*>)", lambda m: saved_html + "\n" + m.group(1), src, count=1, flags=re.IGNORECASE)
+                else:
+                    out = src + "\n" + saved_html
+        else:
+            soup = BeautifulSoup(src, "html.parser")
+            if _insert_fragment_at_position(soup, saved_html, entry.get("position") or {}):
+                out = str(soup)
+            else:
+                out = src
+
+        out = _restore_section_custom_colors(
+            out,
+            str(record.get("id") or sid_low),
+            str(entry.get("custom_color_block") or ""),
+            entry.get("color_meta") if isinstance(entry.get("color_meta"), dict) else {},
+        )
+        if out != src:
+            files_dict[fk] = out
+            updated_files.add(fk)
+
+    return updated_files, {
+        "id": str(record.get("id") or section_id),
+        "name": str(record.get("name") or section_id),
+        "is_shared": bool(record.get("is_shared")),
+    }
+
+
+def remove_cards_from_html_files(
+    files_dict: dict[str, str],
+    deleted_cards: list[dict[str, Any]],
+    *,
+    active_page: str | None = None,
+    section_meta: dict[str, Any] | None = None,
+    trash_store: dict[str, Any] | None = None,
+) -> set[str]:
+    """Delete removed card items inside the active page's HTML (optionally archiving for restore)."""
+    import uuid
+    from datetime import datetime, timezone
+
+    updated_files: set[str] = set()
+    if not deleted_cards:
+        return updated_files
+
+    target_page_raw = str(active_page or "index.html").replace("\\", "/")
+    target_base = posixpath.basename(target_page_raw).lower()
+    matched_keys = [
+        fk for fk in files_dict
+        if str(fk).lower().endswith((".html", ".htm"))
+        and not is_shared_shell_partial_path(fk)
+        and posixpath.basename(str(fk).replace("\\", "/")).lower() == target_base
+    ]
+    if not matched_keys:
+        return updated_files
+
+    card_cls_re = re.compile(r"(?:^|[\s_-])(?:card|item|plan|tier|service|feature|stat|project|portfolio)(?:$|[\s_-])", re.I)
+
+    for fk in matched_keys:
+        from bs4 import BeautifulSoup
+        src = files_dict[fk]
+        soup = BeautifulSoup(src, "html.parser")
+        modified = False
+        for entry in deleted_cards:
+            if not isinstance(entry, dict):
+                continue
+            sec_id = str(entry.get("section_id") or entry.get("sectionId") or "").strip()
+            raw_title = str(entry.get("title") or "").strip()
+            raw_desc = str(entry.get("desc") or entry.get("description") or "").strip()
+            title = _norm_txt(raw_title)
+            desc = _norm_txt(raw_desc)[:40]
+            if not title and not desc:
+                continue
+
+            scope = _find_section_element(soup, sec_id, section_meta=section_meta) if sec_id else None
+            if scope is None:
+                scope = soup.find("main") or soup.find("body") or soup
+
+            candidates = []
+            for el in scope.find_all(("article", "li", "div", "a")):
+                if el.name in ("section", "main", "body"):
+                    continue
+                if el.find("section") is not None or el.find("main") is not None:
+                    continue
+                cls_str = " ".join(el.get("class") or [])
+                parent_cls = " ".join((el.parent.get("class") or [])) if el.parent and getattr(el.parent, "get", None) else ""
+                is_cardish = (
+                    el.name in ("article", "li")
+                    or bool(card_cls_re.search(cls_str))
+                    or "grid" in parent_cls.lower()
+                    or el.has_attr("data-card")
+                )
+                if not is_cardish:
+                    continue
+                txt = _norm_txt(el.get_text(" "))
+                if title and title not in txt:
+                    continue
+                if desc and desc not in txt and not title:
+                    continue
+                # Score: prefer exact match with both title & desc, and innermost (smallest text length)
+                has_both = bool(title and desc and title in txt and desc in txt)
+                if len(txt) > 1200:
+                    continue
+                nested_cardish = sum(
+                    1 for ch in el.find_all(("article", "div"), recursive=False)
+                    if card_cls_re.search(" ".join(ch.get("class") or []))
+                )
+                if nested_cardish >= 2:
+                    continue
+                candidates.append((0 if has_both else 1, len(txt), el))
+
+            if candidates:
+                candidates.sort(key=lambda item: (item[0], item[1]))
+                victim = candidates[0][2]
+                if trash_store is not None:
+                    trash_store.setdefault("cards", []).append({
+                        "id": f"card-{uuid.uuid4().hex[:10]}",
+                        "section_id": sec_id,
+                        "title": raw_title or "Untitled Item",
+                        "desc": raw_desc[:120],
+                        "page": posixpath.basename(target_page_raw) or "index.html",
+                        "file": fk,
+                        "html": str(victim),
+                        "position": _capture_element_position(victim),
+                        "deleted_at": datetime.now(timezone.utc).isoformat(),
+                    })
+                victim.decompose()
+                modified = True
+
+        if modified:
+            out = str(soup)
+            if out != src:
+                files_dict[fk] = out
+                updated_files.add(fk)
+
+    return updated_files
+
+
+def restore_card_from_trash(
+    files_dict: dict[str, str],
+    trash_store: dict[str, Any],
+    card_id: str,
+    *,
+    active_page: str | None = None,
+) -> tuple[set[str], dict[str, Any] | None]:
+    """Restore a previously deleted card back into its section container."""
+    from bs4 import BeautifulSoup
+
+    updated_files: set[str] = set()
+    bucket = trash_store.get("cards") if isinstance(trash_store, dict) else None
+    if not isinstance(bucket, list) or not card_id:
+        return updated_files, None
+
+    match_idx = next(
+        (idx for idx, c in enumerate(bucket) if isinstance(c, dict) and str(c.get("id")) == str(card_id)),
+        None,
+    )
+    if match_idx is None:
+        return updated_files, None
+
+    record = bucket.pop(match_idx)
+    fk = record.get("file")
+    saved_html = str(record.get("html") or "")
+    if not fk or fk not in files_dict or not saved_html:
+        return updated_files, None
+
+    src = files_dict[fk]
+    soup = BeautifulSoup(src, "html.parser")
+    fallback_scope = _find_section_element(soup, str(record.get("section_id") or "")) if record.get("section_id") else None
+    if _insert_fragment_at_position(soup, saved_html, record.get("position") or {}, fallback_scope=fallback_scope):
+        out = str(soup)
+        if out != src:
+            files_dict[fk] = out
+            updated_files.add(fk)
+
+    return updated_files, {
+        "id": str(record.get("id")),
+        "section_id": str(record.get("section_id") or ""),
+        "title": str(record.get("title") or "Untitled Item"),
+    }
+

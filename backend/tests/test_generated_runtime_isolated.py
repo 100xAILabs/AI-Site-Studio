@@ -47,6 +47,17 @@ class GeneratedRuntimeTests(unittest.TestCase):
         passed, log = verify(self.fullstack())
         self.assertTrue(passed, log)
 
+    def test_health_accepts_only_canonical_slash_redirect(self):
+        files = {"backend/app/main.py": 'from fastapi import FastAPI\napp=FastAPI()\n@app.get("/api/health/")\ndef health(): return {"status":"ok"}\n'}
+        passed, log = verify(files)
+        self.assertTrue(passed, log)
+
+    def test_unrelated_redirect_does_not_verify_health(self):
+        files = {"backend/app/main.py": 'from fastapi import FastAPI\nfrom starlette.responses import RedirectResponse\napp=FastAPI()\n@app.get("/api/health")\ndef health(): return RedirectResponse("/login")\n@app.get("/login")\ndef login(): return {}\n'}
+        passed, log = verify(files)
+        self.assertFalse(passed)
+        self.assertIn("Health returned 307", log)
+
     def test_auth_and_payment_validation(self):
         script = '''
 import os, json

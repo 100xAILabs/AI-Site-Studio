@@ -16,6 +16,9 @@ for _external_secret in (
     "GEMINI_API_KEY",
     "GOOGLE_API_KEY",
     "OPENAI_API_KEY",
+    "GROQ_API_KEY",
+    "OPENROUTER_API_KEY",
+    "KIMI_API_KEY",
     "ANTHROPIC_API_KEY",
     "BREVO_API_KEY",
     "RESEND_API_KEY",
@@ -29,6 +32,20 @@ for _external_secret in (
     os.environ[_external_secret] = ""
 
 import pytest
+
+
+@pytest.fixture(autouse=True)
+def isolate_ai_instance_overrides(monkeypatch):
+    # monkeypatching an instance method restores a bound method in __dict__,
+    # which can shadow later class-level mocks and accidentally call a provider.
+    from app.services.ai_service import ai_service, _groq_model_cooldowns
+    original = dict(ai_service.__dict__)
+    _groq_model_cooldowns.clear()
+    yield
+    monkeypatch.undo()
+    ai_service.__dict__.clear()
+    ai_service.__dict__.update(original)
+    _groq_model_cooldowns.clear()
 
 class FakeRedis:
     """In-memory Redis mock for tests."""

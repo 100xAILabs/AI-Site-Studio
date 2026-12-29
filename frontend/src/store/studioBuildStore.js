@@ -10,6 +10,7 @@ const AGENTS = [
   "Frontend Dev Agent",
   "SEO & A11y Agent",
   "Testing & Audit Agent",
+  "Release Audit & Fix Agent",
   "Packaging Agent",
 ];
 
@@ -139,7 +140,7 @@ export const useStudioBuildStore = create((set, get) => ({
 
           if (item.type === "agent") {
             const activePipelineList = stack === "html-css-js"
-              ? AGENTS.filter((a) => !["Architect Agent", "DB Schema Agent", "Backend Dev Agent"].includes(a))
+              ? AGENTS.filter((a) => !["DB Schema Agent", "Backend Dev Agent"].includes(a))
               : AGENTS;
             const agentIndex = activePipelineList.indexOf(item.agent);
             const calculatedProgress = agentIndex >= 0 ? Math.min(95, Math.round(((agentIndex + 1) / activePipelineList.length) * 100)) : get().progress;

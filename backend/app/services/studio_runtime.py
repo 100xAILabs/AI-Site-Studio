@@ -377,6 +377,15 @@ class StudioRuntime:
                 configured_volume = str(getattr(settings, "STUDIO_NPM_CACHE_VOLUME", "") or "").strip()
                 if configured_volume:
                     cache_volume = self._ensure_volume(configured_volume)
+                    # Named volumes start root-owned. Only this trusted helper
+                    # receives CHOWN; generated install/build commands stay uid 1000.
+                    client.containers.run(
+                        self.IMAGE, command=["chown", "-R", "1000:1000", "/npm-cache"],
+                        user="0:0", volumes={cache_volume.name: {"bind": "/npm-cache", "mode": "rw"}},
+                        network_disabled=True, read_only=True, cap_drop=["ALL"],
+                        cap_add=["CHOWN", "DAC_OVERRIDE"], security_opt=["no-new-privileges:true"],
+                        remove=True,
+                    )
                     mounts[cache_volume.name] = {"bind": "/npm-cache", "mode": "rw"}
                 else:
                     cache_path = Path(settings.NPM_CACHE_DIR).expanduser().resolve()

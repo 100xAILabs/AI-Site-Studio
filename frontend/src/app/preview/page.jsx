@@ -16,7 +16,7 @@ import React, { useState, useEffect, useRef, useMemo, useCallback } from "react"
 import { Link, useNavigate, useLocation } from "react-router-dom";
 import {
   Image, UploadCloud, Palette, Paintbrush,
-  Monitor, Laptop, Tablet, Smartphone, Sun, Moon, Grid,
+  Monitor, Laptop, Tablet, Smartphone, Sun, Moon, Grid, ZoomIn, ZoomOut,
   RefreshCw, Zap, Layers, FileText, Sparkles, Star, Mail,
   Shield, AlertCircle, Edit3, Trash2, Eraser, Plus, Check,
   Copy, RotateCcw, ArrowLeft, Sliders, Globe, Bot, Send,
@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import { cn, formatPrice } from "@/lib/utils";
 import { api } from "@/lib/api";
+import CanvasInspector from "@/components/CanvasInspector";
 import { useCartStore } from "@/store";
 import { useAuthStore } from "@/store/authStore";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -461,111 +462,12 @@ function detectTemplateSections(templateData, pages) {
   return detected;
 }
 
-export const dispatchLiveIframeColor = (cleanHex) => {
-  try {
-    if (!cleanHex || typeof cleanHex !== "string") return;
-    const clean = cleanHex.replace('#', '');
-    const hex = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean;
-    const rParsed = parseInt(hex.substring(0, 2), 16);
-    const gParsed = parseInt(hex.substring(2, 4), 16);
-    const bParsed = parseInt(hex.substring(4, 6), 16);
-    const r = Number.isNaN(rParsed) ? 79 : rParsed;
-    const g = Number.isNaN(gParsed) ? 70 : gParsed;
-    const b = Number.isNaN(bParsed) ? 229 : bParsed;
-    const rH = Math.max(0, Math.floor(r * 0.82));
-    const gH = Math.max(0, Math.floor(g * 0.82));
-    const bH = Math.max(0, Math.floor(b * 0.82));
-    const hoverColor = '#' + [rH, gH, bH].map((x) => x.toString(16).padStart(2, '0')).join('');
-    const fullHex = `#${hex.toUpperCase()}`;
-    const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-    // Never flip the entire website background to pitch-black dark mode when choosing a dark primary color.
-    // Primary color strictly controls primary buttons, shared CTA, brand badge, and primary text accents.
-    const btnTextColor = luminance > 0.65 ? '#0F172A' : '#FFFFFF';
-    const gradCss = `linear-gradient(135deg, ${fullHex} 0%, ${hoverColor} 100%)`;
-    const gradRevCss = `linear-gradient(135deg, ${hoverColor} 0%, ${fullHex} 100%)`;
-
-    const iframes = document.querySelectorAll("iframe");
-    iframes.forEach((frame) => {
-      // 1. PostMessage to iframe sandbox listener
-      try {
-        frame.contentWindow?.postMessage(
-          { type: "UPDATE_THEME_COLOR", color: fullHex, hoverColor },
-          "*"
-        );
-      } catch (_) {}
-
-      // 2. Direct DOM override if accessible
-      try {
-        if (frame.contentDocument) {
-          const doc = frame.contentDocument;
-          let styleTag = doc.getElementById("studio-live-theme-override");
-          if (!styleTag) {
-            styleTag = doc.createElement("style");
-            styleTag.id = "studio-live-theme-override";
-            doc.head?.appendChild(styleTag);
-          }
-          styleTag.textContent = `
-            :root, :root[data-theme="light"], :root[data-theme="dark"], html, body {
-              --c-primary: ${fullHex} !important;
-              --c-primary-hover: ${hoverColor} !important;
-              --color-primary: ${fullHex} !important;
-              --color-primary-dark: ${hoverColor} !important;
-              --color-primary-hover: ${hoverColor} !important;
-              --primary: ${fullHex} !important;
-              --primary-color: ${fullHex} !important;
-              --primary-hover: ${hoverColor} !important;
-              --primary-dark: ${hoverColor} !important;
-              --theme-color: ${fullHex} !important;
-              --cta-bg: ${fullHex} !important;
-              --ss-cta-bg: ${fullHex} !important;
-              --ss-cta-hover-bg: ${hoverColor} !important;
-              --ss-cta-fg: ${btnTextColor} !important;
-              --ss-cta-hover-fg: ${btnTextColor} !important;
-              --ss-brand-badge-bg: ${fullHex} !important;
-              --ss-brand-badge-fg: ${btnTextColor} !important;
-              --ss-header-accent: ${fullHex} !important;
-              --ss-footer-accent: ${fullHex} !important;
-              --glow-blue: rgba(${r}, ${g}, ${b}, 0.25) !important;
-            }
-            .btn-primary, .nav-cta, .hero-cta, .primary-btn, .cta-btn, .cta-button,
-            .ss-cta-btn, [data-ss-nav-cta],
-            a.btn-primary, button.btn-primary, button[type="submit"], input[type="submit"],
-            [data-theme-color="true"], [class*="btn-primary"], [class*="nav-cta"] {
-              background: ${gradCss} !important;
-              background-color: ${fullHex} !important;
-              background-image: ${gradCss} !important;
-              border-color: ${fullHex} !important;
-              color: ${btnTextColor} !important;
-              box-shadow: 0 4px 18px rgba(${r}, ${g}, ${b}, 0.30) !important;
-            }
-            .btn-primary:hover, .nav-cta:hover, .hero-cta:hover, .primary-btn:hover,
-            .cta-btn:hover, .ss-cta-btn:hover, [data-ss-nav-cta]:hover {
-              background: ${gradRevCss} !important;
-              background-color: ${hoverColor} !important;
-              background-image: ${gradRevCss} !important;
-              border-color: ${hoverColor} !important;
-              color: ${btnTextColor} !important;
-            }
-            .text-primary, [class*="text-primary"], .nav-links a:hover, .brand-text, .gold-text {
-              color: ${fullHex} !important;
-            }
-            .pulse, .status-dot {
-              background: ${fullHex} !important;
-              box-shadow: 0 0 0 0 rgba(${r}, ${g}, ${b}, 0.45) !important;
-            }
-            #crosshair, .tape-stripe { border-color: ${fullHex} !important; }
-            #crosshair::before, #crosshair::after { background: ${fullHex} !important; }
-            ::selection { background: ${fullHex} !important; color: ${btnTextColor} !important; }
-          `;
-          ['--c-primary', '--color-primary', '--primary', '--theme-color', '--ss-cta-bg', '--ss-brand-badge-bg'].forEach((p) => {
-            try { doc.documentElement.style.setProperty(p, fullHex, 'important'); } catch(_) {}
-          });
-        }
-      } catch (_) {}
-    });
-  } catch (err) {
-    console.warn("Could not dispatch live color:", err);
-  }
+export const dispatchLiveIframeColor = (color) => {
+  if (!/^#[0-9a-f]{3}([0-9a-f]{3})?$/i.test(color || "")) return;
+  const value = color.length === 4 ? "#" + [...color.slice(1)].map((c) => c + c).join("") : color;
+  document.querySelectorAll("iframe").forEach((frame) => frame.contentWindow?.postMessage({
+    type: "STUDIO_THEME_TOKENS", tokens: { "--btn-primary-bg": value, "--accent": value },
+  }, "*"));
 };
 
 export const dispatchLiveSectionScroll = (sectionId) => {
@@ -580,7 +482,7 @@ export const dispatchLiveSectionScroll = (sectionId) => {
   } catch (_) {}
 };
 
-export const dispatchLiveContentUpdate = (sectionId, key, value, prevValue = null) => {
+export const dispatchLiveContentUpdate = (sectionId, key, value, prevValue = null, extra = null) => {
   try {
     if (typeof value === "undefined") return;
     const payload = {
@@ -588,7 +490,8 @@ export const dispatchLiveContentUpdate = (sectionId, key, value, prevValue = nul
       sectionId,
       key,
       value,
-      prevValue
+      prevValue,
+      ...(extra && typeof extra === "object" ? extra : {})
     };
     const iframes = document.querySelectorAll("iframe");
     iframes.forEach((frame) => {
@@ -598,6 +501,25 @@ export const dispatchLiveContentUpdate = (sectionId, key, value, prevValue = nul
     });
   } catch (err) {
     console.warn("Could not dispatch live content update:", err);
+  }
+};
+
+export const dispatchLiveSectionToggle = (type, sectionId, meta = null) => {
+  try {
+    if (!type || !sectionId) return;
+    const payload = {
+      type,
+      sectionId,
+      ...(meta && typeof meta === "object" ? meta : {})
+    };
+    const iframes = document.querySelectorAll("iframe");
+    iframes.forEach((frame) => {
+      try {
+        frame.contentWindow?.postMessage(payload, "*");
+      } catch (_) {}
+    });
+  } catch (err) {
+    console.warn("Could not dispatch live section toggle:", err);
   }
 };
 
@@ -792,6 +714,9 @@ export default function PreviewPage() {
   const [editorMode, setEditorMode] = useState("manual"); // "manual" | "ai" | "assets"
   const [projectAssets, setProjectAssets] = useState([]);
   const [loadingAssets, setLoadingAssets] = useState(false);
+  const [assetFilter, setAssetFilter] = useState("all"); // "all" | "missing"
+  const [brokenPreviewPaths, setBrokenPreviewPaths] = useState(() => new Set());
+  const [loadedPreviewKeys, setLoadedPreviewKeys] = useState(() => new Set());
   const [replacingAssetPath, setReplacingAssetPath] = useState(null);
   const [restoringAssetPath, setRestoringAssetPath] = useState(null);
   const [replacedAssetPaths, setReplacedAssetPaths] = useState(new Set());
@@ -799,9 +724,21 @@ export default function PreviewPage() {
   const assetFileInputRef = useRef(null);
   const [selectedAssetForUpload, setSelectedAssetForUpload] = useState(null);
 
+  const missingAssetCount = useMemo(
+    () => projectAssets.filter((a) => a.is_missing || a.is_placeholder || brokenPreviewPaths.has(a.rel_path)).length,
+    [projectAssets, brokenPreviewPaths]
+  );
+
+  const displayedProjectAssets = useMemo(
+    () => (assetFilter === "missing"
+      ? projectAssets.filter((a) => a.is_missing || a.is_placeholder || brokenPreviewPaths.has(a.rel_path))
+      : projectAssets),
+    [projectAssets, assetFilter, brokenPreviewPaths]
+  );
+
   const fetchProjectAssets = async (explicitTemplateId = null) => {
     const targetId = explicitTemplateId || effectiveTemplateId || templateId;
-    if (!targetId) return;
+    if (!targetId || targetId === "default") return;
     setLoadingAssets(true);
     try {
       const assetsEndpoint = (!explicitTemplateId && previewAccessUrl)
@@ -812,6 +749,8 @@ export default function PreviewPage() {
       if (res.ok) {
         const data = await res.json();
         setProjectAssets(data.assets || []);
+        setBrokenPreviewPaths(new Set());
+        setLoadedPreviewKeys(new Set());
       }
     } catch (err) {
       console.warn("Could not fetch project assets:", err);
@@ -821,10 +760,10 @@ export default function PreviewPage() {
   };
 
   useEffect(() => {
-    if (editorMode === "assets") {
+    if ((effectiveTemplateId && effectiveTemplateId !== "default") || previewAccessUrl) {
       fetchProjectAssets();
     }
-  }, [editorMode, effectiveTemplateId, previewAccessUrl, authToken]);
+  }, [effectiveTemplateId, previewAccessUrl, authToken]);
 
   const handleTriggerReplaceAsset = (asset) => {
     setSelectedAssetForUpload(asset);
@@ -873,6 +812,18 @@ export default function PreviewPage() {
       if (selectedAssetForUpload.code_ref) {
         formData.append("code_ref", selectedAssetForUpload.code_ref);
       }
+      if (selectedAssetForUpload.element_id) {
+        formData.append("element_id", selectedAssetForUpload.element_id);
+      }
+      if (selectedAssetForUpload.found_in) {
+        formData.append("found_in", selectedAssetForUpload.found_in);
+      }
+      if (selectedAssetForUpload.is_placeholder) {
+        formData.append("is_placeholder", "true");
+        if (typeof selectedAssetForUpload.placeholder_index === "number") {
+          formData.append("placeholder_index", String(selectedAssetForUpload.placeholder_index));
+        }
+      }
       formData.append("file", file);
       const res = await fetch(`${API_BASE}/preview/live/${draftId}/assets/replace`, {
         method: "POST",
@@ -889,10 +840,25 @@ export default function PreviewPage() {
         setIframeKey((k) => k + 1);
         setHasUnfinalizedChanges(true);
         setReplacedAssetPaths((prev) => new Set([...prev, selectedAssetForUpload.rel_path]));
+        setBrokenPreviewPaths((prev) => {
+          const next = new Set(prev);
+          next.delete(selectedAssetForUpload.rel_path);
+          return next;
+        });
+        setLoadedPreviewKeys((prev) => {
+          const next = new Set(prev);
+          for (const k of next) {
+            if (k.startsWith(`${selectedAssetForUpload.rel_path}|`)) next.delete(k);
+          }
+          return next;
+        });
         setProjectAssets((prev) =>
-          prev.map((a) => (a.rel_path === selectedAssetForUpload.rel_path ? { ...a, has_backup: true, timestamp: newTs } : a))
+          prev.map((a) => (a.rel_path === selectedAssetForUpload.rel_path ? { ...a, is_missing: false, is_placeholder: false, status: "ok", has_backup: true, preview_url: data.preview_url || a.preview_url, timestamp: newTs } : a))
         );
-        setNotice(`✓ Replaced photo "${selectedAssetForUpload.filename}"! Code remains 100% intact.`);
+        const wasSlotUpload = Boolean(selectedAssetForUpload.is_missing || selectedAssetForUpload.is_placeholder);
+        setNotice(wasSlotUpload
+          ? `✓ Uploaded image for "${selectedAssetForUpload.filename}" and linked it in your page!`
+          : `✓ Replaced photo "${selectedAssetForUpload.filename}" in your draft.`);
         setTimeout(() => setNotice(""), 4000);
         await fetchProjectAssets(draftId);
       } else {
@@ -933,6 +899,18 @@ export default function PreviewPage() {
           next.delete(asset.rel_path);
           return next;
         });
+        setBrokenPreviewPaths((prev) => {
+          const next = new Set(prev);
+          next.delete(asset.rel_path);
+          return next;
+        });
+        setLoadedPreviewKeys((prev) => {
+          const next = new Set(prev);
+          for (const k of next) {
+            if (k.startsWith(`${asset.rel_path}|`)) next.delete(k);
+          }
+          return next;
+        });
         setProjectAssets((prev) =>
           prev.map((a) =>
             a.rel_path === asset.rel_path
@@ -940,6 +918,7 @@ export default function PreviewPage() {
                   ...a,
                   has_backup: false,
                   timestamp: newTs,
+                  ...(data.preview_url ? { preview_url: data.preview_url } : {}),
                   ...(data.restored_code_ref ? { preview_url: data.restored_code_ref, code_ref: data.restored_code_ref } : {}),
                 }
               : a
@@ -976,6 +955,7 @@ export default function PreviewPage() {
   });
   const [canvasViewport, setCanvasViewport] = useState("desktop"); // "desktop" | "laptop" | "tablet" | "mobile"
   const [canvasBg, setCanvasBg] = useState("light"); // "light" | "dark" | "grid"
+  const [canvasZoom, setCanvasZoom] = useState(1); // 0.5 .. 1.5
   const [notice, setNotice] = useState("");
   const [hasUnfinalizedChanges, setHasUnfinalizedChanges] = useState(false);
   const [isRevoking, setIsRevoking] = useState(false);
@@ -1057,6 +1037,11 @@ export default function PreviewPage() {
             initialSectionPropsRef.current = JSON.parse(JSON.stringify(extRes.sections));
             dirtySectionsRef.current.clear();
             dirtyFieldsRef.current.clear();
+            deletedSectionsRef.current.clear();
+            deletedCardsRef.current = [];
+            deletedSectionNamesRef.current = {};
+            setRemovedSections(Array.isArray(extRes.removed_sections) ? extRes.removed_sections : []);
+            setRemovedCards(Array.isArray(extRes.removed_cards) ? extRes.removed_cards : []);
             setHasUnfinalizedChanges(false);
             if (extRes.brand && typeof extRes.brand === "object") {
               setBrand((prev) => ({ ...prev, ...extRes.brand }));
@@ -1280,10 +1265,17 @@ export default function PreviewPage() {
   // Dynamic Section List State
   const [sections, setSections] = useState([]);
   const [selectedSectionId, setSelectedSectionId] = useState("navbar");
+  const [designTokens, setDesignTokens] = useState(null);
+  const [previewDiagnostics, setPreviewDiagnostics] = useState([]);
+  const [buildVerified, setBuildVerified] = useState(false);
   const [editingSectionId, setEditingSectionId] = useState(null);
   const [renameInput, setRenameInput] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
   const [showAddMenu, setShowAddMenu] = useState(false);
+  const [removedSections, setRemovedSections] = useState([]);
+  const [removedCards, setRemovedCards] = useState([]);
+  const [restoringItemId, setRestoringItemId] = useState("");
+  const deletedSectionNamesRef = useRef({});
 
   // Fetch Template Details on mount and lively detect template sections
   const autoForkedRootRef = useRef("");
@@ -1490,6 +1482,11 @@ export default function PreviewPage() {
             initialProps = { ...initialProps, ...extracted.sections };
           }
           initialSectionPropsRef.current = initialProps;
+          setDesignTokens(extracted.tokens && typeof extracted.tokens === "object" ? extracted.tokens : null);
+          setPreviewDiagnostics(Array.isArray(extracted.diagnostics) ? extracted.diagnostics : []);
+          setBuildVerified(Boolean(extracted.build_verified));
+          setRemovedSections(Array.isArray(extracted.removed_sections) ? extracted.removed_sections : []);
+          setRemovedCards(Array.isArray(extracted.removed_cards) ? extracted.removed_cards : []);
           if (extracted.sections_list && extracted.sections_list.length > 0) {
             const realDetected = extracted.sections_list.map((s) => ({
               ...s,
@@ -1609,6 +1606,8 @@ export default function PreviewPage() {
   const autoSaveTimerRef = useRef(null);
   const dirtySectionsRef = useRef(new Map());
   const dirtyFieldsRef = useRef(new Map());
+  const deletedSectionsRef = useRef(new Set());
+  const deletedCardsRef = useRef([]);
   const latestSaveRef = useRef(null);
   const editHistoryRef = useRef([]);
   const [undoStepCount, setUndoStepCount] = useState(0);
@@ -1675,7 +1674,14 @@ export default function PreviewPage() {
       dispatchLiveIframeColor(value);
     } else {
       // Instantly dispatch live content update to center demo iframe without reloading
-      dispatchLiveContentUpdate(currentSection?.id, key, value, prevVal);
+      const origVal = initialSectionPropsRef.current?.[currentSection?.id]?.[key];
+      dispatchLiveContentUpdate(
+        currentSection?.id,
+        key,
+        value,
+        prevVal,
+        typeof origVal === "string" && origVal.trim() ? { originalText: origVal } : null
+      );
     }
 
     // Debounced silent background auto-save to user's database copy (Zero frontend refresh)
@@ -1733,24 +1739,67 @@ export default function PreviewPage() {
 
   const handleDeleteSection = (secId, e) => {
     if (e) e.stopPropagation();
-    setHasUnfinalizedChanges(true);
-    const target = sections.find((s) => s.id === secId);
-    if (!target) return;
+    const targetIdx = sections.findIndex((s) => s.id === secId);
+    if (targetIdx === -1) return;
+    const target = sections[targetIdx];
     if (sections.length === 1) {
       setNotice("Keep at least one section in the editor.");
       return;
     }
+
+    const prevSnapshot = sectionProps[secId]
+      ? JSON.parse(JSON.stringify(sectionProps[secId]))
+      : {};
+    editHistoryRef.current = [
+      ...editHistoryRef.current.slice(-49),
+      {
+        kind: "delete_section",
+        sectionId: secId,
+        sectionName: target.name,
+        sectionObj: target,
+        sectionIndex: targetIdx,
+        page: activePage,
+        prevProps: prevSnapshot,
+        persisted: false,
+      },
+    ];
+    setUndoStepCount(editHistoryRef.current.length);
+
+    setHasUnfinalizedChanges(true);
     const remaining = sections.filter((s) => s.id !== secId);
     setSections(remaining);
     if (selectedSectionId === secId && remaining.length > 0) {
       setSelectedSectionId(remaining[0].id);
     }
-    setNotice(`Removed "${target.name}" from this editor session. The source template is unchanged.`);
+
+    deletedSectionsRef.current.add(secId);
+    deletedSectionNamesRef.current[secId] = target.name;
+    dirtySectionsRef.current.set(secId, (dirtySectionsRef.current.get(secId) || 0) + 1);
+
+    dispatchLiveSectionToggle("REMOVE_SECTION", secId, {
+      title: prevSnapshot.headline || prevSnapshot.title || prevSnapshot.sectionTitle || ""
+    });
+
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+    }
+    autoSaveTimerRef.current = setTimeout(() => {
+      latestSaveRef.current?.(false, true);
+    }, 350);
+
+    const scopeNote = (secId === "navbar" || secId === "footer")
+      ? "across all pages"
+      : "from this page";
+    setNotice(`Deleted "${target.name}" ${scopeNote} — restorable from Removed Sections.`);
     setTimeout(() => setNotice(""), 3500);
   };
 
   const handleAddSection = (sec) => {
     if (sections.some((s) => s.id === sec.id)) return;
+    if (deletedSectionsRef.current.has(sec.id)) {
+      deletedSectionsRef.current.delete(sec.id);
+      dispatchLiveSectionToggle("RESTORE_SECTION", sec.id);
+    }
     setHasUnfinalizedChanges(true);
     setEditorMode("manual");
     const updated = [...sections, sec];
@@ -1759,6 +1808,130 @@ export default function PreviewPage() {
     setShowAddMenu(false);
     setNotice(`Added "${sec.name}" to this editor session. The source template is unchanged.`);
     setTimeout(() => setNotice(""), 3000);
+  };
+
+  const handleRemoveCard = (sectionId, cardIdx, cardObj) => {
+    if (!sectionId || !cardObj) return;
+    pushEditHistory(sectionId, "cards");
+    const cardTitle = cardObj.title || "";
+    const cardDesc = cardObj.desc || cardObj.description || "";
+    deletedCardsRef.current.push({
+      section_id: sectionId,
+      title: cardTitle,
+      desc: cardDesc,
+      tag: cardObj.tag || "",
+      link: cardObj.link || cardObj.href || cardObj.url || ""
+    });
+    dirtySectionsRef.current.set(sectionId, (dirtySectionsRef.current.get(sectionId) || 0) + 1);
+    const currentCards = Array.isArray(sectionProps[sectionId]?.cards) ? sectionProps[sectionId].cards : [];
+    const updatedCards = currentCards.filter((_, idx) => idx !== cardIdx);
+    setHasUnfinalizedChanges(true);
+    setSectionProps((prev) => ({
+      ...prev,
+      [sectionId]: {
+        ...prev[sectionId],
+        cards: updatedCards
+      }
+    }));
+    dispatchLiveContentUpdate(sectionId, "cards", updatedCards, null, {
+      removedCardIndex: cardIdx,
+      removedCardTitle: cardTitle,
+      removedCardDesc: cardDesc
+    });
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+    }
+    autoSaveTimerRef.current = setTimeout(() => {
+      latestSaveRef.current?.(false, true);
+    }, 600);
+    setNotice(`Removed "${cardTitle || `Item #${cardIdx + 1}`}" — restorable from Removed Items.`);
+    setTimeout(() => setNotice(""), 3000);
+  };
+
+  const handleRestoreSection = async (secId, secName) => {
+    if (!secId || restoringItemId) return;
+    const targetId = savedDraftIdRef.current || customDraftId || activeTemplateId;
+    if (!targetId || targetId === "default") return;
+    setRestoringItemId(`sec:${secId}`);
+    setNotice(`↩ Restoring "${secName || secId}"...`);
+    try {
+      const effectiveToken = authToken || useAuthStore.getState()?.token;
+      const res = await api.post(
+        `/preview/live/${targetId}/restore-section`,
+        { section_id: secId, page: activePage || undefined },
+        effectiveToken
+      );
+      if (res?.status === "success") {
+        const nextDraftId = res.template_id || targetId;
+        savedDraftIdRef.current = nextDraftId;
+        if (nextDraftId !== customDraftId) setCustomDraftId(nextDraftId);
+        setRemovedSections(Array.isArray(res.removed_sections) ? res.removed_sections : []);
+        setRemovedCards(Array.isArray(res.removed_cards) ? res.removed_cards : []);
+        const pageQuery = activePage ? `?page=${encodeURIComponent(activePage)}` : "";
+        const extRes = await api.get(`/preview/live/${nextDraftId}/extracted-data${pageQuery}`, effectiveToken).catch(() => null);
+        if (extRes?.status === "success" && extRes.sections) {
+          setSectionProps(extRes.sections);
+          initialSectionPropsRef.current = JSON.parse(JSON.stringify(extRes.sections));
+          if (Array.isArray(extRes.sections_list) && extRes.sections_list.length > 0) {
+            const restoredList = extRes.sections_list.map((s) => ({
+              ...s,
+              icon: ICON_MAP[s.icon] || SECTION_ICONS[s.id] || Globe
+            }));
+            setSections(restoredList);
+            if (restoredList.some((s) => s.id === secId)) setSelectedSectionId(secId);
+          }
+          if (Array.isArray(extRes.removed_sections)) setRemovedSections(extRes.removed_sections);
+          if (Array.isArray(extRes.removed_cards)) setRemovedCards(extRes.removed_cards);
+        }
+        setIframeKey((prev) => prev + 1);
+        setNotice(`✓ Restored "${secName || secId}" back into your page!`);
+      } else {
+        setNotice(`Could not restore "${secName || secId}".`);
+      }
+    } catch (err) {
+      setNotice(`Could not restore "${secName || secId}": ${err?.message || "Please try again."}`);
+    } finally {
+      setRestoringItemId("");
+      setTimeout(() => setNotice(""), 3500);
+    }
+  };
+
+  const handleRestoreCard = async (cardId, cardTitle) => {
+    if (!cardId || restoringItemId) return;
+    const targetId = savedDraftIdRef.current || customDraftId || activeTemplateId;
+    if (!targetId || targetId === "default") return;
+    setRestoringItemId(`card:${cardId}`);
+    setNotice(`↩ Restoring "${cardTitle || "item"}"...`);
+    try {
+      const effectiveToken = authToken || useAuthStore.getState()?.token;
+      const res = await api.post(
+        `/preview/live/${targetId}/restore-card`,
+        { card_id: cardId, page: activePage || undefined },
+        effectiveToken
+      );
+      if (res?.status === "success") {
+        const nextDraftId = res.template_id || targetId;
+        savedDraftIdRef.current = nextDraftId;
+        if (nextDraftId !== customDraftId) setCustomDraftId(nextDraftId);
+        setRemovedSections(Array.isArray(res.removed_sections) ? res.removed_sections : []);
+        setRemovedCards(Array.isArray(res.removed_cards) ? res.removed_cards : []);
+        const pageQuery = activePage ? `?page=${encodeURIComponent(activePage)}` : "";
+        const extRes = await api.get(`/preview/live/${nextDraftId}/extracted-data${pageQuery}`, effectiveToken).catch(() => null);
+        if (extRes?.status === "success" && extRes.sections) {
+          setSectionProps(extRes.sections);
+          initialSectionPropsRef.current = JSON.parse(JSON.stringify(extRes.sections));
+        }
+        setIframeKey((prev) => prev + 1);
+        setNotice(`✓ Restored "${cardTitle || "item"}"!`);
+      } else {
+        setNotice(`Could not restore "${cardTitle || "item"}".`);
+      }
+    } catch (err) {
+      setNotice(`Could not restore "${cardTitle || "item"}": ${err?.message || "Please try again."}`);
+    } finally {
+      setRestoringItemId("");
+      setTimeout(() => setNotice(""), 3500);
+    }
   };
 
   const handleApplyBusinessPreset = (preset) => {
@@ -1791,7 +1964,62 @@ export default function PreviewPage() {
       editHistoryRef.current = nextStack;
       setUndoStepCount(nextStack.length);
 
-      const { sectionId, sectionName, prevProps } = lastEntry;
+      const { sectionId, sectionName, prevProps, kind, sectionObj, sectionIndex, persisted } = lastEntry;
+      if (kind === "delete_section" && sectionObj) {
+        if (persisted) {
+          // Deletion already reached the saved draft archive — roll back one server revision to restore the real HTML.
+          const undoTargetId = savedDraftIdRef.current || customDraftId || effectiveTemplateId;
+          if (undoTargetId && undoTargetId !== "default" && isSignedIn) {
+            try {
+              const effectiveToken = authToken || useAuthStore.getState()?.token;
+              const undoRes = await api.post(`/preview/live/${undoTargetId}/undo-revision`, {}, effectiveToken);
+              if (undoRes?.status === "success") {
+                const pageQuery = activePage ? `?page=${encodeURIComponent(activePage)}` : "";
+                const extRes = await api.get(`/preview/live/${undoTargetId}/extracted-data${pageQuery}`, effectiveToken).catch(() => null);
+                if (extRes?.status === "success" && extRes.sections) {
+                  setSectionProps(extRes.sections);
+                  initialSectionPropsRef.current = JSON.parse(JSON.stringify(extRes.sections));
+                  if (Array.isArray(extRes.sections_list) && extRes.sections_list.length > 0) {
+                    setSections(extRes.sections_list.map((s) => ({
+                      ...s,
+                      icon: ICON_MAP[s.icon] || SECTION_ICONS[s.id] || Globe
+                    })));
+                  }
+                }
+                setSelectedSectionId(sectionId);
+                dirtySectionsRef.current.clear();
+                dirtyFieldsRef.current.clear();
+                deletedSectionsRef.current.clear();
+                deletedCardsRef.current = [];
+                setHasUnfinalizedChanges(false);
+                setIframeKey((prev) => prev + 1);
+                setNotice(`↩ Restored deleted section "${sectionName}".`);
+                setTimeout(() => setNotice(""), 3500);
+                return;
+              }
+            } catch (err) {
+              console.warn("Undo deleted section revision error:", err);
+            }
+          }
+        }
+        // Not yet persisted to backend: restore straight back into editor state + iframe DOM.
+        deletedSectionsRef.current.delete(sectionId);
+        dirtySectionsRef.current.delete(sectionId);
+        setSections((prev) => {
+          if (prev.some((s) => s.id === sectionId)) return prev;
+          const next = [...prev];
+          const insertAt = typeof sectionIndex === "number" ? Math.min(Math.max(0, sectionIndex), next.length) : next.length;
+          next.splice(insertAt, 0, sectionObj);
+          return next;
+        });
+        setSectionProps((prev) => ({ ...prev, [sectionId]: JSON.parse(JSON.stringify(prevProps || {})) }));
+        setSelectedSectionId(sectionId);
+        dispatchLiveSectionToggle("RESTORE_SECTION", sectionId);
+        setNotice(`↩ Restored "${sectionName}" (${nextStack.length} step${nextStack.length === 1 ? "" : "s"} left).`);
+        setTimeout(() => setNotice(""), 3500);
+        return;
+      }
+
       const restoredProps = JSON.parse(JSON.stringify(prevProps || {}));
       if (sectionId !== currentSection?.id) {
         setSelectedSectionId(sectionId);
@@ -1907,6 +2135,10 @@ export default function PreviewPage() {
       const res = await api.post(`/preview/live/${targetId}/apply-theme-color`, {
         primary_color: newColor
       });
+      if (res?.tokens && typeof res.tokens === "object") {
+        setDesignTokens(res.tokens);
+      }
+      setBuildVerified(Boolean(res?.build_verified));
       if (typeof res?.ai_credits === "number") {
         setUserTokens(res.ai_credits);
       }
@@ -1995,30 +2227,44 @@ export default function PreviewPage() {
         const targetId = savedDraftIdRef.current || customDraftId || activeTemplateId;
         const page_edits = {};
         const dirtySnapshot = new Map(dirtySectionsRef.current);
+        const deletedSectionsSnapshot = [...deletedSectionsRef.current];
+        const deletedSectionSet = new Set(deletedSectionsSnapshot.map((s) => String(s).toLowerCase()));
+        const deletedSectionNamesSnapshot = {};
+        deletedSectionsSnapshot.forEach((sid) => {
+          if (deletedSectionNamesRef.current[sid]) deletedSectionNamesSnapshot[sid] = deletedSectionNamesRef.current[sid];
+        });
+        const deletedCardsSnapshot = [...deletedCardsRef.current];
         sections.forEach((sec) => {
           if (isAutoSave && !dirtySnapshot.has(sec.id)) return;
           const props = sectionProps[sec.id];
           if (!props) return;
           const baselineProps = initialSectionPropsRef.current?.[sec.id];
+          const secDirtyFields = dirtyFieldsRef.current.get(sec.id) || new Set();
+          const pickField = (keys, fallback = "") => {
+            const dirtyKey = keys.find((k) => secDirtyFields.has(k) && k in props);
+            if (dirtyKey) return props[dirtyKey] ?? "";
+            const present = keys.find((k) => typeof props[k] === "string" && props[k].length > 0);
+            return present ? props[present] : fallback;
+          };
           page_edits[sec.id] = {
             ...props,
             ...(baselineProps ? { _baseline: baselineProps } : {}),
-            title: props.headline || props.title || props.sectionTitle || props.brandName || "",
-            subtitle: props.subtitle || props.subheadline || props.sectionSubtitle || "",
-            description: props.story || props.description || "",
-            cta_text: props.primaryCta || props.ctaText || props.buttonText || "",
-            cta_link: props.ctaLink || "",
-            phone: props.phone || "",
-            email: props.email || "",
-            address: props.address || "",
+            title: pickField(["headline", "title", "sectionTitle", "brandName"]),
+            subtitle: pickField(["subtitle", "subheadline", "sectionSubtitle"]),
+            description: pickField(["story", "description"]),
+            cta_text: pickField(["primaryCta", "ctaText", "buttonText"]),
+            cta_link: props.ctaLink ?? "",
+            phone: props.phone ?? "",
+            email: props.email ?? "",
+            address: props.address ?? "",
             tabs: props.tabs || [],
             filters: props.filters || [],
             cards: props.cards || [],
             socialLinks: props.socialLinks || [],
             textItems: props.textItems || [],
             tagElements: props.tagElements || [],
-            brandName: props.brandName || "",
-            logoText: props.logoText || "",
+            brandName: props.brandName ?? "",
+            logoText: props.logoText ?? "",
             navLinks: props.navLinks || []
           };
         });
@@ -2028,32 +2274,37 @@ export default function PreviewPage() {
           page_edits["navbar"] = {
             ...sectionProps.navbar,
             ...(page_edits["navbar"] || {}),
-            brandName: sectionProps.navbar.brandName || brand.business_name,
-            logoText: sectionProps.navbar.logoText || brand.logo_text,
+            brandName: sectionProps.navbar.brandName ?? "",
+            logoText: sectionProps.navbar.logoText ?? "",
             navLinks: sectionProps.navbar.navLinks || [],
-            cta_text: sectionProps.navbar.ctaText || "",
-            cta_link: sectionProps.navbar.ctaLink || ""
+            cta_text: sectionProps.navbar.ctaText ?? "",
+            cta_link: sectionProps.navbar.ctaLink ?? ""
           };
         }
 
         const effectiveToken = authToken || useAuthStore.getState()?.token;
         const changedFields = new Set([...dirtySnapshot.keys()].flatMap((id) => [...(dirtyFieldsRef.current.get(id) || [])]));
         const themeSection = [...dirtySnapshot.keys()].reverse().find((id) => dirtyFieldsRef.current.get(id)?.has("themeColor"));
+        const emailSection = [...dirtySnapshot.keys()].reverse().find((id) => dirtyFieldsRef.current.get(id)?.has("email"));
+        const phoneSection = [...dirtySnapshot.keys()].reverse().find((id) => dirtyFieldsRef.current.get(id)?.has("phone"));
         const navbarBrandChanged =
           hasNavbarSection &&
           (dirtyFieldsRef.current.get("navbar")?.has("brandName") ||
-            (sectionProps.navbar?.brandName &&
-              initialSectionPropsRef.current?.navbar?.brandName &&
+            (typeof sectionProps.navbar?.brandName === "string" &&
+              typeof initialSectionPropsRef.current?.navbar?.brandName === "string" &&
               sectionProps.navbar.brandName !== initialSectionPropsRef.current.navbar.brandName));
         const res = await api.post(`/preview/live/${targetId}/edit-manual`, {
-          business_name: navbarBrandChanged ? sectionProps.navbar?.brandName || brand.business_name : undefined,
-          about: !isAutoSave && sections.some((sec) => sec.id === "about" || sec.id === "hero") ? sectionProps.about?.story || sectionProps.about?.description || sectionProps.hero?.subheadline || undefined : undefined,
+          business_name: (navbarBrandChanged && !deletedSectionSet.has("navbar")) ? (sectionProps.navbar?.brandName ?? "") : undefined,
+          about: (!isAutoSave && !deletedSectionSet.has("about") && sections.some((sec) => sec.id === "about" || sec.id === "hero")) ? sectionProps.about?.story || sectionProps.about?.description || sectionProps.hero?.subheadline || undefined : undefined,
           primary_color: themeSection ? sectionProps[themeSection]?.themeColor || brand.primary_color : undefined,
           secondary_color: undefined,
-          contact_email: changedFields.has("email") ? sectionProps.contact?.email || sectionProps.footer?.email || brand.contact_email : undefined,
-          contact_phone: changedFields.has("phone") ? sectionProps.contact?.phone || sectionProps.footer?.phone || brand.contact_phone : undefined,
+          contact_email: emailSection ? sectionProps[emailSection]?.email || sectionProps.contact?.email || sectionProps.footer?.email || brand.contact_email : (changedFields.has("email") ? sectionProps.contact?.email || sectionProps.footer?.email || brand.contact_email : undefined),
+          contact_phone: phoneSection ? sectionProps[phoneSection]?.phone || sectionProps.contact?.phone || sectionProps.footer?.phone || brand.contact_phone : (changedFields.has("phone") ? sectionProps.contact?.phone || sectionProps.footer?.phone || brand.contact_phone : undefined),
           page: activePage,
           page_edits,
+          deleted_sections: deletedSectionsSnapshot.length > 0 ? deletedSectionsSnapshot : undefined,
+          deleted_cards: deletedCardsSnapshot.length > 0 ? deletedCardsSnapshot : undefined,
+          section_names: Object.keys(deletedSectionNamesSnapshot).length > 0 ? deletedSectionNamesSnapshot : undefined,
           use_ai: !!useAi,
           is_auto_save: !!isAutoSave
         }, effectiveToken, { timeoutMs: useAi ? 240000 : 30000 });
@@ -2061,12 +2312,27 @@ export default function PreviewPage() {
         if (!newDraftId) throw new Error("The save endpoint did not return a draft ID.");
         const savedChanges = res?.saved_changes !== false;
         savedDraftIdRef.current = newDraftId;
+        if (Array.isArray(res?.removed_sections)) setRemovedSections(res.removed_sections);
+        if (Array.isArray(res?.removed_cards)) setRemovedCards(res.removed_cards);
         if (savedChanges || isAutoSave) {
           for (const [id, version] of dirtySnapshot) {
             if (dirtySectionsRef.current.get(id) === version) {
               dirtySectionsRef.current.delete(id);
               dirtyFieldsRef.current.delete(id);
             }
+          }
+          if (deletedSectionsSnapshot.length > 0) {
+            deletedSectionsSnapshot.forEach((sid) => deletedSectionsRef.current.delete(sid));
+            if (savedChanges) {
+              editHistoryRef.current = editHistoryRef.current.map((entry) =>
+                entry.kind === "delete_section" && deletedSectionSet.has(String(entry.sectionId).toLowerCase())
+                  ? { ...entry, persisted: true }
+                  : entry
+              );
+            }
+          }
+          if (deletedCardsSnapshot.length > 0) {
+            deletedCardsRef.current = deletedCardsRef.current.slice(deletedCardsSnapshot.length);
           }
         }
         if (typeof res?.ai_credits === "number") {
@@ -2104,6 +2370,14 @@ export default function PreviewPage() {
               if (savedExt && savedExt.status === "success" && savedExt.sections) {
                 setSectionProps(savedExt.sections);
                 initialSectionPropsRef.current = JSON.parse(JSON.stringify(savedExt.sections));
+                if (deletedSectionsSnapshot.length > 0 && Array.isArray(savedExt.sections_list) && savedExt.sections_list.length > 0) {
+                  const syncedSections = savedExt.sections_list.map((s) => ({
+                    ...s,
+                    icon: ICON_MAP[s.icon] || SECTION_ICONS[s.id] || Globe
+                  }));
+                  setSections(syncedSections);
+                  setSelectedSectionId((prev) => syncedSections.some((s) => s.id === prev) ? prev : syncedSections[0].id);
+                }
                 if (savedExt.brand && typeof savedExt.brand === "object") {
                   setBrand((prev) => ({ ...prev, ...savedExt.brand }));
                 }
@@ -2112,9 +2386,9 @@ export default function PreviewPage() {
           }
           const updatedCount = Array.isArray(res?.updated_files) ? res.updated_files.length : 0;
           if (!savedChanges) {
-            setNotice("No matching source changes were detected to save.");
+            setNotice("No matching source text changed — try editing a specific field or using Save This Section.");
           } else if (useAi) {
-            setNotice(`✓ Save complete: Verified & updated ${updatedCount} file(s) in your private draft!`);
+            setNotice(updatedCount > 0 ? `✓ AI Save updated ${updatedCount} file(s) in your draft. Re-run preview/build to verify.` : "✓ AI Save finished in your draft.");
           } else if (updatedCount > 1) {
             setNotice(`✓ Saved & synced across ${updatedCount} files in your project draft!`);
           } else {
@@ -2127,9 +2401,17 @@ export default function PreviewPage() {
             u.searchParams.set("template", newDraftId);
             window.history.replaceState(null, "", u.pathname + u.search);
           } catch (_) {}
-          setNotice("✓ All changes auto-saved to your draft");
+          if (!savedChanges) {
+            setNotice("No matching source text changed yet — edits remain in the editor.");
+          } else {
+            setNotice(
+              deletedSectionsSnapshot.length > 0
+                ? `✓ Deleted ${deletedSectionsSnapshot.length} section(s) and saved to your draft`
+                : "✓ Changes auto-saved to your draft"
+            );
+          }
         }
-        return true;
+        return Boolean(savedChanges);
       } else {
         setNotice("Preview changes are local to this session. Select a template to save a draft.");
       }
@@ -2256,6 +2538,8 @@ export default function PreviewPage() {
         }
       }
       if (initialSectionPropsRef.current) {
+        deletedSectionsRef.current.clear();
+        deletedCardsRef.current = [];
         setSectionProps(JSON.parse(JSON.stringify(initialSectionPropsRef.current)));
         // Dispatch each section's reset values to live iframe DOM
         Object.entries(initialSectionPropsRef.current).forEach(([secId, sProps]) => {
@@ -2604,7 +2888,7 @@ export default function PreviewPage() {
     }
   };
 
-  const handleRunAIDebugger = async () => {
+  const handleRunAIDebugger = async (diagnosticError = "") => {
     let targetId = customDraftId || activeTemplateId;
     if (!targetId || targetId === "default") return;
     setIsDebugging(true);
@@ -2613,14 +2897,25 @@ export default function PreviewPage() {
         const forkedId = await ensureUserDraftCopy();
         if (forkedId) targetId = forkedId;
       }
-      const res = await api.post(`/preview/live/${targetId}/ai-debug`, {}, undefined, { timeoutMs: 240000 });
+      const payload = typeof diagnosticError === "string" && diagnosticError.trim() ? { error: diagnosticError.trim() } : {};
+      const res = await api.post(`/preview/live/${targetId}/ai-debug`, payload, undefined, { timeoutMs: 240000 });
       if (res?.template_id) setCustomDraftId(res.template_id);
       if (typeof res?.ai_credits === "number") {
         setUserTokens(res.ai_credits);
       }
+      setBuildVerified(Boolean(res?.build_verified));
       setNotice(res.message || "✓ Autonomous Debugger analyzed and fixed syntax errors.");
       setViewMode("live");
       setIframeKey((prev) => prev + 1);
+      try {
+        const effTok = authToken || useAuthStore.getState()?.token;
+        const pageQ = activePage && !String(activePage).startsWith("#") ? `?page=${encodeURIComponent(activePage)}` : "";
+        const savedExt = await api.get(`/preview/live/${res?.template_id || targetId}/extracted-data${pageQ}`, effTok);
+        if (savedExt?.status === "success") {
+          setPreviewDiagnostics(Array.isArray(savedExt.diagnostics) ? savedExt.diagnostics : []);
+          if (savedExt.tokens) setDesignTokens(savedExt.tokens);
+        }
+      } catch (_) {}
     } catch (err) {
       if (err?.status === 402 || err?.message?.includes("token") || err?.message?.includes("credit")) {
         setShowTokensDepletedModal(true);
@@ -2639,6 +2934,7 @@ export default function PreviewPage() {
 
   useEffect(() => {
     const onPreviewMessage = (event) => {
+      if (![...document.querySelectorAll("iframe")].some((frame) => frame.contentWindow === event.source)) return;
       const data = event?.data;
       if (!data || typeof data !== "object") return;
       const targetId = customDraftId || activeTemplateId;
@@ -2660,9 +2956,7 @@ export default function PreviewPage() {
           !autoDebugAttemptedRef.current.has(targetId) &&
           typeof handleRunAIDebuggerRef.current === "function"
         ) {
-          autoDebugAttemptedRef.current.add(targetId);
-          setNotice("Detected a preview error — automatically repairing with AI (2 tokens)...");
-          handleRunAIDebuggerRef.current();
+          setNotice("Preview compilation failed. Review the inspector diagnostic and choose Repair with AI.");
         }
       }
     };
@@ -2941,7 +3235,11 @@ export default function PreviewPage() {
               <button
                 type="button"
                 onClick={() => {
-                  setEditorMode(editorMode === "assets" ? "manual" : "assets");
+                  const nextMode = editorMode === "assets" ? "manual" : "assets";
+                  setEditorMode(nextMode);
+                  if (nextMode === "assets" && !loadingAssets) {
+                    fetchProjectAssets();
+                  }
                   if (mobilePanel === "sections") setMobilePanel("edit");
                 }}
                 className={cn(
@@ -2950,10 +3248,19 @@ export default function PreviewPage() {
                     ? "bg-emerald-500/20 border-emerald-500/50 text-emerald-700 shadow-sm"
                     : "bg-card/80 hover:bg-emerald-500/10 border-border hover:border-emerald-500/40 text-muted-foreground hover:text-emerald-500"
                 )}
-                title="Replace template photos & media assets"
+                title="View and replace template photos & missing image slots"
               >
                 <Image className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
                 <span>{editorMode === "assets" ? "Editing Photos" : "Change Photos"}</span>
+                {missingAssetCount > 0 ? (
+                  <span className="px-1.5 py-0.2 rounded-full bg-amber-500/20 text-amber-600 border border-amber-500/40 text-[10px] font-extrabold leading-tight">
+                    {missingAssetCount} missing
+                  </span>
+                ) : projectAssets.length > 0 ? (
+                  <span className="px-1.5 py-0.2 rounded-full bg-emerald-500/15 text-emerald-600 text-[10px] font-bold leading-tight">
+                    {projectAssets.length}
+                  </span>
+                ) : null}
               </button>
 
               {/* 🤖 Use AI to Change Code */}
@@ -3112,47 +3419,22 @@ export default function PreviewPage() {
             )}
 
             {templateData && (
-              <>
-                <button
-                  type="button"
-                  onClick={handleAddToCart}
-                  disabled={addedToCart || (templateData && isInCart?.(activeTemplateId))}
-                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-emerald-500/50 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 text-xs font-bold transition-all disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
-                  title="Add to cart"
-                >
-                  <ShoppingCart className="w-3.5 h-3.5 shrink-0" />
-                  <span>
-                    {addedToCart || isInCart?.(activeTemplateId) ? "In Cart ✓" : "Cart"}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleBuyNow}
-                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white text-xs font-bold shadow-sm transition-all whitespace-nowrap shrink-0 cursor-pointer"
-                  title="Buy Now"
-                >
-                  <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
-                  <span>Buy</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    const targetId = customDraftId || (activeTemplateId && activeTemplateId !== "default" ? activeTemplateId : "");
-                    navigate(
-                      targetId
-                        ? `/dashboard?tab=deployments&deployTemplate=${encodeURIComponent(targetId)}&autoOpen=true`
-                        : `/dashboard?tab=deployments&autoOpen=true`
-                    );
-                  }}
-                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-gradient-to-r from-[#f94406] to-[#ff6b2b] hover:opacity-95 text-white text-xs font-bold shadow-sm transition-all border-0 cursor-pointer whitespace-nowrap shrink-0"
-                  title="Deploy this website live with managed hosting"
-                >
-                  <Zap className="w-3.5 h-3.5 text-white fill-white shrink-0" />
-                  <span>Deploy</span>
-                </button>
-              </>
+              <button
+                type="button"
+                onClick={() => {
+                  const targetId = customDraftId || (activeTemplateId && activeTemplateId !== "default" ? activeTemplateId : "");
+                  navigate(
+                    targetId
+                      ? `/dashboard?tab=deployments&deployTemplate=${encodeURIComponent(targetId)}&autoOpen=true`
+                      : `/dashboard?tab=deployments&autoOpen=true`
+                  );
+                }}
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-gradient-to-r from-[#f94406] to-[#ff6b2b] hover:opacity-95 text-white text-xs font-bold shadow-sm transition-all border-0 cursor-pointer whitespace-nowrap shrink-0"
+                title="Deploy this website live with managed hosting"
+              >
+                <Zap className="w-3.5 h-3.5 text-white fill-white shrink-0" />
+                <span>Deploy</span>
+              </button>
             )}
           </div>
 
@@ -3178,21 +3460,6 @@ export default function PreviewPage() {
               <Sparkles className={`w-3 h-3 text-amber-300 ${savingWithAi ? "animate-spin" : ""}`} />
               <span>{savingWithAi ? "Saving..." : "AI Save (5 cr)"}</span>
             </button>
-
-            {templateData && (
-              <button
-                type="button"
-                onClick={handleAddToCart}
-                disabled={addedToCart || (templateData && isInCart?.(activeTemplateId))}
-                className="p-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 text-emerald-400 transition-all disabled:opacity-60 relative"
-                title="Add to Cart"
-              >
-                <ShoppingCart className="w-4 h-4" />
-                {(addedToCart || isInCart?.(activeTemplateId)) && (
-                  <span className="absolute -top-1 -right-1 w-2.5 h-2.5 bg-emerald-400 rounded-full" />
-                )}
-              </button>
-            )}
           </div>
         </div>
       </header>
@@ -3371,7 +3638,7 @@ export default function PreviewPage() {
                           onClick={(e) => handleDeleteSection(sec.id, e)}
                           className="sb-row-action-btn hover:text-rose-500"
                           style={{ background: "transparent", border: "none" }}
-                          title="Permanently delete this section"
+                          title="Delete section (restorable)"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -3381,6 +3648,46 @@ export default function PreviewPage() {
                 );
               })}
             </div>
+
+            {removedSections.length > 0 && (
+              <div className="mt-3 pt-3 border-t border-border/60 space-y-1.5">
+                <div className="flex items-center justify-between px-1">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-amber-500">
+                    Removed Sections ({removedSections.length})
+                  </span>
+                </div>
+                <div className="space-y-1">
+                  {removedSections.map((rem) => {
+                    const isRestoringThis = restoringItemId === `sec:${rem.id}`;
+                    return (
+                      <div
+                        key={`${rem.id}-${rem.page}`}
+                        className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border border-amber-500/25 bg-amber-500/5"
+                      >
+                        <div className="min-w-0">
+                          <span className="text-xs font-semibold block truncate text-foreground/85">
+                            {rem.name || rem.id}
+                          </span>
+                          <span className="text-[10px] text-muted-foreground block truncate">
+                            {rem.is_shared ? "All pages" : rem.page}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={Boolean(restoringItemId)}
+                          onClick={() => handleRestoreSection(rem.id, rem.name)}
+                          className="flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-500 text-[10px] font-bold shrink-0 cursor-pointer disabled:opacity-50"
+                          title={`Restore ${rem.name || rem.id}`}
+                        >
+                          <RotateCcw className={`w-3 h-3 ${isRestoringThis ? "animate-spin" : ""}`} />
+                          <span>{isRestoringThis ? "..." : "Restore"}</span>
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
         </aside>
 
@@ -3543,6 +3850,36 @@ export default function PreviewPage() {
                 </button>
               </div>
 
+              {/* Canvas Zoom In / Out Controls */}
+              <div className="flex items-center gap-0.5 rounded-lg border border-border/60 bg-muted/40 px-1 py-0.5">
+                <button
+                  type="button"
+                  onClick={() => setCanvasZoom((z) => Math.max(0.5, Number((z - 0.15).toFixed(2))))}
+                  disabled={canvasZoom <= 0.5}
+                  className="sb-tool-btn disabled:opacity-40"
+                  title="Zoom Out Canvas"
+                >
+                  <ZoomOut className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCanvasZoom(1)}
+                  className="px-1.5 text-[11px] font-mono font-semibold text-muted-foreground hover:text-foreground cursor-pointer"
+                  title="Reset Canvas Zoom to 100%"
+                >
+                  {Math.round(canvasZoom * 100)}%
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCanvasZoom((z) => Math.min(1.5, Number((z + 0.15).toFixed(2))))}
+                  disabled={canvasZoom >= 1.5}
+                  className="sb-tool-btn disabled:opacity-40"
+                  title="Zoom In Canvas"
+                >
+                  <ZoomIn className="w-3.5 h-3.5" />
+                </button>
+              </div>
+
               <button
                 type="button"
                 onClick={handleResetSection}
@@ -3568,12 +3905,16 @@ export default function PreviewPage() {
             </div>
           </div>
 
-          {/* Canvas Area with Smooth Resizing & Hardware Device Frames */}
+          {/* Canvas Area with Smooth Resizing, Zoom & Hardware Device Frames */}
           <div className={cn("sb-stage-canvas-area", `sb-bg-${canvasBg}`)}>
             {/* Viewport Outer Scroll & Alignment Container */}
             <div className={cn(
-              "w-full h-full transition-all duration-300 flex flex-col items-center",
-              canvasViewport === "desktop" ? "justify-start p-0 overflow-hidden" : "justify-start py-6 px-3 overflow-y-auto"
+              "w-full h-full transition-all duration-300 flex flex-col",
+              canvasViewport === "desktop" && canvasZoom === 1
+                ? "items-center justify-start p-0 overflow-hidden"
+                : canvasZoom > 1
+                ? "items-start justify-start p-3 overflow-auto"
+                : "items-center justify-start py-6 px-3 overflow-auto"
             )}>
               {/* Responsive Hardware Device Outer Wrapper */}
               <div
@@ -3582,16 +3923,18 @@ export default function PreviewPage() {
                   canvasViewport === "mobile" && "bg-[#181d28] p-[10px] rounded-[52px] shadow-[0_25px_70px_-15px_rgba(0,0,0,0.85),0_0_0_1px_rgba(255,255,255,0.12),inset_0_0_0_2px_rgba(0,0,0,0.5)]",
                   canvasViewport === "tablet" && "bg-[#181d28] p-[14px] rounded-[38px] shadow-[0_25px_70px_-15px_rgba(0,0,0,0.85),0_0_0_1px_rgba(255,255,255,0.1)]",
                   canvasViewport === "laptop" && "w-full bg-[#0f172a] p-[10px] pb-0 rounded-t-2xl border-[2px] border-b-0 border-[#334155] shadow-2xl",
-                  canvasViewport === "desktop" && "w-full h-full rounded-none border-0 shadow-none overflow-hidden bg-white"
+                  canvasViewport === "desktop" && "rounded-none border-0 shadow-none overflow-hidden bg-white shrink-0"
                 )}
                 style={
                   canvasViewport === "mobile"
-                    ? { width: "393px", height: "852px", maxWidth: "100%", maxHeight: "calc(100vh - 170px)" }
+                    ? { width: "393px", height: "852px", maxWidth: canvasZoom === 1 ? "100%" : undefined, maxHeight: canvasZoom === 1 ? "calc(100vh - 170px)" : undefined, zoom: canvasZoom }
                     : canvasViewport === "tablet"
-                    ? { width: "768px", height: "1024px", maxWidth: "100%", maxHeight: "calc(100vh - 170px)" }
+                    ? { width: "768px", height: "1024px", maxWidth: canvasZoom === 1 ? "100%" : undefined, maxHeight: canvasZoom === 1 ? "calc(100vh - 170px)" : undefined, zoom: canvasZoom }
                     : canvasViewport === "laptop"
-                    ? { width: "100%", maxWidth: "1024px" }
-                    : { width: "100%", height: "100%" }
+                    ? { width: "1024px", maxWidth: canvasZoom === 1 ? "100%" : undefined, zoom: canvasZoom }
+                    : canvasZoom < 1
+                    ? { width: `${100 / canvasZoom}%`, height: `${100 / canvasZoom}%`, zoom: canvasZoom }
+                    : { width: "100%", height: "100%", zoom: canvasZoom }
                 }
               >
                 {/* 1. Mobile Physical Side Buttons */}
@@ -3784,10 +4127,37 @@ export default function PreviewPage() {
                   </button>
                   <span className={cn(
                     "text-[10px] font-bold px-2 py-0.5 rounded-full transition-all flex items-center gap-1 whitespace-nowrap",
-                    lastEditedFieldKey ? "bg-emerald-500/25 text-emerald-700 ring-1 ring-emerald-500/40" : "bg-emerald-500/15 text-emerald-600"
+                    previewAccessError
+                      ? "bg-rose-500/15 text-rose-600"
+                      : !liveServerUrl
+                        ? "bg-muted text-muted-foreground"
+                        : hasUnfinalizedChanges
+                          ? "bg-amber-500/15 text-amber-600"
+                          : lastEditedFieldKey
+                            ? "bg-emerald-500/25 text-emerald-700 ring-1 ring-emerald-500/40"
+                            : "bg-emerald-500/15 text-emerald-600"
                   )}>
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
-                    <span>{lastEditedFieldKey ? "Live Synced to Demo" : "Live Synced"}</span>
+                    <span className={cn(
+                      "w-1.5 h-1.5 rounded-full shrink-0",
+                      previewAccessError
+                        ? "bg-rose-500"
+                        : !liveServerUrl
+                          ? "bg-muted-foreground"
+                          : hasUnfinalizedChanges
+                            ? "bg-amber-500 animate-pulse"
+                            : "bg-emerald-500 animate-pulse"
+                    )} />
+                    <span>
+                      {previewAccessError
+                        ? "Preview Unavailable"
+                        : !liveServerUrl
+                          ? "Loading Preview..."
+                          : hasUnfinalizedChanges
+                            ? "Unsaved Live Edits"
+                            : lastEditedFieldKey
+                              ? "Synced to Draft"
+                              : "Preview Ready"}
+                    </span>
                   </span>
                 </div>
                 <p className="text-[11px] text-muted-foreground leading-normal">
@@ -3842,7 +4212,63 @@ export default function PreviewPage() {
 
               {/* Editable Component Fields with Template-Accurate Names */}
               <div className="sb-right-content-body space-y-4 flex-1 overflow-y-auto p-4 pb-28">
-                {renderFriendlyFields(currentSection.id, currentProps, handleFieldChange, effectiveTemplateId, handleApplyThemeColorToProject)}
+                <CanvasInspector
+                  templateId={customDraftId || activeTemplateId}
+                  token={authToken}
+                  viewportMode={canvasViewport}
+                  initialTokens={designTokens}
+                  diagnostics={previewDiagnostics}
+                  buildVerified={buildVerified}
+                  onSaved={async (result, opts = {}) => {
+                    const nextId = result?.template_id || customDraftId || activeTemplateId;
+                    if (result?.template_id) setCustomDraftId(result.template_id);
+                    if (result?.tokens) setDesignTokens(result.tokens);
+                    if (Array.isArray(result?.diagnostics)) setPreviewDiagnostics(result.diagnostics);
+                    setBuildVerified(Boolean(result?.build_verified));
+                    if (!opts?.keepIframe) setIframeKey((key) => key + 1);
+                    if (nextId && nextId !== "default" && activePage && !String(activePage).startsWith("#")) {
+                      try {
+                        const effTok = authToken || useAuthStore.getState()?.token;
+                        const savedExt = await api.get(`/preview/live/${nextId}/extracted-data?page=${encodeURIComponent(activePage)}`, effTok);
+                        if (savedExt?.status === "success" && savedExt.sections) {
+                          setSectionProps((prev) => ({ ...prev, ...savedExt.sections }));
+                          initialSectionPropsRef.current = JSON.parse(JSON.stringify(savedExt.sections));
+                          if (savedExt.brand) setBrand((prev) => ({ ...prev, ...savedExt.brand }));
+                          if (savedExt.tokens) setDesignTokens(savedExt.tokens);
+                          if (Array.isArray(savedExt.diagnostics)) setPreviewDiagnostics(savedExt.diagnostics);
+                        }
+                      } catch (_) {}
+                    }
+                  }}
+                  onSelectSection={(id) => {
+                    const clean = String(id || "").toLowerCase();
+                    const matched =
+                      sections.find((section) => String(section.id).toLowerCase() === clean) ||
+                      sections.find((section) => clean === "header" && String(section.id).toLowerCase() === "navbar") ||
+                      sections.find((section) => String(section.id).toLowerCase().includes(clean) || clean.includes(String(section.id).toLowerCase()));
+                    if (matched) setSelectedSectionId(matched.id);
+                  }}
+                  onOpenPhotos={() => {
+                    setEditorMode("assets");
+                    if (!loadingAssets) fetchProjectAssets();
+                  }}
+                  onDebug={(diagMsg) => handleRunAIDebugger(diagMsg)}
+                  onPlanAiFix={(diagMsg) => {
+                    setAiInput(`Fix this compile/preview issue cleanly across the project: ${diagMsg}`);
+                    setEditorMode("ai");
+                  }}
+                />
+                {renderFriendlyFields(
+                  currentSection.id,
+                  currentProps,
+                  handleFieldChange,
+                  effectiveTemplateId,
+                  handleApplyThemeColorToProject,
+                  handleRemoveCard,
+                  removedCards.filter((c) => !c.section_id || String(c.section_id).toLowerCase() === String(currentSection.id).toLowerCase()),
+                  handleRestoreCard,
+                  restoringItemId
+                )}
 
                 <SectionTagClassInspector
                   sectionId={currentSection.id}
@@ -3970,17 +4396,52 @@ export default function PreviewPage() {
                     <ArrowLeft className="w-3.5 h-3.5 group-hover:-translate-x-0.5 transition-transform" />
                     <span>Back to Content Editor</span>
                   </button>
-                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 shrink-0">
-                    {projectAssets.length} Images Detected
-                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {missingAssetCount > 0 && (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-600 border border-amber-500/35">
+                        {missingAssetCount} Needs Upload
+                      </span>
+                    )}
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600">
+                      {projectAssets.length} {projectAssets.length === 1 ? "Image" : "Images"}
+                    </span>
+                  </div>
                 </div>
                 <div className="flex items-center gap-1.5 pt-0.5">
                   <Image className="w-4 h-4 text-emerald-400 shrink-0" />
                   <span className="font-extrabold text-xs text-foreground">Replace Photos &amp; Media</span>
                 </div>
                 <p className="text-[11px] text-muted-foreground leading-tight">
-                  Click any image to replace it with your own photo. Or click any section in the sidebar to return to content editing.
+                  Existing photos load right away below. Missing or empty <code className="font-mono text-[10px]">&lt;img&gt;</code> slots show an upload box so you can fill them directly.
                 </p>
+                {missingAssetCount > 0 && (
+                  <div className="flex items-center gap-1.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setAssetFilter("all")}
+                      className={cn(
+                        "px-2.5 py-1 rounded-lg text-[10px] font-bold border transition-all cursor-pointer",
+                        assetFilter === "all"
+                          ? "bg-emerald-500/15 text-emerald-600 border-emerald-500/40"
+                          : "bg-card/60 text-muted-foreground border-border hover:text-foreground"
+                      )}
+                    >
+                      All ({projectAssets.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAssetFilter("missing")}
+                      className={cn(
+                        "px-2.5 py-1 rounded-lg text-[10px] font-bold border transition-all cursor-pointer",
+                        assetFilter === "missing"
+                          ? "bg-amber-500/20 text-amber-600 border-amber-500/40"
+                          : "bg-card/60 text-muted-foreground border-border hover:text-amber-600"
+                      )}
+                    >
+                      Needs Upload ({missingAssetCount})
+                    </button>
+                  </div>
+                )}
               </div>
 
               {hasUnfinalizedChanges && (
@@ -4014,7 +4475,7 @@ export default function PreviewPage() {
               )}
 
               <div className="sb-right-content-body space-y-3 flex-1 overflow-y-auto p-4">
-                {loadingAssets ? (
+                {loadingAssets && projectAssets.length === 0 ? (
                   <div className="flex items-center justify-center p-8 text-xs text-muted-foreground gap-2">
                     <RefreshCw className="w-4 h-4 animate-spin text-emerald-400" />
                     <span>Scanning project images...</span>
@@ -4023,82 +4484,186 @@ export default function PreviewPage() {
                   <div className="text-center p-6 text-xs text-muted-foreground border border-dashed border-border rounded-xl">
                     <Image className="w-8 h-8 text-muted-foreground/50 mx-auto mb-2" />
                     <p className="font-semibold text-foreground">No media assets found</p>
-                    <p className="text-[11px] mt-1">This template may use external CDN images or SVG icons.</p>
+                    <p className="text-[11px] mt-1">No local images or &lt;img&gt; slots were detected in this template.</p>
+                  </div>
+                ) : displayedProjectAssets.length === 0 ? (
+                  <div className="text-center p-6 text-xs text-muted-foreground border border-dashed border-border rounded-xl">
+                    <CheckCircle2 className="w-7 h-7 text-emerald-500 mx-auto mb-2" />
+                    <p className="font-semibold text-foreground">All image slots are filled</p>
+                    <button
+                      type="button"
+                      onClick={() => setAssetFilter("all")}
+                      className="mt-2 px-3 py-1 rounded-lg bg-muted hover:bg-muted/80 text-foreground font-semibold text-[11px] cursor-pointer"
+                    >
+                      Show All Images ({projectAssets.length})
+                    </button>
                   </div>
                 ) : (
-                  projectAssets.map((asset, idx) => (
-                    <div key={idx} className="p-3 rounded-xl border border-border/70 bg-card/50 hover:border-emerald-500/40 transition-all space-y-2">
-                      <div className="flex items-center gap-3">
-                        <div className="w-14 h-14 rounded-lg overflow-hidden bg-[#f7f7f5] border border-zinc-200 flex items-center justify-center shrink-0">
-                          <img
-                            key={`${asset.rel_path}-${assetTimestamp}-${asset.timestamp || ""}`}
-                            src={
-                              asset.preview_url && /^https?:\/\//i.test(asset.preview_url)
-                                ? asset.preview_url
-                                : previewAccessBase
-                                  ? `${previewAccessBase}${String(asset.rel_path || "").replace(/^\/+/, "")}?t=${asset.timestamp || assetTimestamp}`
-                                  : `${API_BASE}/preview/live/${templateId}/${asset.rel_path}?t=${asset.timestamp || assetTimestamp}`
-                            }
-                            alt={asset.filename}
-                            className="w-full h-full object-cover"
-                            onError={(e) => { e.target.style.display = 'none'; }}
-                          />
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <p className="text-xs font-bold text-foreground truncate">{asset.filename}</p>
-                          <p className="text-[10px] text-muted-foreground truncate font-mono">
-                            {asset.found_in ? `${asset.rel_path} · ${asset.found_in}` : asset.rel_path}
-                          </p>
-                          <div className="flex items-center gap-2 mt-1 text-[10px] text-muted-foreground">
-                            {asset.width && asset.height && <span>{asset.width} × {asset.height}</span>}
-                            <span className="capitalize px-1.5 py-0.2 rounded bg-muted text-muted-foreground font-semibold">{asset.role || "Image"}</span>
+                  displayedProjectAssets.map((asset, idx) => {
+                    const isBroken = brokenPreviewPaths.has(asset.rel_path);
+                    const isPlaceholderSlot = Boolean(asset.is_placeholder);
+                    const rawPreviewUrl = typeof asset.preview_url === "string" ? asset.preview_url.trim() : "";
+                    const resolvedPreviewSrc = rawPreviewUrl
+                      ? (/^https?:\/\//i.test(rawPreviewUrl)
+                          ? rawPreviewUrl
+                          : resolvePreviewAccessUrl(rawPreviewUrl))
+                      : previewAccessBase && !asset.is_missing && !asset.is_placeholder
+                        ? `${previewAccessBase}${String(asset.rel_path || "").replace(/^\/+/, "")}?t=${asset.timestamp || assetTimestamp}`
+                        : "";
+                    const needsUpload = Boolean(asset.is_missing || asset.is_placeholder || isBroken || !resolvedPreviewSrc);
+                    const imgLoadKey = `${asset.rel_path}|${resolvedPreviewSrc}`;
+                    const isImgLoaded = loadedPreviewKeys.has(imgLoadKey);
+                    const isLogoAsset = /logo/i.test(String(asset.role || asset.filename || ""));
+
+                    return (
+                      <div
+                        key={`${asset.rel_path}-${asset.found_in || ""}-${asset.element_id || idx}`}
+                        className={cn(
+                          "p-3 rounded-xl border transition-all space-y-2",
+                          needsUpload
+                            ? "border-dashed border-amber-500/60 bg-amber-500/5 hover:border-amber-500"
+                            : "border-border/70 bg-card/50 hover:border-emerald-500/40"
+                        )}
+                      >
+                        <div className="flex items-center gap-3">
+                          {needsUpload ? (
+                            <button
+                              type="button"
+                              onClick={() => handleTriggerReplaceAsset(asset)}
+                              disabled={replacingAssetPath === asset.rel_path || restoringAssetPath === asset.rel_path}
+                              className="w-14 h-14 rounded-lg border-2 border-dashed border-amber-500/60 bg-amber-500/10 hover:bg-amber-500/20 flex flex-col items-center justify-center gap-0.5 text-amber-600 shrink-0 cursor-pointer transition-all disabled:opacity-50"
+                              title="Click to upload an image for this slot"
+                            >
+                              <UploadCloud className="w-4 h-4" />
+                              <span className="text-[9px] font-bold leading-none">Upload</span>
+                            </button>
+                          ) : (
+                            <div className="w-14 h-14 rounded-lg overflow-hidden bg-[#f7f7f5] border border-zinc-200 flex items-center justify-center shrink-0 relative">
+                              {!isImgLoaded && (
+                                <RefreshCw className="w-4 h-4 animate-spin text-muted-foreground/60 absolute pointer-events-none" />
+                              )}
+                              <img
+                                key={imgLoadKey}
+                                src={resolvedPreviewSrc}
+                                alt={asset.alt || asset.filename}
+                                className={cn(
+                                  "w-full h-full transition-opacity duration-200",
+                                  isLogoAsset ? "object-contain p-1" : "object-cover",
+                                  isImgLoaded ? "opacity-100" : "opacity-0"
+                                )}
+                                onLoad={(e) => {
+                                  if (!e.currentTarget.naturalWidth) {
+                                    setBrokenPreviewPaths((prev) => {
+                                      if (prev.has(asset.rel_path)) return prev;
+                                      const next = new Set(prev);
+                                      next.add(asset.rel_path);
+                                      return next;
+                                    });
+                                    return;
+                                  }
+                                  setLoadedPreviewKeys((prev) => {
+                                    if (prev.has(imgLoadKey)) return prev;
+                                    const next = new Set(prev);
+                                    next.add(imgLoadKey);
+                                    return next;
+                                  });
+                                }}
+                                onError={() => {
+                                  setBrokenPreviewPaths((prev) => {
+                                    if (prev.has(asset.rel_path)) return prev;
+                                    const next = new Set(prev);
+                                    next.add(asset.rel_path);
+                                    return next;
+                                  });
+                                }}
+                              />
+                            </div>
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <p className="text-xs font-bold text-foreground truncate">{asset.filename}</p>
+                              <span
+                                className={cn(
+                                  "text-[9px] font-extrabold px-1.5 py-0.5 rounded-full shrink-0 border",
+                                  isPlaceholderSlot
+                                    ? "bg-violet-500/15 text-violet-600 border-violet-500/35"
+                                    : needsUpload
+                                      ? "bg-amber-500/15 text-amber-600 border-amber-500/35"
+                                      : asset.is_external
+                                        ? "bg-sky-500/15 text-sky-600 border-sky-500/35"
+                                        : "bg-emerald-500/15 text-emerald-600 border-emerald-500/30"
+                                )}
+                              >
+                                {isPlaceholderSlot ? "Empty Slot" : needsUpload ? "Missing File" : asset.is_external ? "External URL" : "Ready"}
+                              </span>
+                            </div>
+                            <p className="text-[10px] text-muted-foreground truncate font-mono">
+                              {asset.found_in ? `${asset.rel_path} · ${asset.found_in}` : asset.rel_path}
+                            </p>
+                            {needsUpload && (
+                              <p className="text-[10px] text-amber-600/95 leading-snug mt-0.5">
+                                {isPlaceholderSlot
+                                  ? `Empty <img> slot${asset.element_id ? ` (#${asset.element_id})` : ""} — upload an image to display here.`
+                                  : `Referenced as "${asset.code_ref || asset.rel_path}" — file not found. Upload an image to fix.`}
+                              </p>
+                            )}
+                            <div className="flex items-center gap-2 mt-1 text-[10px] text-muted-foreground">
+                              {asset.width && asset.height && <span>{asset.width} × {asset.height}</span>}
+                              {asset.alt && <span className="truncate max-w-[140px]" title={asset.alt}>alt: {asset.alt}</span>}
+                              <span className="capitalize px-1.5 py-0.2 rounded bg-muted text-muted-foreground font-semibold shrink-0">{asset.role || "Image"}</span>
+                            </div>
                           </div>
                         </div>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => handleTriggerReplaceAsset(asset)}
-                          disabled={replacingAssetPath === asset.rel_path || restoringAssetPath === asset.rel_path}
-                          className="flex-1 py-1.5 px-3 rounded-lg border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:opacity-50"
-                        >
-                          {replacingAssetPath === asset.rel_path ? (
-                            <>
-                              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                              <span>Uploading...</span>
-                            </>
-                          ) : (
-                            <>
-                              <Upload className="w-3.5 h-3.5" />
-                              <span>Replace This Photo</span>
-                            </>
-                          )}
-                        </button>
-
-                        {(asset.has_backup || replacedAssetPaths.has(asset.rel_path)) && (
+                        <div className="flex items-center gap-2">
                           <button
                             type="button"
-                            onClick={() => handleRestoreAsset(asset)}
-                            disabled={restoringAssetPath === asset.rel_path || replacingAssetPath === asset.rel_path}
-                            className="py-1.5 px-3 rounded-lg border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer shrink-0 disabled:opacity-50"
-                            title="Return photo back to original template state"
+                            onClick={() => handleTriggerReplaceAsset(asset)}
+                            disabled={replacingAssetPath === asset.rel_path || restoringAssetPath === asset.rel_path}
+                            className={cn(
+                              "flex-1 py-1.5 px-3 rounded-lg border text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:opacity-50",
+                              needsUpload
+                                ? "border-amber-500/50 bg-amber-500/15 hover:bg-amber-500/25 text-amber-700"
+                                : "border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-500"
+                            )}
                           >
-                            {restoringAssetPath === asset.rel_path ? (
+                            {replacingAssetPath === asset.rel_path ? (
                               <>
                                 <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                                <span>Returning...</span>
+                                <span>Uploading...</span>
                               </>
                             ) : (
                               <>
-                                <RotateCcw className="w-3.5 h-3.5" />
-                                <span>Return</span>
+                                <Upload className="w-3.5 h-3.5" />
+                                <span>{needsUpload ? "Upload Image" : "Replace This Photo"}</span>
                               </>
                             )}
                           </button>
-                        )}
+
+                          {(asset.has_backup || replacedAssetPaths.has(asset.rel_path)) && (
+                            <button
+                              type="button"
+                              onClick={() => handleRestoreAsset(asset)}
+                              disabled={restoringAssetPath === asset.rel_path || replacingAssetPath === asset.rel_path}
+                              className="py-1.5 px-3 rounded-lg border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-500 text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer shrink-0 disabled:opacity-50"
+                              title="Return photo back to original template state"
+                            >
+                              {restoringAssetPath === asset.rel_path ? (
+                                <>
+                                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                                  <span>Returning...</span>
+                                </>
+                              ) : (
+                                <>
+                                  <RotateCcw className="w-3.5 h-3.5" />
+                                  <span>Return</span>
+                                </>
+                              )}
+                            </button>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  ))
+                    );
+                  })
                 )}
 
                 <div className="pt-4 border-t border-border/50 space-y-2">
@@ -6062,7 +6627,7 @@ function SectionTagClassInspector({ sectionId, tagElements, onUpdateTagElements 
   );
 }
 
-function renderFriendlyFields(sectionId, props, onChange, templateId = null, onApplyThemeColor = null) {
+function renderFriendlyFields(sectionId, props, onChange, templateId = null, onApplyThemeColor = null, onRemoveCard = null, sectionRemovedCards = [], onRestoreCard = null, restoringItemId = "") {
   const sid = (sectionId || "").toLowerCase();
 
   // 🧭 1. NAVIGATION HEADER CONTROLS
@@ -6699,6 +7264,11 @@ function renderFriendlyFields(sectionId, props, onChange, templateId = null, onA
 
     const removeCardItem = (cardIdx) => {
       if (cardsList.length <= 1) return;
+      const targetCard = cardsList[cardIdx];
+      if (onRemoveCard && targetCard) {
+        onRemoveCard(sectionId, cardIdx, targetCard);
+        return;
+      }
       const updated = cardsList.filter((_, idx) => idx !== cardIdx);
       onChange("cards", updated);
     };
@@ -6917,6 +7487,36 @@ function renderFriendlyFields(sectionId, props, onChange, templateId = null, onA
             <Plus className="w-3.5 h-3.5" />
             <span>+ Add Another Item (Same Structure)</span>
           </button>
+
+          {Array.isArray(sectionRemovedCards) && sectionRemovedCards.length > 0 && onRestoreCard && (
+            <div className="pt-2 space-y-1.5">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-amber-500 block">
+                Removed Items ({sectionRemovedCards.length})
+              </span>
+              {sectionRemovedCards.map((rc) => {
+                const isRestoringCard = restoringItemId === `card:${rc.id}`;
+                return (
+                  <div
+                    key={rc.id}
+                    className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border border-amber-500/25 bg-amber-500/5"
+                  >
+                    <span className="text-[11px] font-medium truncate text-foreground/85">
+                      {rc.title || "Untitled Item"}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={Boolean(restoringItemId)}
+                      onClick={() => onRestoreCard(rc.id, rc.title)}
+                      className="flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 text-amber-500 text-[10px] font-bold shrink-0 cursor-pointer disabled:opacity-50"
+                    >
+                      <RotateCcw className={`w-2.5 h-2.5 ${isRestoringCard ? "animate-spin" : ""}`} />
+                      <span>{isRestoringCard ? "..." : "Restore"}</span>
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         {/* Dynamic Section Tabs / Pills (e.g. Experience / Education) */}

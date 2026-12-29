@@ -37,24 +37,36 @@ def test_all_studio_agents_preserved():
 
 def test_active_models_and_dead_models_removed():
     fresh = Settings(_env_file=None)
-    assert fresh.GEMINI_MODEL == "gemini-3.1-pro-preview"
-    assert fresh.OPENROUTER_MODEL == "openrouter/free"
+    assert fresh.GEMINI_MODEL == "gemini-3.5-flash"
+    assert fresh.OPENROUTER_MODEL == "google/gemma-4-31b-it:free"
     assert fresh.GROQ_MODEL == "openai/gpt-oss-120b"
     assert fresh.GROQ_FAST_MODEL == "qwen/qwen3.8-27b"
-    assert fresh.OLLAMA_MODEL_CODE.startswith("qwen2.5-coder:latest")
-    assert fresh.OLLAMA_MODEL_PLANNING == "qwen2.5-coder:latest"
-    assert "qwen2.5:7b" in fresh.OLLAMA_MODEL_FALLBACK
+    assert fresh.OLLAMA_MODEL_CODE == "qwen3-coder:30b"
+    assert fresh.OLLAMA_MODEL_PLANNING == "qwen3-coder:30b"
+    assert fresh.OLLAMA_MODEL_FALLBACK == "qwen3.5:9b"
+    assert "qwen2.5:7b" not in fresh.OLLAMA_MODEL_FALLBACK
+    assert "qwen2.5-coder:7b" not in fresh.OLLAMA_MODEL_CODE
+    assert "gpt-4o-mini" not in fresh.ALT_MODEL_AI_CHAT_ASSISTANT
+    assert "gpt-4o-mini" not in fresh.ALT_MODEL_SEO_GENERATOR
     assert "deepseek/deepseek-chat:free" not in fresh.OPENROUTER_MODEL
     assert "llama-3.1-8b-instant" not in _GROQ_FALLBACK_MODELS
-    assert _GROQ_FALLBACK_MODELS == ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"]
+    assert "openai/gpt-oss-20b" not in _GROQ_FALLBACK_MODELS
+    assert _GROQ_FALLBACK_MODELS == ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"]
     assert "gemini-3.6-flash" not in _GEMINI_FALLBACK_MODELS
     assert "gemini-3.8-flash" not in _GEMINI_FALLBACK_MODELS
-    assert _GEMINI_FALLBACK_MODELS[0] == "gemini-3.1-pro-preview"
-    assert _GEMINI_FALLBACK_MODELS.index("gemini-3-flash-preview") < _GEMINI_FALLBACK_MODELS.index("gemini-3.1-flash-lite-preview")
+    assert "gemini-3.1-pro-preview" not in _GEMINI_FALLBACK_MODELS
+    assert "gemini-pro-latest" not in _GEMINI_FALLBACK_MODELS
+    assert not any("flash-lite" in m for m in _GEMINI_FALLBACK_MODELS)
+    assert _GEMINI_FALLBACK_MODELS[0] == "gemini-3.5-flash"
     assert _gemini_retry_delay_seconds("You exceeded your current quota, please check your plan and billing details.") == 3600.0
-    assert "openrouter/free" in _OPENROUTER_FREE_FALLBACK_MODELS
-    assert "openrouter" in ANALYSIS_PROVIDER_ORDER
-    assert "openrouter" in CODE_PROVIDER_ORDER
+    assert "openrouter/free" not in _OPENROUTER_FREE_FALLBACK_MODELS
+    assert "google/gemma-4-31b-it:free" in _OPENROUTER_FREE_FALLBACK_MODELS
+    assert ANALYSIS_PROVIDER_ORDER == ["gemini", "groq", "cline"]
+    assert CODE_PROVIDER_ORDER == ["gemini", "groq", "cline"]
+    assert "kimi" not in ANALYSIS_PROVIDER_ORDER and "kimi" not in CODE_PROVIDER_ORDER
+    assert "openrouter" not in ANALYSIS_PROVIDER_ORDER and "openrouter" not in CODE_PROVIDER_ORDER
+    assert all(v.get("alternative") != "gpt-4o-mini" for v in FEATURE_MODELS.values())
+    assert all(v.get("openrouter") != "openrouter/free" for v in FEATURE_MODELS.values())
 
 
 def test_feature_models_cover_every_agent_and_low_temps():
@@ -100,7 +112,7 @@ async def test_groq_think_strip_and_400_fallback_to_qwen38(monkeypatch):
 
         async def post(self, url, json=None, headers=None, timeout=None):
             calls.append((json["model"], json.get("temperature"), "response_format" in json))
-            if len(calls) == 1:
+            if len(calls) <= 2:
                 return httpx.Response(
                     400,
                     json={"error": {"message": "Failed to validate JSON"}},
@@ -132,9 +144,11 @@ async def test_groq_think_strip_and_400_fallback_to_qwen38(monkeypatch):
         on_model_used=lambda m: used.update(model=m),
     )
     assert out == '{"ok": true}'
-    assert calls[0][0] == "openai/gpt-oss-120b"
-    assert calls[1][0] == "qwen/qwen3.8-27b"
-    assert calls[1][1] == 0.25
+    # First retries higher 120b model without response_format before falling back to 27b.
+    assert calls[0] == ("openai/gpt-oss-120b", 0.25, True)
+    assert calls[1] == ("openai/gpt-oss-120b", 0.25, False)
+    assert calls[2][0] == "qwen/qwen3.8-27b"
+    assert calls[2][1] == 0.25
     assert used["model"] == "qwen/qwen3.8-27b"
 
 
@@ -210,6 +224,31 @@ async def test_groq_higher_to_lower_cooldown_fallback(monkeypatch):
     # Second request should jump straight to qwen/qwen3.8-27b while 120b cools down.
     assert ai_service.get_model_for_feature("planning_agent", provider="groq") == "qwen/qwen3.8-27b"
     _groq_model_cooldowns.clear()
+
+
+@pytest.mark.asyncio
+async def test_kimi_is_removed_and_skipped_if_passed(monkeypatch):
+    from app.core.config import settings as app_settings
+
+    monkeypatch.setattr(app_settings, "GROQ_API_KEY", "test-groq-key")
+    monkeypatch.setattr(app_settings, "AI_FREE_ONLY", False)
+
+    called_labels = []
+
+    async def fake_call(**kwargs):
+        called_labels.append(kwargs["provider_label"])
+        return '{"ok": true}'
+
+    monkeypatch.setattr(ai_service, "_call_openai_compatible_api", fake_call)
+    out = await ai_service._generate_content(
+        "Plan a website",
+        response_mime_type="application/json",
+        feature_name="planning_agent",
+        preferred_provider="kimi",
+        provider_order_override=["kimi", "groq"],
+    )
+    assert out == '{"ok": true}'
+    assert called_labels == ["Groq"]
 
 
 def test_preview_plan_agent_builds_rich_outline_and_code_context():
@@ -342,3 +381,163 @@ async def test_groq_qwen_clamps_max_tokens_to_model_limit(monkeypatch):
     )
     assert out == "<html></html>"
     assert seen_payloads[0]["max_tokens"] == 16384
+
+
+@pytest.mark.asyncio
+async def test_gemini_503_immediately_switches_to_fallback_model(monkeypatch):
+    import sys
+    ai_mod = sys.modules["app.services.ai_service"]
+
+    monkeypatch.setattr(ai_mod, "_gemini_model_cooldowns", {})
+    monkeypatch.setattr(ai_mod, "_GEMINI_FALLBACK_MODELS", ["gemini-3.5-flash", "gemini-3-flash-preview"])
+    monkeypatch.setattr(ai_service, "_gemini_api_keys", lambda: ["test-key"])
+
+    called_models = []
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def post(self, url, json=None, headers=None, timeout=None):
+            called_models.append(url)
+            if "gemini-3.5-flash" in url:
+                return httpx.Response(
+                    503,
+                    json={"error": {"message": "high demand"}},
+                    request=httpx.Request("POST", url),
+                )
+            return httpx.Response(
+                200,
+                json={"candidates": [{"content": {"parts": [{"text": "OK"}]}, "finishReason": "STOP"}]},
+                request=httpx.Request("POST", url),
+            )
+
+    monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
+    out = await ai_service._call_gemini_api(
+        "Reply OK",
+        "gemini-3.5-flash",
+        "text/plain",
+        request_timeout_seconds=30.0,
+    )
+    assert out == "OK"
+    assert len(called_models) == 2
+    assert "gemini-3.5-flash" in called_models[0]
+    assert "gemini-3-flash-preview" in called_models[1]
+    assert ai_mod._gemini_model_cooldowns.get("gemini-3.5-flash", 0) > 0
+
+
+@pytest.mark.asyncio
+async def test_gemini_primary_hang_slices_timeout_and_tries_fallback(monkeypatch):
+    import asyncio
+    import sys
+    ai_mod = sys.modules["app.services.ai_service"]
+
+    monkeypatch.setattr(ai_mod, "_gemini_model_cooldowns", {})
+    monkeypatch.setattr(ai_mod, "_GEMINI_FALLBACK_MODELS", ["gemini-3.5-flash", "gemini-3-flash-preview"])
+    monkeypatch.setattr(ai_service, "_gemini_api_keys", lambda: ["test-key"])
+
+    called_models = []
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def post(self, url, json=None, headers=None, timeout=None):
+            called_models.append(url)
+            if "gemini-3.5-flash" in url:
+                await asyncio.sleep(60.0)
+            return httpx.Response(
+                200,
+                json={"candidates": [{"content": {"parts": [{"text": "FAST_FALLBACK"}]}, "finishReason": "STOP"}]},
+                request=httpx.Request("POST", url),
+            )
+
+    monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
+    out = await ai_service._call_gemini_api(
+        "Reply OK",
+        "gemini-3.5-flash",
+        "text/plain",
+        request_timeout_seconds=25.0,
+    )
+    assert out == "FAST_FALLBACK"
+    assert len(called_models) == 2
+    assert "gemini-3-flash-preview" in called_models[1]
+    assert ai_mod._gemini_model_cooldowns.get("gemini-3.5-flash", 0) > 0
+
+
+@pytest.mark.asyncio
+async def test_all_gemini_models_tried_then_groq_then_local(monkeypatch):
+    import sys
+    from app.core.config import settings as app_settings
+    ai_mod = sys.modules["app.services.ai_service"]
+
+    monkeypatch.setattr(ai_mod, "_gemini_model_cooldowns", {})
+    monkeypatch.setattr(ai_mod, "_GEMINI_FALLBACK_MODELS", ["gemini-3.5-flash", "gemini-3-flash-preview", "gemini-flash-latest", "gemini-3.7-flash"])
+    monkeypatch.setattr(ai_service, "_gemini_api_keys", lambda: ["test-key"])
+    monkeypatch.setattr(app_settings, "GROQ_API_KEY", "test-groq-key")
+    monkeypatch.setattr(app_settings, "AI_FREE_ONLY", False)
+    monkeypatch.setattr(app_settings, "OLLAMA_MODEL", "qwen3-coder:30b")
+    monkeypatch.setattr(app_settings, "OLLAMA_MODEL_PLANNING", "qwen3-coder:30b")
+    monkeypatch.setattr(ai_service, "_installed_ollama_models", AsyncMock(return_value={"qwen3-coder:30b"}))
+
+    events = []
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def post(self, url, json=None, headers=None, timeout=None):
+            model_name = url.split("/models/")[1].split(":")[0]
+            events.append(f"gemini:{model_name}")
+            return httpx.Response(
+                503,
+                json={"error": {"message": "busy"}},
+                request=httpx.Request("POST", url),
+            )
+
+    async def fake_openai_compat(**kwargs):
+        label = kwargs["provider_label"]
+        events.append(f"compat:{label}")
+        if label == "Groq":
+            return None
+        return '{"ok": "local"}'
+
+    monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
+    monkeypatch.setattr(ai_service, "_call_openai_compatible_api", fake_openai_compat)
+
+    out = await ai_service._generate_content(
+        "Build site",
+        response_mime_type="application/json",
+        feature_name="planning_agent",
+        preferred_provider="gemini",
+        provider_order_override=["gemini", "groq", "cline"],
+        request_timeout_seconds=30.0,
+        max_local_model_attempts=1,
+    )
+    assert out == '{"ok": "local"}'
+    assert events == [
+        "gemini:gemini-3.5-flash",
+        "gemini:gemini-3-flash-preview",
+        "gemini:gemini-flash-latest",
+        "gemini:gemini-3.7-flash",
+        "compat:Groq",
+        "compat:Cline-compatible Ollama (qwen3-coder:30b)",
+    ]

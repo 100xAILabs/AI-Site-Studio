@@ -2045,6 +2045,16 @@
   color: #fff;
 }
 
+.studio-node.is-warning {
+  background: rgba(245, 158, 11, 0.08);
+  border-color: #fde68a;
+}
+
+.studio-node.is-warning .studio-node-mark {
+  background: #d97706;
+  color: #fff;
+}
+
 .studio-stream-panel {
   display: grid;
   gap: 1rem;
@@ -2171,6 +2181,11 @@
 .studio-event.is-failed {
   border-left-color: #ef4444;
   background: rgba(239, 68, 68, 0.12);
+}
+
+.studio-event.is-warning {
+  border-left-color: #f59e0b;
+  background: rgba(245, 158, 11, 0.1);
 }
 
 /* ── Keyframes ──────────────────────────────────────────────── */

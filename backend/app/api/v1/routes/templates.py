@@ -1249,6 +1249,10 @@ async def _build_template_download_package(
         if file_result and file_result[0]:
             raw_zip_bytes = file_result[0]
 
+    if (template.download_assets or {}).get("_draft_revision"):
+        from app.services.editor_drafts import export_archive
+        raw_zip_bytes = await export_archive(db, template, clean=True)
+
     # 2. Check LocalProjectManager
     if not raw_zip_bytes:
         try:
@@ -1385,6 +1389,21 @@ Commercial Single-Use License granted to **{current_user.full_name or current_us
             zf.writestr("README.md", readme_md)
             zf.writestr("package.json", package_json)
         raw_zip_bytes = buf.getvalue()
+
+    # Strip internal editor trash snapshots before delivering downloadable buyer packages
+    if b".studio_trash/" in raw_zip_bytes:
+        try:
+            stripped_buf = io.BytesIO()
+            with zipfile.ZipFile(io.BytesIO(raw_zip_bytes), "r") as z_in, zipfile.ZipFile(
+                stripped_buf, "w", compression=zipfile.ZIP_DEFLATED
+            ) as z_out:
+                for z_item in z_in.infolist():
+                    if z_item.filename.replace("\\", "/").lstrip("/").startswith(".studio_trash/"):
+                        continue
+                    z_out.writestr(z_item, z_in.read(z_item.filename))
+            raw_zip_bytes = stripped_buf.getvalue()
+        except Exception as _strip_err:
+            logger.debug("Could not strip .studio_trash metadata from download zip: %s", _strip_err)
 
     buyer_name = current_user.full_name or current_user.username or "Valued Customer"
     buyer_email = current_user.email or "customer@example.com"

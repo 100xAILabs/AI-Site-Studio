@@ -13,22 +13,75 @@ MOTION_CSS = """<style id="studio-motion-engine">
   --studio-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --studio-ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
   --studio-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --studio-accent-1: var(--primary, #f94406);
+  --studio-accent-2: var(--accent, #6366f1);
+}
+
+@view-transition {
+  navigation: auto;
 }
 
 html {
   scroll-behavior: smooth !important;
 }
 
-/* 1. Universal Hero Entrance Keyframes */
+/* Top Scroll Progress Indicator */
+.studio-scroll-progress {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 3px;
+  z-index: 9998;
+  transform-origin: 0% 50%;
+  transform: scaleX(0);
+  background: linear-gradient(90deg, var(--studio-accent-1), var(--studio-accent-2), var(--studio-accent-1));
+  background-size: 200% 100%;
+  animation: studioGradientShift 4s linear infinite;
+  pointer-events: none;
+  will-change: transform;
+}
+
+/* 1. Rich Choreographed Keyframes (Applied to EVERY Page) */
+@keyframes studioPageEnter {
+  0% { opacity: 0; transform: translateY(18px); }
+  100% { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes studioTextReveal {
+  0% { opacity: 0; transform: translateY(42px); filter: blur(8px); }
+  100% { opacity: 1; transform: translateY(0); filter: blur(0); }
+}
+
+@keyframes studioSpringPop {
+  0% { opacity: 0; transform: translateY(20px) scale(0.9); }
+  65% { opacity: 1; transform: translateY(-3px) scale(1.03); }
+  100% { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes studioClipIn {
+  0% { opacity: 0; clip-path: inset(12% 0 0 0 round 16px); transform: scale(1.1); }
+  100% { opacity: 1; clip-path: inset(0 0 0 0 round 16px); transform: scale(1); }
+}
+
 @keyframes studioFadeInUp {
-  0% {
-    opacity: 0;
-    transform: translateY(28px);
-  }
-  100% {
-    opacity: 1;
-    transform: translateY(0);
-  }
+  0% { opacity: 0; transform: translateY(36px); }
+  100% { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes studioFadeInLeft {
+  0% { opacity: 0; transform: translateX(-42px); }
+  100% { opacity: 1; transform: translateX(0); }
+}
+
+@keyframes studioFadeInRight {
+  0% { opacity: 0; transform: translateX(42px); }
+  100% { opacity: 1; transform: translateX(0); }
+}
+
+@keyframes studioScaleIn {
+  0% { opacity: 0; transform: scale(0.9); }
+  100% { opacity: 1; transform: scale(1); }
 }
 
 @keyframes studioFadeIn {
@@ -37,135 +90,246 @@ html {
 }
 
 @keyframes studioFloatSlow {
-  0%, 100% { transform: translateY(0px); }
-  50% { transform: translateY(-7px); }
+  0%, 100% { transform: translateY(0px) rotate(0deg); }
+  50% { transform: translateY(-10px) rotate(0.6deg); }
 }
 
 @keyframes studioPulseGlow {
-  0%, 100% { opacity: 0.6; transform: scale(1); }
-  50% { opacity: 1; transform: scale(1.04); }
+  0%, 100% { opacity: 0.72; transform: scale(1); filter: drop-shadow(0 0 0px rgba(99, 102, 241, 0)); }
+  50% { opacity: 1; transform: scale(1.04); filter: drop-shadow(0 8px 18px rgba(99, 102, 241, 0.25)); }
 }
 
-/* Staggered Hero Elements Entrance */
-header, .navbar, .nav-container {
-  animation: studioFadeIn 0.8s var(--studio-ease-out) both;
+@keyframes studioShimmer {
+  0% { transform: translateX(-140%) skewX(-22deg); }
+  100% { transform: translateX(250%) skewX(-22deg); }
 }
 
-.hero h1, header + main > section:first-of-type h1, main > section:first-child h1, .hero-title {
-  animation: studioFadeInUp 0.9s var(--studio-ease-out) 0.08s both;
+@keyframes studioGradientShift {
+  0% { background-position: 0% 50%; }
+  100% { background-position: 200% 50%; }
 }
 
-.hero p, header + main > section:first-of-type p, main > section:first-child p, .hero-subtitle, .lead {
-  animation: studioFadeInUp 0.9s var(--studio-ease-out) 0.22s both;
+main {
+  animation: studioPageEnter 0.7s var(--studio-ease-out) both;
 }
 
-.hero .buttons, .hero .cta, .hero .cta-group,
-header + main > section:first-of-type a.button, header + main > section:first-of-type button,
-main > section:first-child a.button, main > section:first-child button {
-  animation: studioFadeInUp 0.9s var(--studio-ease-out) 0.36s both;
+/* Staggered Hero / Interior Page-Header Choreography on EVERY Page */
+.hero .badge, .hero .eyebrow, .page-hero .badge, .page-header .eyebrow,
+main > section:first-of-type .badge, main > section:first-of-type .eyebrow {
+  animation: studioSpringPop 0.75s var(--studio-spring) 0.04s both;
 }
 
-.hero img, .hero-media, .hero-image, .hero-visual,
+.hero h1, .page-hero h1, .page-header h1, .banner h1,
+header + main > section:first-of-type h1, main > section:first-child h1, .hero-title {
+  animation: studioTextReveal 0.95s var(--studio-ease-out) 0.12s both;
+}
+
+.hero p, .page-hero p, .page-header p, .banner p,
+header + main > section:first-of-type p, main > section:first-child p, .hero-subtitle, .lead {
+  animation: studioFadeInUp 0.85s var(--studio-ease-out) 0.26s both;
+}
+
+.hero .buttons, .hero .cta, .hero .cta-group, .page-hero .cta-group,
+header + main > section:first-of-type a.button, header + main > section:first-of-type button:not([class*="ss-"]),
+main > section:first-child a.button, main > section:first-child button:not([class*="ss-"]) {
+  animation: studioSpringPop 0.85s var(--studio-spring) 0.38s both;
+}
+
+.hero img, .hero-media, .hero-image, .hero-visual, .page-hero img,
 header + main > section:first-of-type img {
-  animation: studioFadeInUp 1s var(--studio-ease-out) 0.3s both;
+  animation: studioClipIn 1.05s var(--studio-ease-out) 0.24s both;
+  transform: translate3d(0, var(--studio-parallax-y, 0px), 0);
+  will-change: transform, clip-path;
 }
 
-/* 2. Scroll Reveal Animations */
+/* 2. Multi-Direction Scroll Reveals (Triggered Strictly On Viewport Entry) */
 .studio-reveal,
 .reveal {
   opacity: 0;
-  transform: translateY(28px);
-  transition: opacity 0.85s var(--studio-ease-out), transform 0.85s var(--studio-ease-out);
-  will-change: opacity, transform;
-}
-
-.studio-reveal.is-revealed,
-.reveal.is-revealed,
-.reveal.visible {
-  opacity: 1 !important;
-  transform: translateY(0) !important;
+  transform: translateY(38px);
+  filter: blur(4px);
+  transition: opacity 0.8s var(--studio-ease-out), transform 0.8s var(--studio-ease-out), filter 0.75s var(--studio-ease-out);
+  will-change: opacity, transform, filter;
 }
 
 .studio-reveal-left {
   opacity: 0;
-  transform: translateX(-30px);
-  transition: opacity 0.85s var(--studio-ease-out), transform 0.85s var(--studio-ease-out);
-}
-.studio-reveal-left.is-revealed {
-  opacity: 1 !important;
-  transform: translateX(0) !important;
+  transform: translateX(-48px);
+  filter: blur(3px);
+  transition: opacity 0.85s var(--studio-ease-out), transform 0.85s var(--studio-ease-out), filter 0.8s var(--studio-ease-out);
+  will-change: opacity, transform, filter;
 }
 
 .studio-reveal-right {
   opacity: 0;
-  transform: translateX(30px);
-  transition: opacity 0.85s var(--studio-ease-out), transform 0.85s var(--studio-ease-out);
+  transform: translateX(48px);
+  filter: blur(3px);
+  transition: opacity 0.85s var(--studio-ease-out), transform 0.85s var(--studio-ease-out), filter 0.8s var(--studio-ease-out);
+  will-change: opacity, transform, filter;
 }
-.studio-reveal-right.is-revealed {
+
+.studio-reveal-scale {
+  opacity: 0;
+  transform: scale(0.88) translateY(24px);
+  transition: opacity 0.78s var(--studio-spring), transform 0.78s var(--studio-spring);
+  will-change: opacity, transform;
+}
+
+.studio-reveal-clip {
+  opacity: 0;
+  clip-path: inset(16% 0 0 0 round 14px);
+  transform: scale(1.06);
+  transition: opacity 0.85s var(--studio-ease-out), clip-path 0.9s var(--studio-ease-out), transform 0.95s var(--studio-ease-out);
+  will-change: opacity, clip-path, transform;
+}
+
+.studio-reveal.is-revealed,
+.studio-reveal-left.is-revealed,
+.studio-reveal-right.is-revealed,
+.studio-reveal-scale.is-revealed,
+.studio-reveal-clip.is-revealed,
+.reveal.is-revealed,
+.reveal.visible {
   opacity: 1 !important;
-  transform: translateX(0) !important;
+  transform: none !important;
+  filter: blur(0) !important;
+  clip-path: inset(0 0 0 0 round 14px) !important;
+}
+
+/* Animated Underline Accent on Revealed Section Headings (zero layout shift) */
+main section:not(:first-of-type) h2.studio-heading-accent {
+  background-image: linear-gradient(90deg, var(--studio-accent-1), var(--studio-accent-2));
+  background-repeat: no-repeat;
+  background-position: 0 100%;
+  background-size: 0% 3px;
+  padding-bottom: 0.25rem;
+  transition: opacity 0.8s var(--studio-ease-out), transform 0.8s var(--studio-ease-out), filter 0.75s var(--studio-ease-out), background-size 0.9s var(--studio-ease-out) 0.25s;
+}
+main section:not(:first-of-type) h2.studio-heading-accent.is-revealed {
+  background-size: 72px 3px;
 }
 
 /* Staggered Delay Utilities */
-.delay-100 { transition-delay: 0.1s !important; }
-.delay-200 { transition-delay: 0.2s !important; }
-.delay-300 { transition-delay: 0.3s !important; }
-.delay-400 { transition-delay: 0.4s !important; }
-.delay-500 { transition-delay: 0.5s !important; }
+.delay-100 { transition-delay: 0.08s !important; }
+.delay-200 { transition-delay: 0.16s !important; }
+.delay-300 { transition-delay: 0.24s !important; }
+.delay-400 { transition-delay: 0.32s !important; }
+.delay-500 { transition-delay: 0.4s !important; }
 
-/* 3. Modern Interactive Card & Showcase Micro-Interactions */
-.card, article, .feature, .service-card, .offering-card, .feature-card, .project-card, .pricing-card, .testimonial-card, .portfolio-card, .metric-item, .hero-card-stack, .showcase-card {
-  transition: transform 0.35s var(--studio-ease-out), box-shadow 0.35s var(--studio-ease-out), border-color 0.35s var(--studio-ease-out) !important;
+/* 3. Interactive 3D Card Tilt, Spotlight Glow & Image Zoom */
+.card, article, .feature, .service-card, .offering-card, .feature-card, .project-card,
+.pricing-card, .testimonial-card, .portfolio-card, .metric-item, .hero-card-stack,
+.showcase-card, .contact-card, .timeline-item, .process-step, .faq-item {
+  transition: transform 0.32s var(--studio-ease-out), box-shadow 0.35s var(--studio-ease-out), border-color 0.35s var(--studio-ease-out);
 }
 
-.card:hover, article:hover, .feature:hover, .service-card:hover, .offering-card:hover, .feature-card:hover, .project-card:hover, .pricing-card:hover, .testimonial-card:hover, .portfolio-card:hover, .metric-item:hover, .showcase-card:hover {
-  transform: translateY(-6px) scale(1.008) !important;
-  box-shadow: 0 20px 35px -10px rgba(0, 0, 0, 0.15), 0 0 22px rgba(99, 102, 241, 0.12) !important;
+@media (hover: hover) and (pointer: fine) {
+  .studio-tilt-card {
+    position: relative;
+    transform-style: preserve-3d;
+  }
+  .studio-tilt-card:hover {
+    transform: perspective(950px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg)) translateY(-8px) scale(1.015) !important;
+    box-shadow: 0 26px 48px -14px rgba(0, 0, 0, 0.2), 0 0 28px rgba(99, 102, 241, 0.18) !important;
+  }
+  .studio-tilt-card::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.35s ease;
+    background: radial-gradient(320px circle at var(--mx, 50%) var(--my, 50%), rgba(255, 255, 255, 0.18), transparent 65%);
+    z-index: 1;
+  }
+  .studio-tilt-card:hover::before {
+    opacity: 1;
+  }
 }
 
-/* Card image zoom effect on hover */
-.card:hover img, article:hover img, .project-card:hover img, .portfolio-card:hover img, .feature:hover img, .offering-card:hover img, .showcase-card:hover img {
-  transform: scale(1.04);
+.card img, article img, .project-card img, .portfolio-card img, .feature img,
+.offering-card img, .showcase-card img, figure img, .gallery img {
+  transition: transform 0.65s var(--studio-ease-out), filter 0.45s ease !important;
 }
-.card img, article img, .project-card img, .portfolio-card img, .feature img, .offering-card img, .showcase-card img {
-  transition: transform 0.5s var(--studio-ease-out) !important;
+.card:hover img, article:hover img, .project-card:hover img, .portfolio-card:hover img,
+.feature:hover img, .offering-card:hover img, .showcase-card:hover img, figure:hover img,
+.gallery > *:hover img {
+  transform: scale(1.07);
 }
 
-/* 4. Tactile Buttons & Controls */
-button, .button, a.button, a.btn, .btn, input[type="submit"] {
+/* 4. Tactile Magnetic Buttons With Shimmer Sweep (skipping shared .ss-* shell) */
+button:not([class*="ss-"]), .button:not([class*="ss-"]), a.button:not([class*="ss-"]),
+a.btn:not([class*="ss-"]), .btn:not([class*="ss-"]), input[type="submit"] {
   position: relative;
-  transition: transform 0.25s var(--studio-ease-out), box-shadow 0.25s var(--studio-ease-out), filter 0.25s var(--studio-ease-out), background-color 0.25s var(--studio-ease-out) !important;
+  overflow: hidden;
+  transition: transform 0.28s var(--studio-spring), box-shadow 0.28s var(--studio-ease-out), filter 0.28s var(--studio-ease-out), background-color 0.28s var(--studio-ease-out) !important;
   cursor: pointer;
 }
 
-button:hover, .button:hover, a.button:hover, a.btn:hover, .btn:hover, input[type="submit"]:hover {
-  transform: translateY(-2px);
+button:not([class*="ss-"]):hover, .button:not([class*="ss-"]):hover,
+a.button:not([class*="ss-"]):hover, a.btn:not([class*="ss-"]):hover,
+.btn:not([class*="ss-"]):hover, input[type="submit"]:hover {
+  transform: translate3d(var(--mag-x, 0px), calc(-3px + var(--mag-y, 0px)), 0);
   filter: brightness(1.08);
-  box-shadow: 0 10px 22px -6px rgba(49, 86, 201, 0.35);
+  box-shadow: 0 14px 28px -8px rgba(49, 86, 201, 0.38);
 }
 
-button:active, .button:active, a.button:active, a.btn:active, .btn:active, input[type="submit"]:active {
-  transform: translateY(0) scale(0.97) !important;
+a.btn:not([class*="ss-"])::after, a.button:not([class*="ss-"])::after,
+button.btn-primary:not([class*="ss-"])::after, button[type="submit"]::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 48%;
+  height: 100%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.34), transparent);
+  transform: translateX(-140%) skewX(-22deg);
+  pointer-events: none;
+}
+
+a.btn:not([class*="ss-"]):hover::after, a.button:not([class*="ss-"]):hover::after,
+button.btn-primary:not([class*="ss-"]):hover::after, button[type="submit"]:hover::after {
+  animation: studioShimmer 0.72s var(--studio-ease-out);
+}
+
+button:not([class*="ss-"]):active, .button:not([class*="ss-"]):active,
+a.button:not([class*="ss-"]):active, a.btn:not([class*="ss-"]):active,
+.btn:not([class*="ss-"]):active, input[type="submit"]:active {
+  transform: scale(0.95) !important;
+}
+
+/* Smooth Form Field Focus Glow & Accordion Expand */
+input:focus, textarea:focus, select:focus {
+  transition: border-color 0.25s ease, box-shadow 0.25s ease, transform 0.22s var(--studio-ease-out);
+  box-shadow: 0 0 0 4px rgba(99, 102, 241, 0.22);
+}
+
+details[open] > *:not(summary) {
+  animation: studioFadeInUp 0.42s var(--studio-ease-out) both;
 }
 
 /* 5. Ambient Badges & Floats */
 .badge, .chip, .tag, [class*="badge"], [class*="pill"] {
   display: inline-flex;
   align-items: center;
-  transition: transform 0.25s var(--studio-ease-out);
+  transition: transform 0.28s var(--studio-spring), box-shadow 0.28s ease;
 }
 .badge:hover, .chip:hover, .tag:hover {
-  transform: scale(1.06);
+  transform: translateY(-2px) scale(1.07);
 }
 .floating-accent, .animate-float {
-  animation: studioFloatSlow 4s ease-in-out infinite;
+  animation: studioFloatSlow 4.2s ease-in-out infinite;
+}
+.hero .badge, .page-hero .badge {
+  animation: studioSpringPop 0.75s var(--studio-spring) 0.04s both, studioPulseGlow 4.5s ease-in-out 1s infinite;
 }
 
 /* 6. Elevated Header on Scroll */
 header.header-scrolled, nav.nav-scrolled {
   backdrop-filter: blur(16px) !important;
   -webkit-backdrop-filter: blur(16px) !important;
-  box-shadow: 0 10px 30px -10px rgba(0, 0, 0, 0.15) !important;
+  box-shadow: 0 12px 32px -10px rgba(0, 0, 0, 0.16) !important;
   transition: backdrop-filter 0.3s ease, box-shadow 0.3s ease;
 }
 
@@ -177,17 +341,22 @@ header.header-scrolled, nav.nav-scrolled {
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
-  .studio-reveal, .studio-reveal-left, .studio-reveal-right {
+  .studio-scroll-progress { display: none !important; }
+  .studio-reveal, .studio-reveal-left, .studio-reveal-right, .studio-reveal-scale, .studio-reveal-clip, .reveal {
     opacity: 1 !important;
     transform: none !important;
+    filter: none !important;
+    clip-path: none !important;
   }
 }
 </style>
 <noscript>
   <style>
-    .studio-reveal, .studio-reveal-left, .studio-reveal-right {
+    .studio-reveal, .studio-reveal-left, .studio-reveal-right, .studio-reveal-scale, .studio-reveal-clip, .reveal {
       opacity: 1 !important;
       transform: none !important;
+      filter: none !important;
+      clip-path: none !important;
     }
   </style>
 </noscript>"""
@@ -197,26 +366,144 @@ MOTION_SCRIPT = """<script id="studio-motion-script">
   if (window.__STUDIO_MOTION_LOADED__) return;
   window.__STUDIO_MOTION_LOADED__ = true;
 
+  var ALL_REVEAL_SEL = '.studio-reveal, .studio-reveal-left, .studio-reveal-right, .studio-reveal-scale, .studio-reveal-clip, .reveal';
+
+  function revealEl(el) {
+    el.classList.add('is-revealed');
+    el.classList.add('visible');
+    animateStatIfPresent(el);
+  }
+
+  function animateStatIfPresent(root) {
+    var nodes = root.matches && root.matches('.stat, .metric, .kpi, .stat-value, .metric-value, [data-count]')
+      ? [root]
+      : Array.prototype.slice.call(root.querySelectorAll('.stat-value, .metric-value, .kpi-value, [data-count]'));
+    nodes.forEach(function(el) {
+      if (el.dataset.studioCounted) return;
+      var raw = (el.textContent || '').trim();
+      var m = raw.match(/^([\\$€£]?)(\\d{1,3}(?:,\\d{3})*|\\d+)(\\+|%|k|K|M|x|X|\\s*(?:yrs?|years?|projects?|clients?))?$/);
+      if (!m) return;
+      var num = parseInt(m[2].replace(/,/g, ''), 10);
+      if (isNaN(num) || num <= 0 || (num >= 1900 && num <= 2100 && !m[1] && !m[3])) return;
+      el.dataset.studioCounted = '1';
+      var prefix = m[1] || '';
+      var suffix = m[3] || '';
+      var useComma = m[2].indexOf(',') !== -1;
+      var start = performance.now();
+      var dur = 1100;
+      function tick(now) {
+        var p = Math.min(1, (now - start) / dur);
+        var eased = 1 - Math.pow(1 - p, 3);
+        var cur = Math.round(num * eased);
+        el.textContent = prefix + (useComma ? cur.toLocaleString() : cur) + suffix;
+        if (p < 1) requestAnimationFrame(tick);
+      }
+      requestAnimationFrame(tick);
+    });
+  }
+
+  function attachTiltAndSpotlight() {
+    if (!window.matchMedia || !window.matchMedia('(hover: hover) and (pointer: fine)').matches) return;
+    var cardSel = '.card, article, .service-card, .offering-card, .feature-card, .project-card, .pricing-card, .showcase-card, .contact-card, .portfolio-card';
+    document.querySelectorAll(cardSel).forEach(function(card) {
+      if (card.closest('header, nav, footer, .ss-header, .ss-footer, form')) return;
+      card.classList.add('studio-tilt-card');
+      card.addEventListener('pointermove', function(ev) {
+        var r = card.getBoundingClientRect();
+        if (!r.width || !r.height) return;
+        var px = (ev.clientX - r.left) / r.width;
+        var py = (ev.clientY - r.top) / r.height;
+        card.style.setProperty('--mx', (px * 100).toFixed(1) + '%');
+        card.style.setProperty('--my', (py * 100).toFixed(1) + '%');
+        card.style.setProperty('--ry', ((px - 0.5) * 7).toFixed(2) + 'deg');
+        card.style.setProperty('--rx', ((0.5 - py) * 7).toFixed(2) + 'deg');
+      }, { passive: true });
+      card.addEventListener('pointerleave', function() {
+        card.style.setProperty('--rx', '0deg');
+        card.style.setProperty('--ry', '0deg');
+      }, { passive: true });
+    });
+
+    document.querySelectorAll('a.btn:not([class*="ss-"]), a.button:not([class*="ss-"]), button.btn-primary:not([class*="ss-"])').forEach(function(btn) {
+      if (btn.closest('header, nav, footer, .ss-header, .ss-footer')) return;
+      btn.addEventListener('pointermove', function(ev) {
+        var r = btn.getBoundingClientRect();
+        if (!r.width || !r.height) return;
+        var mx = ((ev.clientX - r.left) / r.width - 0.5) * 8;
+        var my = ((ev.clientY - r.top) / r.height - 0.5) * 6;
+        btn.style.setProperty('--mag-x', mx.toFixed(1) + 'px');
+        btn.style.setProperty('--mag-y', my.toFixed(1) + 'px');
+      }, { passive: true });
+      btn.addEventListener('pointerleave', function() {
+        btn.style.setProperty('--mag-x', '0px');
+        btn.style.setProperty('--mag-y', '0px');
+      }, { passive: true });
+    });
+  }
+
   function initMotionSystem() {
     var prefersReducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (prefersReducedMotion) {
-      document.querySelectorAll('.studio-reveal, .studio-reveal-left, .studio-reveal-right').forEach(function(el) {
-        el.classList.add('is-revealed');
-      });
+      document.querySelectorAll(ALL_REVEAL_SEL).forEach(revealEl);
       return;
     }
 
+    if (document.body) {
+      document.body.setAttribute('data-studio-motion', 'rich');
+    }
+
+    // Add animated scroll progress bar
+    var bar = document.querySelector('.studio-scroll-progress');
+    if (!bar && document.body) {
+      bar = document.createElement('div');
+      bar.className = 'studio-scroll-progress';
+      bar.setAttribute('aria-hidden', 'true');
+      document.body.appendChild(bar);
+    }
+
+    // Scroll-linked progress bar + subtle hero image depth parallax (60fps rAF)
+    var heroMedia = document.querySelectorAll('.hero img, .hero-media, .hero-image, .page-hero img');
+    var rafPending = false;
+    function updateScrollEffects() {
+      rafPending = false;
+      var sy = window.scrollY || window.pageYOffset || 0;
+      if (bar) {
+        var max = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
+        bar.style.transform = 'scaleX(' + Math.min(1, Math.max(0, sy / max)).toFixed(4) + ')';
+      }
+      if (heroMedia.length) {
+        var offset = Math.min(48, sy * 0.14);
+        heroMedia.forEach(function(el) {
+          el.style.setProperty('--studio-parallax-y', offset.toFixed(1) + 'px');
+        });
+      }
+    }
+    function scheduleScrollEffects() {
+      if (!rafPending) {
+        rafPending = true;
+        requestAnimationFrame(updateScrollEffects);
+      }
+    }
+    window.addEventListener('scroll', scheduleScrollEffects, { passive: true });
+    window.addEventListener('resize', scheduleScrollEffects, { passive: true });
+    updateScrollEffects();
+
+    // Assign rich, varied entrance directions across EVERY page (Home & ALL interior pages)
     var targetSelectors = [
-      'section:not(:first-of-type)',
+      'main section:not(:first-of-type)',
+      'main section:not(:first-of-type) h2',
       '.grid > *',
       '.cards > *',
       '.card-grid > *',
       '.product-grid > *',
       '.team-grid > *',
       '.services-grid > *',
+      '.gallery > *',
+      '.split > *',
       '[class*="-grid"] > *',
       '.card',
       'article',
+      'figure',
       '.feature',
       '.offering-card',
       '.service-card',
@@ -226,60 +513,83 @@ MOTION_SCRIPT = """<script id="studio-motion-script">
       '.pricing-card',
       '.testimonial',
       '.testimonial-card',
-      '.faq-item'
+      '.contact-card',
+      '.timeline-item',
+      '.process-step',
+      '.faq-item',
+      'main form'
     ];
 
     var targets = document.querySelectorAll(targetSelectors.join(', '));
+    var dirIndex = 0;
     targets.forEach(function(el) {
-      if (el.closest('header, nav, #drawerOverlay, [class*="drawer"], [class*="modal"], [id*="modal"]')) return;
-      if (!el.classList.contains('studio-reveal') && !el.classList.contains('reveal') && !el.classList.contains('is-revealed')) {
-        el.classList.add('studio-reveal');
-        var parent = el.parentElement;
-        if (parent && (parent.classList.contains('grid') || parent.classList.contains('cards') || parent.classList.contains('card-grid') || parent.classList.contains('product-grid') || parent.children.length > 1)) {
-          var childIndex = Array.prototype.indexOf.call(parent.children, el);
-          if (childIndex > 0 && childIndex < 8) {
-            el.style.transitionDelay = (childIndex * 0.08) + 's';
-          }
+      if (el.closest('header, nav, footer, .ss-header, .ss-footer, #drawerOverlay, [class*="drawer"], [class*="modal"], [id*="modal"]')) return;
+      var tag = el.tagName ? el.tagName.toLowerCase() : '';
+      if (tag === 'h2') {
+        el.classList.add('studio-heading-accent');
+      }
+      if (el.matches(ALL_REVEAL_SEL) || el.classList.contains('is-revealed')) return;
+
+      var cls = 'studio-reveal';
+      if (tag === 'figure' || el.matches('.gallery > *')) {
+        cls = 'studio-reveal-clip';
+      } else if (el.matches('.showcase-card, .project-card, .portfolio-card, .pricing-card')) {
+        cls = 'studio-reveal-scale';
+      } else if (el.matches('.split > *, .timeline-item, .contact-card, .process-step')) {
+        cls = (dirIndex % 2 === 0) ? 'studio-reveal-left' : 'studio-reveal-right';
+        dirIndex++;
+      }
+      el.classList.add(cls);
+
+      var parent = el.parentElement;
+      if (parent && parent.children.length > 1) {
+        var childIndex = Array.prototype.indexOf.call(parent.children, el);
+        if (childIndex > 0 && childIndex < 12) {
+          el.style.transitionDelay = (childIndex * 0.085) + 's';
         }
       }
     });
+
+    attachTiltAndSpotlight();
+
+    function checkVisible() {
+      var vh = window.innerHeight || document.documentElement.clientHeight || 800;
+      document.querySelectorAll(ALL_REVEAL_SEL).forEach(function(el) {
+        if (el.classList.contains('is-revealed')) return;
+        var rect = el.getBoundingClientRect();
+        if (rect.top < vh * 0.94 && rect.bottom > -20) {
+          revealEl(el);
+        }
+      });
+    }
 
     if ('IntersectionObserver' in window) {
       var revealObserver = new IntersectionObserver(function(entries, observer) {
         entries.forEach(function(entry) {
           if (entry.isIntersecting) {
-            entry.target.classList.add('is-revealed');
-            entry.target.classList.add('visible');
+            revealEl(entry.target);
             observer.unobserve(entry.target);
           }
         });
       }, {
         root: null,
-        rootMargin: '0px 0px -30px 0px',
-        threshold: 0.06
+        rootMargin: '0px 0px -40px 0px',
+        threshold: 0.05
       });
 
-      document.querySelectorAll('.studio-reveal, .studio-reveal-left, .studio-reveal-right, .reveal').forEach(function(el) {
+      document.querySelectorAll(ALL_REVEAL_SEL).forEach(function(el) {
         var rect = el.getBoundingClientRect();
-        if (rect.top < window.innerHeight && rect.bottom > 0) {
-          el.classList.add('is-revealed');
-          el.classList.add('visible');
+        if (rect.top < (window.innerHeight || 800) * 0.94 && rect.bottom > 0) {
+          revealEl(el);
         } else {
           revealObserver.observe(el);
         }
       });
-
-      setTimeout(function() {
-        document.querySelectorAll('.studio-reveal, .studio-reveal-left, .studio-reveal-right, .reveal').forEach(function(el) {
-          el.classList.add('is-revealed');
-          el.classList.add('visible');
-        });
-      }, 1200);
+      window.addEventListener('scroll', checkVisible, { passive: true });
+      window.addEventListener('resize', checkVisible, { passive: true });
+      window.addEventListener('pageshow', checkVisible);
     } else {
-      document.querySelectorAll('.studio-reveal, .studio-reveal-left, .studio-reveal-right, .reveal').forEach(function(el) {
-        el.classList.add('is-revealed');
-        el.classList.add('visible');
-      });
+      document.querySelectorAll(ALL_REVEAL_SEL).forEach(revealEl);
     }
 
     var header = document.querySelector('header') || document.querySelector('nav');
@@ -883,19 +1193,47 @@ def run_comprehensive_audit(
             "message": f"Header navigation links differ across pages: { {k: list(v) for k, v in nav_signatures.items()} }.",
         })
 
-    # External CSS integrity checks (catches split assets/css/*.css bugs!)
+    # External CSS integrity checks (catches split assets/css/*.css bugs & broken url(...) assets!)
     for css_name, css_body in (css_files or {}).items():
         if css_name.lower().endswith(".css"):
             findings.extend(inspect_css_integrity(css_body, css_name))
+            if asset_paths is not None:
+                css_dir = posixpath.dirname(css_name.lstrip("/").replace("\\", "/"))
+                css_no_data = re.sub(r"""url\(\s*['"]?data:[^)'"]+['"]?\s*\)""", "", css_body, flags=re.IGNORECASE)
+                for raw_ref in re.findall(r"""url\(\s*['"]?([^'"\)]+)['"]?\s*\)""", css_no_data, flags=re.IGNORECASE):
+                    ref_s = raw_ref.strip()
+                    decoded_s = unquote(ref_s)
+                    if not ref_s or ref_s.startswith(("data:", "http://", "https://", "//", "#")) or decoded_s.startswith("#"):
+                        continue
+                    parsed_css = urlsplit(ref_s)
+                    if parsed_css.scheme or parsed_css.netloc or not parsed_css.path:
+                        continue
+                    rel_target = posixpath.normpath(
+                        unquote(parsed_css.path).lstrip("/")
+                        if parsed_css.path.startswith("/")
+                        else posixpath.join(css_dir, unquote(parsed_css.path))
+                    )
+                    if rel_target not in all_known_files:
+                        findings.append({
+                            "severity": "critical",
+                            "file": css_name,
+                            "rule": "css_broken_asset_reference",
+                            "message": f"Stylesheet '{css_name}' references missing local asset '{ref_s}' (resolved '{rel_target}').",
+                        })
 
     # External JS quality checks (catches blocking alert() left after inline script splitting!)
     for js_name, js_body in (js_files or {}).items():
         if js_name.lower().endswith(".js") and isinstance(js_body, str):
             findings.extend(inspect_js_quality(js_body, js_name))
 
-    # Duplicate H1 check across multi-page sites (prevents interior pages reusing homepage headline)
+    # Duplicate H1 & conflicting street-address checks across multi-page sites
     if is_multi_page:
         h1_map: dict[str, str] = {}
+        addr_map: dict[str, str] = {}
+        street_re = re.compile(
+            r"\b(\d{2,5}\s+(?:[NSEW]\.?\s+)?[A-Za-z0-9]+(?:\s+[A-Za-z0-9]+){0,3}\s+(?:St|Street|Ave|Avenue|Blvd|Boulevard|Rd|Road|Dr|Drive|Ln|Lane|Way|Pkwy|Parkway|Suite|Ste)\b)",
+            re.IGNORECASE,
+        )
         for fname, html in pages.items():
             if not fname.lower().endswith(".html") or fname.startswith("partials/") or fname == "watermark-license.html":
                 continue
@@ -913,6 +1251,21 @@ def run_comprehensive_audit(
                         })
                     else:
                         h1_map[norm_h1] = fname
+            vis_text = re.sub(r"<(script|style)\b[^>]*>.*?</\1\s*>", " ", html, flags=re.IGNORECASE | re.DOTALL)
+            vis_text = re.sub(r"<!--[\s\S]*?-->", " ", vis_text)
+            vis_text = re.sub(r"<[^>]+>", " ", vis_text)
+            for am in street_re.findall(vis_text):
+                norm_addr = re.sub(r"[^a-z0-9 ]", "", am.lower()).strip()
+                norm_num = norm_addr.split()[0] if norm_addr else ""
+                if norm_num and norm_num not in addr_map:
+                    addr_map[norm_num] = f"{am.strip()} ({fname})"
+        if len(addr_map) > 1:
+            findings.append({
+                "severity": "warning",
+                "file": "package",
+                "rule": "conflicting_street_address",
+                "message": f"Multiple different street addresses detected across pages: {list(addr_map.values())[:4]}.",
+            })
 
     passed = len([f for f in findings if f["severity"] in {"critical", "high"}]) == 0
     return {

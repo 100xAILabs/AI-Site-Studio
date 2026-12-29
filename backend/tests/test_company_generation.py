@@ -162,6 +162,8 @@ async def test_frontend_build_stages_uploaded_binary_assets(monkeypatch):
 
     def check_staged(project_root, **kwargs):
         assert (Path(project_root) / "public/assets/logo.png").read_bytes() == logo
+        (Path(project_root) / "dist").mkdir()
+        (Path(project_root) / "dist/index.html").write_text("<html></html>")
         return SimpleNamespace(exit_code=0, logs="fixture staging verified")
 
     monkeypatch.setattr(studio_runtime, "run_project_build_sync", check_staged)
@@ -235,6 +237,8 @@ async def test_frontend_build_validates_build_commands_and_enforces_ts(monkeypat
     def fake_build(project_root, **kwargs):
         from pathlib import Path
         called_pkg["text"] = (Path(project_root) / "package.json").read_text(encoding="utf-8")
+        (Path(project_root) / "dist").mkdir()
+        (Path(project_root) / "dist/index.html").write_text("<html></html>")
         return SimpleNamespace(exit_code=0, logs="dist/index.html built")
 
     monkeypatch.setattr(studio_runtime, "run_project_build_sync", fake_build)

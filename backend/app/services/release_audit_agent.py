@@ -32,6 +32,19 @@ DEFAULT_NPM_VERSIONS = {
     "framer-motion": "^11.0.8",
     "clsx": "^2.1.0",
     "tailwind-merge": "^2.2.1",
+    "class-variance-authority": "^0.7.0",
+    "zustand": "^4.5.2",
+    "@tanstack/react-query": "^5.28.0",
+    "recharts": "^2.12.2",
+    "react-hook-form": "^7.51.1",
+    "@hookform/resolvers": "^3.3.4",
+    "zod": "^3.22.4",
+    "date-fns": "^3.6.0",
+    "sonner": "^1.4.41",
+    "react-icons": "^5.0.1",
+    "chart.js": "^4.4.2",
+    "react-chartjs-2": "^5.2.0",
+    "d3": "^7.9.0",
     "@stripe/stripe-js": "^2.4.0",
     "@stripe/react-stripe-js": "^2.4.0",
 }
@@ -105,8 +118,13 @@ class ReleaseAuditAgent:
             fixes.append(f"Added missing 'vite' to {pkg_key} devDependencies")
             changed = True
         if has_ts and "@types/react" not in dev_deps and "react" in deps:
-            dev_deps["@types/react"] = DEFAULT_DEV_VERSIONS["@types/react"]
-            dev_deps["@types/react-dom"] = DEFAULT_DEV_VERSIONS["@types/react-dom"]
+            react_ver = str(deps.get("react") or "")
+            if re.search(r"(?:^|[\^~>=< ])19\.", react_ver):
+                dev_deps["@types/react"] = "^19.0.0"
+                dev_deps["@types/react-dom"] = "^19.0.0"
+            else:
+                dev_deps["@types/react"] = DEFAULT_DEV_VERSIONS["@types/react"]
+                dev_deps["@types/react-dom"] = DEFAULT_DEV_VERSIONS["@types/react-dom"]
             fixes.append(f"Added @types/react and @types/react-dom to {pkg_key}")
             changed = True
 
@@ -205,9 +223,9 @@ class ReleaseAuditAgent:
                             response_mime_type="text/plain",
                             feature_name="release_audit_agent",
                             preferred_provider="gemini",
-                            provider_order_override=["gemini", "groq", "openrouter", "cline"],
+                            provider_order_override=["gemini", "groq", "cline"],
                             request_timeout_seconds=60.0,
-                            max_local_model_attempts=1,
+                            max_local_model_attempts=2,
                         ),
                         ".py",
                     )
@@ -292,18 +310,24 @@ class ReleaseAuditAgent:
         if client_key:
             code = react_files[client_key]
             orig = code
-            has_api_client = bool(re.search(r"\bexport\s+(?:const|let|var|function)\s+apiClient\b", code))
-            has_api = bool(re.search(r"\bexport\s+(?:const|let|var|function)\s+api\b", code))
+            has_decl_api_client = bool(re.search(r"\b(?:export\s+)?(?:const|let|var|function)\s+apiClient\b", code))
+            has_decl_api = bool(re.search(r"\b(?:export\s+)?(?:const|let|var|function)\s+api\b", code))
+            has_export_api_client = bool(re.search(r"\bexport\s+(?:const|let|var|function)\s+apiClient\b|\bexport\s*\{[^}]*\bapiClient\b", code))
+            has_export_api = bool(re.search(r"\bexport\s+(?:const|let|var|function)\s+api\b|\bexport\s*\{[^}]*\bapi\b", code))
             has_default = bool(re.search(r"\bexport\s+default\b", code))
             additions: list[str] = []
-            if has_api_client and not has_api:
+            if has_decl_api and not has_export_api:
+                additions.append("export { api };")
+            if has_decl_api_client and not has_export_api_client:
+                additions.append("export { apiClient };")
+            if (has_decl_api_client or has_export_api_client) and not has_decl_api and not has_export_api:
                 additions.append("export const api = apiClient;")
-            elif has_api and not has_api_client:
+            elif (has_decl_api or has_export_api) and not has_decl_api_client and not has_export_api_client:
                 additions.append("export const apiClient = api;")
             if not has_default:
-                if has_api_client:
+                if has_decl_api_client or has_export_api_client:
                     additions.append("export default apiClient;")
-                elif has_api:
+                elif has_decl_api or has_export_api:
                     additions.append("export default api;")
             if additions:
                 code = code.rstrip() + "\n\n" + "\n".join(additions) + "\n"

@@ -45,7 +45,9 @@ async def check():
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             response = await client.get("/api/health")
-            assert response.status_code == 200, response.text
+            if response.status_code in (307, 308) and response.headers.get("location") in ("/api/health/", "http://test/api/health/"):
+                response = await client.get("/api/health/")
+            assert response.status_code == 200, f"Health returned {response.status_code}: {response.text}"
     print("HEALTH_OK")
 
 asyncio.run(check())

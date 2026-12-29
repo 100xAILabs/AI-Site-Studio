@@ -752,6 +752,377 @@ def test_cross_project_scan_defects_prevented_and_auto_healed():
     assert "about.html#ghost" in dead_cross[0]["message"]
 
 
+def test_permanent_section_and_card_deletion():
+    from app.services.shared_shell import (
+        inspect_html_quality,
+        remove_cards_from_html_files,
+        remove_sections_from_html_files,
+    )
+
+    sample_design = {"background": "#FFFFFF", "surface": "#F8FAFC", "primary": "#0F172A", "accent": "#14B8A6"}
+    shell = build_shared_shell(
+        brand_name="NovaCorp",
+        page_list=SAMPLE_PAGES_PLAN,
+        design_system=sample_design,
+    )
+    index_html = (
+        '<!DOCTYPE html><html><head><title>Home</title>'
+        '<style id="studio-custom-colors">\n'
+        '/* AI Site Studio Custom Text & Element Colors */\n'
+        '/* [sec:services] */\n#services h2 { color: #ff0000 !important; }\n/* [/sec:services] */\n'
+        '/* [sec:hero] */\n#hero h1 { color: #111111 !important; }\n/* [/sec:hero] */\n'
+        '/* [studio-color-meta] {"services": {"titleColor": "#ff0000"}, "hero": {"headlineColor": "#111111"}} [/studio-color-meta] */\n'
+        '</style></head><body><!-- SITE_STUDIO_NAVBAR -->'
+        '<main>'
+        '<div class="page-wrapper">'
+        '<section id="hero"><h1>Welcome Home</h1></section>'
+        '<section id="services"><h2>Our Services</h2>'
+        '<div class="cards-grid">'
+        '<article class="service-card"><h3>Cloud Architecture</h3><p>Scalable cloud infrastructure.</p></article>'
+        '<article class="service-card"><h3>AI Engineering</h3><p>Applied machine learning systems.</p></article>'
+        '</div></section>'
+        '<section class="band-04"><h2>Customer Stories</h2><p>Trusted by global teams.</p></section>'
+        '</div></main><!-- SITE_STUDIO_FOOTER --></body></html>'
+    )
+    about_html = (
+        '<!DOCTYPE html><html><head><title>About</title></head><body><!-- SITE_STUDIO_NAVBAR -->'
+        '<main><section id="services"><h2>About Services</h2></section></main>'
+        '<!-- SITE_STUDIO_FOOTER --></body></html>'
+    )
+    files = {
+        **inject_shared_shell_into_pages({"index.html": index_html, "about.html": about_html}, shell),
+        "partials/navbar.html": shell.navbar_partial,
+        "partials/footer.html": shell.footer_partial,
+    }
+
+    # 1. Remove a single card from services section — sibling card stays intact
+    updated_cards = remove_cards_from_html_files(
+        files,
+        [{"section_id": "services", "title": "Cloud Architecture", "desc": "Scalable cloud infrastructure."}],
+        active_page="index.html",
+    )
+    assert updated_cards == {"index.html"}
+    assert "Cloud Architecture" not in files["index.html"]
+    assert "AI Engineering" in files["index.html"]
+
+    # 2. Delete regular section 'services' ONLY on index.html (+ strip its custom color block & meta)
+    updated_sec = remove_sections_from_html_files(
+        files,
+        ["services", "stories_band"],
+        active_page="index.html",
+        section_meta={"stories_band": {"title": "Customer Stories"}},
+    )
+    assert updated_sec == {"index.html"}
+    assert 'id="services"' not in files["index.html"]
+    assert "Customer Stories" not in files["index.html"]
+    assert "Welcome Home" in files["index.html"]
+    assert "[sec:services]" not in files["index.html"]
+    assert '"services"' not in files["index.html"]
+    assert "[sec:hero]" in files["index.html"]
+    # Other page's section with same id stays untouched
+    assert 'id="services"' in files["about.html"]
+
+    # 3. Safety guard: never delete a wrapper containing > 2 nested <section> tags
+    files_guard = {
+        "index.html": (
+            '<!DOCTYPE html><html><body><main>'
+            '<div class="custom-wrap" data-section="custom-wrap"><section>1</section><section>2</section><section>3</section></div>'
+            '</main></body></html>'
+        )
+    }
+    assert remove_sections_from_html_files(files_guard, ["custom-wrap"], active_page="index.html") == set()
+    assert "<section>1</section>" in files_guard["index.html"]
+    assert "<section>3</section>" in files_guard["index.html"]
+
+    # 4. Delete shared navbar and footer across ALL pages + partials cleanly (zero leaked markers)
+    updated_shell = remove_sections_from_html_files(
+        files,
+        ["navbar", "footer"],
+        active_page="index.html",
+    )
+    assert {"partials/navbar.html", "partials/footer.html", "index.html", "about.html"}.issubset(updated_shell)
+    for fk in ("index.html", "about.html"):
+        assert "<header" not in files[fk].lower()
+        assert "<footer" not in files[fk].lower()
+        assert inspect_html_quality(files[fk], fk) == []
+    assert "<header" not in files["partials/navbar.html"].lower()
+    assert "<footer" not in files["partials/footer.html"].lower()
+
+
+def test_section_and_card_trash_roundtrip_and_restore():
+    import zipfile
+    from app.api.v1.routes.preview import _rebuild_zip_bytes_fast
+    from app.services.shared_shell import (
+        TRASH_MANIFEST_PATH,
+        dump_section_trash,
+        inspect_html_quality,
+        list_removed_items_for_page,
+        load_section_trash,
+        remove_cards_from_html_files,
+        remove_sections_from_html_files,
+        restore_card_from_trash,
+        restore_section_from_trash,
+    )
+
+    shell = build_shared_shell(
+        brand_name="NovaCorp",
+        page_list=SAMPLE_PAGES_PLAN,
+        design_system={"background": "#FFFFFF", "surface": "#F8FAFC", "primary": "#0F172A", "accent": "#14B8A6"},
+    )
+    index_html = (
+        '<!DOCTYPE html><html><head><title>Home</title>'
+        '<style id="studio-custom-colors">\n'
+        '/* AI Site Studio Custom Text & Element Colors */\n'
+        '/* [sec:services] */\n#services h2 { color: #ff0000 !important; }\n/* [/sec:services] */\n'
+        '/* [sec:navbar] */\nheader { background-color: #112233 !important; }\n/* [/sec:navbar] */\n'
+        '/* [studio-color-meta] {"services": {"titleColor": "#ff0000"}, "navbar": {"headerBgColor": "#112233"}} [/studio-color-meta] */\n'
+        '</style></head><body><!-- SITE_STUDIO_NAVBAR -->'
+        '<main>'
+        '<section id="hero"><h1>Welcome</h1></section>'
+        '<section id="services"><h2>Our Services</h2>'
+        '<div class="cards-grid">'
+        '<article class="service-card"><h3>Cloud</h3><p>Cloud ops.</p></article>'
+        '<article class="service-card"><h3>AI</h3><p>Applied AI.</p></article>'
+        '</div></section>'
+        '<section id="contact"><h2>Contact</h2></section>'
+        '</main><!-- SITE_STUDIO_FOOTER --></body></html>'
+    )
+    about_html = (
+        '<!DOCTYPE html><html><head><title>About</title></head><body><!-- SITE_STUDIO_NAVBAR -->'
+        '<main><h1>About Us</h1></main><!-- SITE_STUDIO_FOOTER --></body></html>'
+    )
+    files = {
+        **inject_shared_shell_into_pages({"index.html": index_html, "about.html": about_html}, shell),
+        "partials/navbar.html": shell.navbar_partial,
+        "partials/footer.html": shell.footer_partial,
+    }
+
+    # Build initial ZIP
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for k, v in files.items():
+            zf.writestr(k, v)
+    base_zip = buf.getvalue()
+
+    trash = load_section_trash(base_zip)
+    assert trash == {"sections": [], "cards": []}
+
+    # 1. Delete one card + services section + navbar + footer (archiving snapshots into trash)
+    upd = set()
+    upd.update(remove_cards_from_html_files(
+        files,
+        [{"section_id": "services", "title": "Cloud", "desc": "Cloud ops."}],
+        active_page="index.html",
+        trash_store=trash,
+    ))
+    upd.update(remove_sections_from_html_files(
+        files,
+        ["services", "navbar", "footer"],
+        active_page="index.html",
+        section_names={"services": "Our Services", "navbar": "Navigation Header", "footer": "Website Footer"},
+        trash_store=trash,
+    ))
+    files[TRASH_MANIFEST_PATH] = dump_section_trash(trash)
+    upd.add(TRASH_MANIFEST_PATH)
+
+    rebuilt_zip = _rebuild_zip_bytes_fast(base_zip, files, upd, strip_build_dirs=True)
+    reloaded_trash = load_section_trash(rebuilt_zip)
+
+    rem_secs_home, rem_cards_home = list_removed_items_for_page(reloaded_trash, "index.html")
+    rem_secs_about, rem_cards_about = list_removed_items_for_page(reloaded_trash, "about.html")
+    assert {s["id"] for s in rem_secs_home} == {"services", "navbar", "footer"}
+    assert {s["id"] for s in rem_secs_about} == {"navbar", "footer"}  # shared only on about.html
+    assert len(rem_cards_home) == 1 and rem_cards_home[0]["title"] == "Cloud"
+    assert rem_cards_about == []
+    # Raw HTML must never be leaked in lightweight list metadata
+    assert "html" not in rem_secs_home[0]
+    assert "html" not in rem_cards_home[0]
+
+    # 2. Restore services back between hero and contact, with custom colors intact
+    r_files, r_meta = restore_section_from_trash(files, reloaded_trash, "services", active_page="index.html")
+    assert r_files == {"index.html"} and r_meta["name"] == "Our Services"
+    idx_hero = files["index.html"].index('id="hero"')
+    idx_services = files["index.html"].index('id="services"')
+    idx_contact = files["index.html"].index('id="contact"')
+    assert idx_hero < idx_services < idx_contact
+    assert "[sec:services]" in files["index.html"]
+    assert '"services"' in files["index.html"]
+
+    # 3. Restore deleted Cloud card back inside services before AI
+    c_files, c_meta = restore_card_from_trash(files, reloaded_trash, rem_cards_home[0]["id"], active_page="index.html")
+    assert c_files == {"index.html"} and c_meta["title"] == "Cloud"
+    assert files["index.html"].index("<h3>Cloud</h3>") < files["index.html"].index("<h3>AI</h3>")
+
+    # 4. Restore navbar & footer across ALL pages + partials cleanly (zero leaked markers)
+    n_files, _ = restore_section_from_trash(files, reloaded_trash, "navbar", active_page="index.html")
+    f_files, _ = restore_section_from_trash(files, reloaded_trash, "footer", active_page="index.html")
+    assert {"partials/navbar.html", "index.html", "about.html"}.issubset(n_files)
+    assert {"partials/footer.html", "index.html", "about.html"}.issubset(f_files)
+    for fk in ("index.html", "about.html"):
+        assert "<header" in files[fk].lower()
+        assert "<footer" in files[fk].lower()
+        assert inspect_html_quality(files[fk], fk) == []
+    assert "[sec:navbar]" in files["index.html"]
+    assert reloaded_trash == {"sections": [], "cards": []}
+
+    # 5. Emptied trash manifest is removed from the ZIP on rebuild
+    clean_zip = _rebuild_zip_bytes_fast(rebuilt_zip, files, n_files | f_files, strip_build_dirs=True, delete_filenames={TRASH_MANIFEST_PATH})
+    with zipfile.ZipFile(io.BytesIO(clean_zip), "r") as zf:
+        assert TRASH_MANIFEST_PATH not in zf.namelist()
+
+
+def test_2bc7a8cf_prevention_guards():
+    from app.services.shared_shell import (
+        heal_common_static_js_bugs,
+        inspect_html_quality,
+        inspect_js_quality,
+    )
+    from app.services.studio_service import _sanitize_alt_text, _strip_broken_cross_page_fragments
+
+    # 1. Junk/raw-filename alt texts & placeholder form attrs detected & healed
+    bad_html = (
+        '<!DOCTYPE html><html><head><title>Clients – FYNBOSYS</title></head><body>'
+        '<main>'
+        '<img src="assets/a.jpg" alt="WhatsApp Image 2026 12 18 at 3.21.45 PM">'
+        '<img src="assets/b.jpg" alt="mlUvLRNosaSXCEa4gpGKu9ry6550wfH wdr c4NPwMJex">'
+        '<img src="assets/c.jpg" alt="images">'
+        '<img src="assets/d.jpg" alt="Product Screenshot photo showcasing enterprise tech">'
+        '<img src="assets/e.jpg" alt="Team Photo photo">'
+        '<img src="assets/logo.jpg" alt="logo">'
+        '<img src="assets/logo.jpg" alt="logo">'
+        '<img src="assets/logo.jpg" alt="logo">'
+        '<input type="email" placeholder="name@example.com">'
+        '<input type="tel" placeholder="+1 (916) 000-0000">'
+        '</main></body></html>'
+    )
+    rules = {f["rule"] for f in inspect_html_quality(bad_html, "clients.html")}
+    assert "generic_image_alt" in rules
+    assert "placeholder_attribute_leak" in rules
+    assert "repeated_logo_in_gallery" in rules
+
+    healed = heal_common_static_html_bugs(bad_html)
+    assert "WhatsApp Image" not in healed
+    assert "mlUvLRNosaSXCE" not in healed
+    assert 'alt="images"' not in healed
+    assert 'alt="Team Photo photo"' not in healed
+    assert 'placeholder="you@company.com"' in healed
+    assert 'placeholder="Your phone number"' in healed
+    after_rules = {f["rule"] for f in inspect_html_quality(healed, "clients.html")}
+    assert "generic_image_alt" not in after_rules
+    assert "placeholder_attribute_leak" not in after_rules
+
+    # 2. _sanitize_alt_text also rejects standalone "images" and "Team Photo photo"
+    assert _sanitize_alt_text("images", role="gallery", brand_name="FYNBOSYS") == "FYNBOSYS gallery"
+    assert _sanitize_alt_text("Team Photo photo", role="team", brand_name="FYNBOSYS") == "FYNBOSYS team"
+
+    # 3. Unguarded DOM assignments & classList/method calls detected & safely healed (no invalid optional chaining on LHS)
+    bad_js = (
+        "document.getElementById('currentYear').textContent = new Date().getFullYear();\n"
+        "document.getElementById('siteHeader').style.boxShadow = '0 4px 20px rgba(0,0,0,0.08)';\n"
+        "document.getElementById('mobileDrawer').classList.add('open');\n"
+    )
+    assert any(f["rule"] == "unguarded_dom_access" for f in inspect_js_quality(bad_js, "assets/js/products-1.js"))
+    healed_js = heal_common_static_js_bugs(bad_js)
+    assert "?.textContent =" not in healed_js
+    assert "?.style.boxShadow =" not in healed_js
+    assert "(function(_el){ if(_el) _el.textContent =" in healed_js
+    assert "document.getElementById('mobileDrawer')?.classList.add('open');" in healed_js
+    assert not any(f["rule"] == "unguarded_dom_access" for f in inspect_js_quality(healed_js, "assets/js/products-1.js"))
+
+    # 4. Broken cross-page anchor redirects locally when the id exists on the current page
+    pages = {
+        "index.html": '<!DOCTYPE html><html><body><main><h1>Home</h1></main></body></html>',
+        "careers.html": '<!DOCTYPE html><html><body><main><a href="index.html#openings">Openings</a><section id="openings">Jobs</section></main></body></html>',
+    }
+    fixed_pages = _strip_broken_cross_page_fragments(pages)
+    assert 'href="#openings"' in fixed_pages["careers.html"]
+
+    # 5. CSS broken url(...) asset reference & conflicting street address flagged by run_comprehensive_audit
+    audit = run_comprehensive_audit(
+        {
+            "index.html": '<!DOCTYPE html><html><head><title>Home</title></head><body><header><a href="index.html">Home</a></header><main><h1>Home</h1><p>4208 N Freeway Blvd, Sacramento, CA</p></main><footer>F</footer></body></html>',
+            "contact.html": '<!DOCTYPE html><html><head><title>Contact</title></head><body><header><a href="index.html">Home</a></header><main><h1>Contact</h1><p>1127 11th St, Suite 400, Sacramento, CA</p></main><footer>F</footer></body></html>',
+        },
+        ["index.html", "contact.html"],
+        asset_paths={"assets/css/careers.css"},
+        css_files={"assets/css/careers.css": ".hero { background: url('../team-photo-photo-07.jpg'); }"},
+        strict_shell=True,
+    )
+    audit_rules = {f["rule"] for f in audit["findings"]}
+    assert "css_broken_asset_reference" in audit_rules
+    assert "conflicting_street_address" in audit_rules
+    assert audit["status"] != "passed"
+
+
+@pytest.mark.asyncio
+async def test_single_page_omits_shared_shell_while_multipage_keeps_it():
+    from unittest.mock import AsyncMock, patch
+    from app.services.studio_service import StudioService, _enforce_single_page_navigation
+
+    svc = StudioService()
+
+    single_fb = svc._build_fallback_plan("One page portfolio for Maya", "Portfolio", "Designer", "single_page")
+    assert single_fb["architecture_type"] == "single_page"
+    assert single_fb["shared_shell"] is None
+    assert [p["filename"] for p in single_fb["pages"]] == ["index.html"]
+
+    multi_fb = svc._build_fallback_plan("Multi page studio site for Maya", "Business", "Agency", "multi_page")
+    assert multi_fb["architecture_type"] == "multi_page"
+    assert multi_fb["shared_shell"] is not None
+    assert set(multi_fb["shared_shell"].keys()) == {"navbar", "footer"}
+
+    fake_plan_json = (
+        '{"title": "Maya Studio", "summary": "Portfolio site", "architecture_type": "single_page", '
+        '"pages": ['
+        '{"name": "Home", "filename": "index.html", "purpose": "Intro", "required": true, "sections": ["Hero", "About", "Navbar"]},'
+        '{"name": "Work", "filename": "work.html", "purpose": "Projects", "required": false, "sections": ["Projects", "Footer"]}'
+        '], "questions": []}'
+    )
+    with patch("app.services.studio_service.ai_service._generate_content", new=AsyncMock(return_value=fake_plan_json)):
+        planned_single = await svc.plan(
+            prompt="Build a single page portfolio for Maya",
+            category="Portfolio",
+            genre="Designer",
+            page_structure="single_page",
+        )
+        planned_multi = await svc.plan(
+            prompt="Build a multi page site for Maya",
+            category="Business",
+            genre="Agency",
+            page_structure="multi_page",
+        )
+
+    assert planned_single["architecture_type"] == "single_page"
+    assert planned_single["shared_shell"] is None
+    assert [p["filename"] for p in planned_single["pages"]] == ["index.html"]
+    assert "Navbar" not in planned_single["pages"][0]["sections"]
+    assert "Footer" not in planned_single["pages"][0]["sections"]
+
+    assert planned_multi["architecture_type"] == "multi_page"
+    assert planned_multi["shared_shell"] is not None
+    assert set(planned_multi["shared_shell"].keys()) == {"navbar", "footer"}
+
+    standalone_html = """<!DOCTYPE html>
+<html lang="en">
+<head><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>Maya Studio</title></head>
+<body>
+  <header><nav><a href="#hero">Home</a><a href="#work">Work</a><a href="#contact">Contact</a></nav></header>
+  <main id="main-content">
+    <section id="hero"><h1>Maya Studio</h1><p>Creative design work for modern brands and products.</p></section>
+    <section id="work"><h2>Selected Work</h2><p>Case studies crafted for clients around the world.</p></section>
+    <section id="contact"><h2>Contact</h2><p>Reach out via email to start a new project together.</p></section>
+  </main>
+  <footer><p>© 2026 Maya Studio</p></footer>
+</body>
+</html>"""
+    localized = _enforce_single_page_navigation({"index.html": standalone_html})
+    audit = run_comprehensive_audit(localized, ["index.html"], strict_shell=False)
+    assert audit["status"] == "passed", audit["findings"]
+
+
+
+
+
 
 
 

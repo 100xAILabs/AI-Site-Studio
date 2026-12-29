@@ -48,12 +48,17 @@ const AGENTS = [
 ];
 
 const STACK_LABELS = {
-  "react-fastapi-postgresql": "React · Python (FastAPI) · PostgreSQL",
   "html-css-js": "HTML · CSS · JavaScript",
-  "hybrid-serverless-api": "HTML · CSS · JavaScript + API",
-  "vue-fastapi-postgresql": "Vue · Python (FastAPI) · PostgreSQL",
-  "angular-fastapi-postgresql": "Angular · Python (FastAPI) · PostgreSQL",
+  "react-fastapi-postgresql": "React · Python (FastAPI) · PostgreSQL",
 };
+
+function normalizeStudioStack(rawStack) {
+  const val = String(rawStack || "html-css-js").trim().toLowerCase();
+  if (val === "react-fastapi-postgresql" || val === "vue-fastapi-postgresql" || val === "angular-fastapi-postgresql") {
+    return "react-fastapi-postgresql";
+  }
+  return "html-css-js";
+}
 
 const DEFAULT_SHARED_SHELL = {
   navbar: {
@@ -243,7 +248,14 @@ export default function StudioPage() {
   const currentActiveAgent = buildStore.activeAgent || activeAgent;
   const currentEvents = buildStore.events?.length ? buildStore.events : events;
   const liveStreamRef = useRef(null);
+  const planAbortRef = useRef(null);
+  const promptAbortRef = useRef(null);
   const [studioQuota, setStudioQuota] = useState(null);
+
+  useEffect(() => () => {
+    planAbortRef.current?.abort();
+    promptAbortRef.current?.abort();
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -279,7 +291,7 @@ export default function StudioPage() {
   );
   const availableSubCategories = useMemo(() => selectedCategory?.subCategories || [], [selectedCategory]);
 
-  const stack = plan?.stack || "html-css-js";
+  const stack = normalizeStudioStack(plan?.stack);
   const stackLabel = STACK_LABELS[stack] || STACK_LABELS["html-css-js"];
 
   const pipelineAgents = useMemo(() => {
@@ -288,12 +300,12 @@ export default function StudioPage() {
     }
     return AGENTS;
   }, [stack]);
-  const activeAgentIndex = pipelineAgents.indexOf(currentActiveAgent);
-  const completedAgentCount = pipelineAgents.filter((agent, index) => {
-    const failed = currentEvents.some((event) => event.agent === agent && event.status === "failed");
-    const completed = currentEvents.some((event) => event.agent === agent && event.status === "completed");
-    return !failed && (completed || (activeAgentIndex > index && activeAgentIndex !== -1));
-  }).length;
+  const getAgentState = (agentName) => {
+    const agentEvents = currentEvents.filter((event) => event.agent === agentName && event.status);
+    if (agentEvents.length === 0) return null;
+    return agentEvents[agentEvents.length - 1].status;
+  };
+  const completedAgentCount = pipelineAgents.filter((agent) => getAgentState(agent) === "completed").length;
   const remainingAgentCount = Math.max(0, pipelineAgents.length - completedAgentCount);
 
   useEffect(() => {
@@ -360,6 +372,9 @@ export default function StudioPage() {
     buildStore.setPlanning(true);
     buildStore.setPrompt(prompt);
     buildStore.setProjectTitle(genre || prompt.slice(0, 30));
+    planAbortRef.current?.abort();
+    const controller = new AbortController();
+    planAbortRef.current = controller;
     try {
       const token = await getToken();
       const result = await api.post("/studio/plan", {
@@ -368,10 +383,12 @@ export default function StudioPage() {
         genre: genre.trim() || selectedCategory?.name || "Website",
         page_structure: effectivePageStructure,
         stack: "auto",
-      }, token);
+      }, token, { timeoutMs: 180000, signal: controller.signal });
+      const planArch = result.plan.architecture_type || effectivePageStructure;
       const structuredPlan = {
         ...result.plan,
-        shared_shell: normalizeSharedShell(result.plan.shared_shell),
+        stack: normalizeStudioStack(result.plan.stack),
+        shared_shell: planArch === "single_page" ? null : normalizeSharedShell(result.plan.shared_shell),
         pages: (result.plan.pages || []).map((page) => ({
           ...page,
           included: true,
@@ -389,16 +406,23 @@ export default function StudioPage() {
       setBuildPrompt("");
       changeStep(2);
     } catch (err) {
+      if (err?.cancelled || controller.signal.aborted) return;
       setError(err.message || "The Planning Agent could not create a plan.");
     } finally {
-      setLoadingPlan(false);
-      buildStore.setPlanning(false);
+      if (planAbortRef.current === controller) {
+        planAbortRef.current = null;
+        setLoadingPlan(false);
+        buildStore.setPlanning(false);
+      }
     }
   }
 
   async function createBuildPrompt() {
     setLoadingBuildPrompt(true);
     setError("");
+    promptAbortRef.current?.abort();
+    const controller = new AbortController();
+    promptAbortRef.current = controller;
     try {
       const token = await getToken();
       const result = await api.post("/studio/prompt", {
@@ -411,12 +435,16 @@ export default function StudioPage() {
         image_urls: [],
         image_assets: uploadedAssets,
         stack: stack || "html-css-js",
-      }, token);
+      }, token, { timeoutMs: 180000, signal: controller.signal });
       setBuildPrompt(result.build_prompt || "");
     } catch (err) {
+      if (err?.cancelled || controller.signal.aborted) return;
       setError(err.message || "The Planning Agent could not create the editable build prompt.");
     } finally {
-      setLoadingBuildPrompt(false);
+      if (promptAbortRef.current === controller) {
+        promptAbortRef.current = null;
+        setLoadingBuildPrompt(false);
+      }
     }
   }
 
@@ -427,6 +455,9 @@ export default function StudioPage() {
       let effectiveBuildPrompt = (buildPrompt || "").trim();
       if (effectiveBuildPrompt.length < 100) {
         setLoadingBuildPrompt(true);
+        promptAbortRef.current?.abort();
+        const controller = new AbortController();
+        promptAbortRef.current = controller;
         try {
           const result = await api.post("/studio/prompt", {
             prompt,
@@ -438,11 +469,14 @@ export default function StudioPage() {
             image_urls: [],
             image_assets: uploadedAssets,
             stack: stack || "html-css-js",
-          }, token);
+          }, token, { timeoutMs: 180000, signal: controller.signal });
           effectiveBuildPrompt = (result.build_prompt || "").trim();
           setBuildPrompt(effectiveBuildPrompt);
         } finally {
-          setLoadingBuildPrompt(false);
+          if (promptAbortRef.current === controller) {
+            promptAbortRef.current = null;
+            setLoadingBuildPrompt(false);
+          }
         }
       }
 
@@ -464,6 +498,7 @@ export default function StudioPage() {
         navigate,
       });
     } catch (err) {
+      if (err?.cancelled) return;
       setError(err.message || "Studio generation failed. Your plan and answers are still here.");
     }
   }
@@ -619,6 +654,7 @@ export default function StudioPage() {
   function toggleSharedShellSection(shellKey, section) {
     setBuildPrompt("");
     setPlan((current) => {
+      if ((current?.architecture_type || effectivePageStructure) === "single_page") return current;
       const shell = normalizeSharedShell(current.shared_shell);
       const part = shell[shellKey];
       if (!part) return current;
@@ -642,6 +678,7 @@ export default function StudioPage() {
   function toggleAllSharedShellSections(shellKey, selectAll) {
     setBuildPrompt("");
     setPlan((current) => {
+      if ((current?.architecture_type || effectivePageStructure) === "single_page") return current;
       const shell = normalizeSharedShell(current.shared_shell);
       const part = shell[shellKey];
       if (!part) return current;
@@ -658,7 +695,9 @@ export default function StudioPage() {
     });
   }
 
+  const isSinglePagePlan = (plan?.architecture_type || effectivePageStructure) === "single_page";
   const sharedShellEntries = (() => {
+    if (isSinglePagePlan) return [];
     const shell = normalizeSharedShell(plan?.shared_shell);
     return [
       { key: "navbar", ...shell.navbar },
@@ -1035,18 +1074,20 @@ export default function StudioPage() {
 
             <div className="studio-pipeline">
               {pipelineAgents.map((agentName, idx) => {
-                const failed = currentEvents.some((ev) => ev.agent === agentName && ev.status === "failed");
-                const completed = currentEvents.some((ev) => ev.agent === agentName && ev.status === "completed");
-                const isActive = !failed && !completed && currentActiveAgent === agentName;
-                const isDone = !failed && (completed || (activeAgentIndex > idx && activeAgentIndex !== -1));
+                const latestStatus = getAgentState(agentName);
+                const failed = latestStatus === "failed";
+                const warned = latestStatus === "warning" || latestStatus === "skipped";
+                const completed = latestStatus === "completed";
+                const isActive = !failed && !warned && !completed && currentActiveAgent === agentName;
+                const isDone = completed;
                 return (
-                  <div key={agentName} className={`studio-node ${failed ? "is-failed" : isActive ? "is-active" : isDone ? "is-done" : ""}`}>
+                  <div key={agentName} className={`studio-node ${failed ? "is-failed" : warned ? "is-warning" : isActive ? "is-active" : isDone ? "is-done" : ""}`}>
                     <span className="studio-node-mark">
-                      {failed ? "!" : isActive ? <LoaderCircle size={13} className="animate-spin" /> : isDone ? <Check size={13} /> : idx + 1}
+                      {failed || warned ? "!" : isActive ? <LoaderCircle size={13} className="animate-spin" /> : isDone ? <Check size={13} /> : idx + 1}
                     </span>
                     <span>
                       <strong>{agentName.replace(/\s+Agent$/, "")}</strong>
-                      <small>{failed ? "Failed" : isActive ? "Working" : isDone ? "Done" : "Queued"}</small>
+                      <small>{failed ? "Failed" : warned ? "Warning" : isActive ? "Working" : isDone ? "Done" : "Queued"}</small>
                     </span>
                   </div>
                 );
@@ -1077,7 +1118,7 @@ export default function StudioPage() {
                   currentEvents.map((event) => {
                     const agentLabel = event.agent || (event.type === "page" ? "Frontend Dev Agent" : "Pipeline");
                     const detailText = event.detail || (event.type === "page" && event.name ? `Building ${event.name} page (${event.filename || "HTML"})…` : event.name || event.message || event.type);
-                    const stateClass = event.status === "failed" ? "is-failed" : event.status === "completed" ? "is-completed" : "is-active";
+                    const stateClass = event.status === "failed" ? "is-failed" : event.status === "warning" || event.status === "skipped" ? "is-warning" : event.status === "completed" ? "is-completed" : "is-active";
                     return (
                       <div key={event.key} className={`studio-event ${stateClass}`}>
                         <b>{agentLabel}</b> {detailText}
@@ -1111,72 +1152,66 @@ export default function StudioPage() {
                   </div>
 
                   <div className="studio-subhead">
-                    <h3>Website framework</h3>
-                    <p>Review the suggested framework or choose a different one before continuing.</p>
-                    <select aria-label="Website framework" className="studio-framework-select" value={stack} onChange={(event) => {
-                      const updated = { ...plan, stack: event.target.value };
-                      setPlan(updated);
-                      buildStore.setPlan(updated);
-                      setBuildPrompt("");
-                    }}>
-                      {Object.entries(STACK_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-                    </select>
-                  </div>
-                  <div className="studio-subhead">
                     <h3>Pages and sections</h3>
-                    <p>Navbar and Footer are generated separately as shared partials and embedded into every page after generation. Toggle pages or sections below.</p>
+                    <p>
+                      {isSinglePagePlan
+                        ? "All content lives in one scrolling page (index.html) with in-page section navigation and an inline header and footer. Choose which sections to include below."
+                        : "Navbar and Footer are generated separately as shared partials and embedded into every page after generation. Toggle pages or sections below."}
+                    </p>
                   </div>
 
-                  <div className="studio-pages is-grid studio-shell-cards">
-                    {sharedShellEntries.map((part) => {
-                      const selectedSections = part.selected_sections || part.sections || [];
-                      return (
-                        <article key={part.filename} className="studio-page is-shared">
-                          <div className="studio-page-top">
-                            <label className="studio-page-check">
-                              <input type="checkbox" checked={true} disabled={true} readOnly />
-                              <span>{part.name}</span>
-                            </label>
-                            <span className="studio-pill is-shared">Shared &bull; Embedded</span>
-                          </div>
-                          <p className="studio-page-purpose">
-                            {part.purpose} <code>{part.filename}</code>
-                          </p>
-                          <div className="studio-sections">
-                            <div className="studio-sections-head">
-                              <span>Sections <em>{selectedSections.length}/{part.sections.length}</em></span>
-                              {part.sections.length > 2 && (
-                                <span className="studio-link-group">
-                                  <button type="button" onClick={() => toggleAllSharedShellSections(part.key, true)}>Select all</button>
-                                  <button type="button" onClick={() => toggleAllSharedShellSections(part.key, false)}>Reset</button>
-                                </span>
-                              )}
+                  {!isSinglePagePlan && sharedShellEntries.length > 0 && (
+                    <div className="studio-pages is-grid studio-shell-cards">
+                      {sharedShellEntries.map((part) => {
+                        const selectedSections = part.selected_sections || part.sections || [];
+                        return (
+                          <article key={part.filename} className="studio-page is-shared">
+                            <div className="studio-page-top">
+                              <label className="studio-page-check">
+                                <input type="checkbox" checked={true} disabled={true} readOnly />
+                                <span>{part.name}</span>
+                              </label>
+                              <span className="studio-pill is-shared">Shared &bull; Embedded</span>
                             </div>
-                            <div className="studio-chips" role="group" aria-label={`Sections for ${part.name}`}>
-                              {part.sections.map((section, sIdx) => {
-                                const info = formatSectionDisplay(section);
-                                const selected = selectedSections.some((s) => formatSectionDisplay(s).title.toLowerCase() === info.title.toLowerCase() || s === section);
-                                return (
-                                  <button
-                                    key={info.title + "-" + sIdx}
-                                    type="button"
-                                    role="checkbox"
-                                    aria-checked={selected}
-                                    onClick={() => toggleSharedShellSection(part.key, section)}
-                                    title={info.desc ? `${info.title}: ${info.desc}` : info.title}
-                                    className={`studio-chip is-section ${selected ? "is-active" : ""}`}
-                                  >
-                                    {selected && <Check size={12} />}
-                                    {info.title}
-                                  </button>
-                                );
-                              })}
+                            <p className="studio-page-purpose">
+                              {part.purpose} <code>{part.filename}</code>
+                            </p>
+                            <div className="studio-sections">
+                              <div className="studio-sections-head">
+                                <span>Sections <em>{selectedSections.length}/{part.sections.length}</em></span>
+                                {part.sections.length > 2 && (
+                                  <span className="studio-link-group">
+                                    <button type="button" onClick={() => toggleAllSharedShellSections(part.key, true)}>Select all</button>
+                                    <button type="button" onClick={() => toggleAllSharedShellSections(part.key, false)}>Reset</button>
+                                  </span>
+                                )}
+                              </div>
+                              <div className="studio-chips" role="group" aria-label={`Sections for ${part.name}`}>
+                                {part.sections.map((section, sIdx) => {
+                                  const info = formatSectionDisplay(section);
+                                  const selected = selectedSections.some((s) => formatSectionDisplay(s).title.toLowerCase() === info.title.toLowerCase() || s === section);
+                                  return (
+                                    <button
+                                      key={info.title + "-" + sIdx}
+                                      type="button"
+                                      role="checkbox"
+                                      aria-checked={selected}
+                                      onClick={() => toggleSharedShellSection(part.key, section)}
+                                      title={info.desc ? `${info.title}: ${info.desc}` : info.title}
+                                      className={`studio-chip is-section ${selected ? "is-active" : ""}`}
+                                    >
+                                      {selected && <Check size={12} />}
+                                      {info.title}
+                                    </button>
+                                  );
+                                })}
+                              </div>
                             </div>
-                          </div>
-                        </article>
-                      );
-                    })}
-                  </div>
+                          </article>
+                        );
+                      })}
+                    </div>
+                  )}
 
                   <div className={`studio-pages ${plan.pages.length > 1 ? "is-grid" : ""}`}>
                     {plan.pages.map((page) => {
@@ -1521,7 +1556,7 @@ export default function StudioPage() {
                     }}>
                       {Object.entries(STACK_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
                     </select>
-                    <p className="studio-hint">{stack === "html-css-js" ? "Static HTML, CSS and JavaScript. Server features require an external service." : "Full-stack frontend with FastAPI and PostgreSQL."}</p>
+                    <p className="studio-hint">{stack === "html-css-js" ? "Static HTML, CSS, and JavaScript. Server features require an external service." : "Full-stack React frontend with FastAPI and PostgreSQL."}</p>
 
                     <div className="studio-brief-empty">
                       <Sparkles size={26} />

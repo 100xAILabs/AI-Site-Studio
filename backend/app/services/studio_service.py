@@ -79,8 +79,8 @@ AGENTS = {
     "release_audit": "Release Audit & Fix Agent",
     "packaging": "Packaging Agent",
 }
-ANALYSIS_PROVIDER_ORDER = ["groq", "gemini", "openrouter"]
-CODE_PROVIDER_ORDER = ["gemini", "groq", "openrouter", "cline"]
+ANALYSIS_PROVIDER_ORDER = ["gemini", "groq", "cline"]
+CODE_PROVIDER_ORDER = ["gemini", "groq", "cline"]
 STUDIO_CLINERULES = """# Studio website code rules
 - Follow the approved brief, plan, owner answers, and UI design system.
 - MODERN AESTHETIC DIRECTIVES (PHASE 9 PREMIUM VISUAL GENERATION):
@@ -1522,7 +1522,7 @@ class _PageReferenceParser(HTMLParser):
 
 
 _RAW_FILENAME_ALT_RE = re.compile(
-    r"^(?:whatsapp[ _-]*image|img[ _-]*\d|dsc[ _-]*\d|pxl[ _-]*\d|screenshot[ _-]*\d|photo[ _-]*\d{4}|unnamed|images?[ _-]*\d+|[a-z0-9]{18,}|hero\s+background(?:\s+image)?(?:\s+photo)?|background\s+(?:image|photo)|image\s+photo|screenshot\s+photo)",
+    r"^(?:whatsapp[ _-]*image|img[ _-]*\d|dsc[ _-]*\d|pxl[ _-]*\d|screenshot[ _-]*\d|photo[ _-]*\d{4}|unnamed|images?(?:[ _-]*\d+)?$|[a-z0-9]{18,}|hero\s+background(?:\s+image)?(?:\s+photo)?|background\s+(?:image|photo)|product\s+screenshot(?:\s+photo)?|team\s+photo(?:\s+photo)?|image\s+photo|screenshot\s+photo)",
     re.IGNORECASE,
 )
 
@@ -1563,6 +1563,9 @@ def _strip_broken_cross_page_fragments(pages: dict[str, str]) -> dict[str, str]:
             quote, target_file, fragment = match.group(1), match.group(2), match.group(3)
             clean_target = posixpath.normpath(posixpath.join(posixpath.dirname(fname), target_file.lstrip("/")))
             if clean_target in parsed and fragment not in parsed[clean_target].anchors:
+                # If the anchor actually exists on the current page (e.g. careers.html linking index.html#openings), redirect locally.
+                if fragment in parsed[fname].anchors:
+                    return f"href={quote}#{fragment}{quote}"
                 return f"href={quote}{target_file}{quote}"
             return match.group(0)
 
@@ -2180,7 +2183,7 @@ Return JSON only with keys: title, summary, architecture_type (single_page or mu
 
         raw = await ai_service._generate_content(
             request, response_mime_type="application/json", feature_name="planning_agent",
-            preferred_provider="groq", provider_order_override=ANALYSIS_PROVIDER_ORDER,
+            preferred_provider="gemini", provider_order_override=ANALYSIS_PROVIDER_ORDER,
             request_timeout_seconds=60.0, max_local_model_attempts=2,
         )
         try:
@@ -2188,11 +2191,11 @@ Return JSON only with keys: title, summary, architecture_type (single_page or mu
             if not isinstance(data.get("pages"), list) or not data.get("pages"):
                 raise ValueError("Planning JSON returned no pages")
         except Exception as e:
-            logger.warning("Planning JSON parse failed: %s. Retrying planning with Gemini strict JSON...", e)
+            logger.warning("Planning JSON parse failed: %s. Retrying planning with strict JSON fallback...", e)
             try:
                 raw_retry = await ai_service._generate_content(
                     request, response_mime_type="application/json", feature_name="planning_agent",
-                    preferred_provider="gemini", provider_order_override=["gemini", "groq", "openrouter", "cline"],
+                    preferred_provider="gemini", provider_order_override=["gemini", "groq", "cline"],
                     request_timeout_seconds=60.0, max_local_model_attempts=2,
                 )
                 data = _parse_json(raw_retry)
@@ -2306,12 +2309,13 @@ Return JSON only with keys: title, summary, architecture_type (single_page or mu
                 "primary_action": "Continue the main visitor journey",
             })
         # Strip redundant header/footer chips from individual page cards because
-        # Navbar & Footer are planned as dedicated shared shell cards and embedded into every page.
+        # Navbar & Footer are dedicated shared shell cards on multi-page sites
+        # and handled inline inside index.html on single-page sites.
         data["pages"] = [
             {**p, "sections": filter_redundant_shell_sections(p.get("sections") or [])}
             for p in normalized
         ]
-        data["shared_shell"] = default_shared_shell_plan(page_structure=page_structure)
+        data["shared_shell"] = None if page_structure == "single_page" else default_shared_shell_plan(page_structure=page_structure)
         data["architecture_type"] = page_structure
         normalized_questions = []
         for index, question in enumerate(data.get("questions") if isinstance(data.get("questions"), list) else []):
@@ -2492,7 +2496,7 @@ Return JSON only: {{\"aesthetic_direction\":\"dark_luxe\" or \"clean_saas\",\"pr
         try:
             raw_design = _parse_json(await ai_service._generate_content(
                 design_prompt, response_mime_type="application/json", feature_name="designer_agent",
-                preferred_provider="groq", provider_order_override=ANALYSIS_PROVIDER_ORDER,
+                preferred_provider="gemini", provider_order_override=ANALYSIS_PROVIDER_ORDER,
                 request_timeout_seconds=60.0, max_local_model_attempts=1,
             ))
         except Exception:
@@ -2591,16 +2595,18 @@ Return JSON only: {{\"aesthetic_direction\":\"dark_luxe\" or \"clean_saas\",\"pr
                 raise ValueError("Choose an active marketplace category.")
         await db.commit()  # Release the DB connection while agents work.
         selected_pages = []
-        shell_config = dict(plan.get("shared_shell")) if isinstance(plan.get("shared_shell"), dict) else None
+        is_single_page_plan = str(plan.get("architecture_type") or "").lower() == "single_page"
+        shell_config = None if is_single_page_plan else (dict(plan.get("shared_shell")) if isinstance(plan.get("shared_shell"), dict) else None)
         for page in plan.get("pages", []) if isinstance(plan.get("pages"), list) else []:
             if not isinstance(page, dict):
                 continue
             raw_fname = str(page.get("filename") or "").replace("\\", "/").lower().strip()
-            # Route shared Navbar/Footer partial entries into shell_config instead of generating standalone pages
+            # Route shared Navbar/Footer partial entries into shell_config on multi-page sites only
             if page.get("is_shared_partial") or raw_fname in {"partials/navbar.html", "partials/footer.html", "navbar.html", "footer.html"}:
-                shell_key = "footer" if "footer" in raw_fname or "footer" in str(page.get("name") or "").lower() else "navbar"
-                shell_config = dict(shell_config or default_shared_shell_plan(str(plan.get("architecture_type") or "multi_page")))
-                shell_config[shell_key] = {**page, "is_shared_partial": True}
+                if not is_single_page_plan:
+                    shell_key = "footer" if "footer" in raw_fname or "footer" in str(page.get("name") or "").lower() else "navbar"
+                    shell_config = dict(shell_config or default_shared_shell_plan(str(plan.get("architecture_type") or "multi_page")))
+                    shell_config[shell_key] = {**page, "is_shared_partial": True}
                 continue
             if page.get("included") is False and page.get("required") is not True:
                 continue
@@ -2615,13 +2621,18 @@ Return JSON only: {{\"aesthetic_direction\":\"dark_luxe\" or \"clean_saas\",\"pr
         if not selected_pages:
             raise ValueError("Keep at least the required Home page in your plan.")
         selected_pages = _ensure_home_page(selected_pages, prompt, genre)
-        if plan.get("architecture_type") == "single_page":
+        if is_single_page_plan:
             home = selected_pages[0]
             all_sections = list(dict.fromkeys(
                 section for page in selected_pages for section in page.get("sections", [])
             ))
             selected_pages = [{**home, "name": "Home", "filename": "index.html", "sections": all_sections[:12], "required": True}]
-        plan = {**plan, "pages": selected_pages, "shared_shell": shell_config or default_shared_shell_plan(str(plan.get("architecture_type") or "multi_page"))}
+        is_single_page = is_single_page_plan or len(selected_pages) <= 1
+        plan = {
+            **plan,
+            "pages": selected_pages,
+            "shared_shell": None if is_single_page else (shell_config or default_shared_shell_plan(str(plan.get("architecture_type") or "multi_page"))),
+        }
         approved_build_prompt = str(build_prompt or "").strip()[:60000]
         if len(approved_build_prompt) < 100:
             raise ValueError("Review and save the complete build prompt before starting generation.")
@@ -2694,11 +2705,11 @@ Approved visual direction: {str(plan.get('design_direction') or '')[:2500]}
 Sitemap: {json.dumps(design_sitemap, ensure_ascii=False)[:3500]}
 Owner details relevant to visual design: {json.dumps(answers, ensure_ascii=False)[:1500]}
 {identity_fidelity_note}
-Specify exact palette, typography, spacing, layout grid, components, responsive breakpoints, image treatment, interaction states, and a visibly animated but polished motion system (staggered hero entrance, scroll reveals, image transitions, hover/focus feedback, and active navigation state where suitable). Respect keyboard focus and prefers-reduced-motion. Avoid heavy animation libraries and excessive parallax. Never invent facts. Make the design usable across every listed page. Return concise implementation guidance, not source code."""
+Specify exact palette, typography, spacing, layout grid, components, responsive breakpoints, image treatment, interaction states, and a RICH choreographed motion system applied across EVERY page (never Home only): staggered blur-to-sharp hero/header entrance, clip-path image settle, scroll-triggered directional reveals (fade-up, alternating left/right splits, scale-in cards), animated section heading underlines, 3D hover tilt/spotlight glow cards, shimmer/magnetic CTA buttons, KPI count-up animations, scroll progress bar, and smooth form/accordion transitions. Respect keyboard focus and prefers-reduced-motion. Keep motion GPU-composited (`transform`, `opacity`, `clip-path`, `filter`). Never invent facts. Make the design usable across every listed page. Return concise implementation guidance, not source code."""
             try:
                 design = await ai_service._generate_content(
                     design_prompt, response_mime_type="text/plain", feature_name="designer_agent",
-                    preferred_provider="groq", provider_order_override=ANALYSIS_PROVIDER_ORDER,
+                    preferred_provider="gemini", provider_order_override=ANALYSIS_PROVIDER_ORDER,
                     request_timeout_seconds=60.0, max_local_model_attempts=1,
                 )
             except Exception as design_exc:
@@ -3058,7 +3069,7 @@ Specify exact palette, typography, spacing, layout grid, components, responsive 
             shell_bundle: SharedShellBundle | None = None
             shell_files: dict[str, str] = {}
             shell_prompt_contract = ""
-            if not skip_html_mirror:
+            if (not skip_html_mirror) and (not is_single_page):
                 static_logo_assets = [
                     {**item, "path": str(item.get("path") or "").lstrip("/")}
                     for item in logo_assets
@@ -3143,6 +3154,12 @@ Specify exact palette, typography, spacing, layout grid, components, responsive 
                                     canonical_header_instruction += f"\nCANONICAL FOOTER TO REUSE EXACTLY:\n{f_m.group(1)[:3000]}\n"
                     elif shell_bundle is not None:
                         canonical_header_instruction = shell_prompt_contract
+                    elif is_single_page:
+                        multipage_nav_mandate = """CRITICAL SINGLE-PAGE NAVIGATION MANDATE:
+    - This is a SINGLE-PAGE scrolling website consisting of ONE standalone file: `index.html`.
+    - Do NOT use separate navbar/footer partial files or emit `<!-- SITE_STUDIO_NAVBAR -->` / `<!-- SITE_STUDIO_FOOTER -->` placeholders.
+    - Build ONE cohesive, responsive inline `<header>` (sticky top navigation + working mobile hamburger menu/drawer) and ONE inline `<footer>` directly inside `index.html`.
+    - IN-PAGE ANCHOR LINKS ONLY: Every navigation item and CTA button must use `href="#section-id"` pointing to a real matching `id="section-id"` section inside `index.html`. Never link to separate `.html` pages."""
 
                     page_keywords = set(re.split(r"[^a-z0-9]+", f"{page_name} {filename} {' '.join(page.get('sections', []))}".lower()))
                     page_keywords = {w for w in page_keywords if len(w) >= 3 and w not in {"page", "the", "and", "for", "with", "html", "section"}}
@@ -3256,6 +3273,13 @@ Specify exact palette, typography, spacing, layout grid, components, responsive 
                     learned_constraints = agent_memory.get_learned_constraints_prompt()
                     owner_answers_mandate = _build_owner_answers_mandate(answers, plan)
 
+                    if shell_bundle is not None:
+                        shell_page_mandate = "* The shared navbar/mobile drawer/footer are injected automatically from `partials/navbar.html`, `partials/footer.html`, `assets/css/shell.css`, and `assets/js/shell.js`. Emit `<!-- SITE_STUDIO_NAVBAR -->` and `<!-- SITE_STUDIO_FOOTER -->` and focus on `<main id=\"main-content\">`."
+                        shell_css_note = "responsive inline CSS (never overriding `.ss-*` or global header/footer/h4/p colors)"
+                    else:
+                        shell_page_mandate = "* Single-page standalone layout: do NOT emit `<!-- SITE_STUDIO_NAVBAR -->` or `<!-- SITE_STUDIO_FOOTER -->` and do NOT reference `partials/navbar.html`, `partials/footer.html`, `assets/css/shell.css`, or `assets/js/shell.js`. Include ONE inline sticky `<header>` (with working mobile menu drawer and `#section-id` anchor links), `<main id=\"main-content\">`, and ONE inline `<footer>` directly inside `index.html`."
+                        shell_css_note = "responsive inline CSS"
+
                     page_prompt = f"""You are the Frontend Dev Agent. Implement exactly one complete, production-quality, responsive HTML page. This is a separate page-by-page build; do not emit other pages or explanations.
     Category: {category_name} | Genre: {genre} | Page: {page_name} ({filename})
     Original user brief: <brief>{prompt[:2000]}</brief>
@@ -3309,13 +3333,13 @@ Specify exact palette, typography, spacing, layout grid, components, responsive 
       * Ensure zero horizontal scrolling (`overflow-x: hidden` on body).
       * All multi-column grids and card collections must collapse to 1 column on screens under 768px.
       * All touch targets (buttons, links, form inputs) must have a minimum tap height of 44px.
-      * The shared navbar/mobile drawer/footer are injected automatically from `partials/navbar.html`, `partials/footer.html`, `assets/css/shell.css`, and `assets/js/shell.js`. Emit `<!-- SITE_STUDIO_NAVBAR -->` and `<!-- SITE_STUDIO_FOOTER -->` and focus on `<main id="main-content">`.
+      {shell_page_mandate}
       * Each page MUST have its own unique, page-specific `<h1>` headline (NEVER copy the homepage's `<h1>` onto interior pages like Clients, About, Services, or Careers).
       * NEVER leave `<img src="">` empty (even inside hidden modals — use a valid image or a 1×1 transparent SVG data URI until JS updates it), and NEVER use generic alt phrases like `"Hero Background Image photo"`.
       * NEVER call blocking `alert(...)` anywhere in JS (including file-upload or form validation) — always render inline UI feedback.
     {STUDIO_CLINERULES}
     {identity_fidelity_note}
-    Output a full standalone HTML document for {filename}, with semantic markup, page-specific `<main id="main-content">` content, responsive inline CSS (never overriding `.ss-*` or global header/footer/h4/p colors), and working browser-side interactions. Include complete head, body, style, and script blocks as needed; never return browser-default unstyled HTML. Build a clear visual hierarchy with deliberate whitespace, strong editorial composition, and restrained detail; use varied layouts instead of repeated card grids. Keep the page polished but concise enough to finish as valid HTML. Include SEO title/description, social metadata, clear relative links using the supplied page filenames, descriptive image alt text, visible focus, keyboard access, and prefers-reduced-motion. Implement a cohesive visible motion system: staggered hero text/media entrance, scroll-triggered section reveals, image reveals, and refined hover/focus transitions. Prefer CSS keyframes/transitions and a small IntersectionObserver; avoid heavy animation libraries, excessive parallax, or effects that delay reading. All motion must honor prefers-reduced-motion. Make visible controls work in the browser or label them as demo-only; never invent testimonials, stats, credentials, prices, or success states; never use `alert(...)` as a fake form handler. Forms must say when they are demo-only. Use supplied direct image URLs in relevant visual sections; preserve stock photo credits. Never use a Google search/results URL as an image source. Do not load frameworks, CDNs, tracking, or server APIs. Return HTML only, including the closing </body> and </html> tags."""
+    Output a full standalone HTML document for {filename}, with semantic markup, page-specific `<main id="main-content">` content, {shell_css_note}, and working browser-side interactions. Include complete head, body, style, and script blocks as needed; never return browser-default unstyled HTML. Build a clear visual hierarchy with deliberate whitespace, strong editorial composition, and restrained detail; use varied layouts instead of repeated card grids. Keep the page polished but concise enough to finish as valid HTML. Include SEO title/description, social metadata, clear relative links using the supplied page filenames, descriptive image alt text, visible focus, keyboard access, and prefers-reduced-motion. Implement a RICH, visible, bespoke motion system on THIS page ({filename}) matching the rest of the site — do NOT put animations only on index.html and do NOT ship a static interior page: write at least 3 custom `@keyframes` inside this page's `<style>` (hero/header entrance, content/media reveal, subtle interactive accent/glow/float or shimmer), apply directional scroll-reveal classes (`studio-reveal`, `studio-reveal-left`, `studio-reveal-right`, `studio-reveal-scale`, `studio-reveal-clip`) on below-the-fold sections, split rows, cards, galleries, and forms, add smooth hover lifts/zooms on cards & images, tactile button feedback, and form focus glow. Use GPU-composited `transform`/`opacity`/`clip-path`/`filter` and honor `prefers-reduced-motion`. Make visible controls work in the browser or label them as demo-only; never invent testimonials, stats, credentials, prices, or success states; never use `alert(...)` as a fake form handler. Forms must say when they are demo-only. Use supplied direct image URLs in relevant visual sections; preserve stock photo credits. Never use a Google search/results URL as an image source. Do not load frameworks, CDNs, tracking, or server APIs. Return HTML only, including the closing </body> and </html> tags."""
                     recovery_prompt = f"""The previous page response was incomplete. Regenerate a complete, concise standalone HTML document for {filename}; do not explain or continue with fragments.
     Category: {category_name} | Genre: {genre} | Page: {page_name} ({filename})
     {owner_answers_mandate}
@@ -3405,13 +3429,15 @@ Return JSON: {{\"summary\":\"...\",\"repair_pages\":[\"filename\"],\"findings\":
                 try:
                     seo = _parse_json(await ai_service._generate_content(
                         seo_prompt, response_mime_type="application/json", feature_name="seo_agent",
-                        preferred_provider="groq", provider_order_override=ANALYSIS_PROVIDER_ORDER,
+                        preferred_provider="gemini", provider_order_override=ANALYSIS_PROVIDER_ORDER,
                         request_timeout_seconds=60.0, max_local_model_attempts=1,
                     ))
+                    seo_review_ran = True
                 except Exception as exc:
                     logger.warning("SEO agent review skipped due to AI error: %s", exc)
                     seo = {"summary": "AI-assisted SEO and accessibility review was unavailable; deterministic checks remain active.", "repair_pages": [], "findings": [{"severity": "warning", "page": "package", "finding": "Automated AI SEO/accessibility review did not run."}]}
-                yield status("seo", "completed", str(seo.get("summary") or "SEO and accessibility review complete.")[:250])
+                    seo_review_ran = False
+                yield status("seo", "completed" if seo_review_ran else "warning", str(seo.get("summary") or "SEO and accessibility review complete.")[:250])
 
                 seo_repair_names = list(dict.fromkeys(
                     [n for n in seo.get("repair_pages", []) if n in pages]
@@ -3478,9 +3504,9 @@ Return JSON: {{\"summary\":\"...\",\"repair_pages\":[\"filename\"],\"findings\":
                 health_passed = bool(fw_report.get("health_endpoint_verified", False))
 
                 summary_msg = (
-                    f"Framework audit complete: backend build={'PASSED (0 errors)' if be_build_passed else 'FAILED'}, "
-                    f"health={'OK' if health_passed else 'pending probe'}, "
-                    f"frontend build={'PASSED (0 errors)' if build_passed else 'FAILED'}. "
+                    f"Initial framework checks: backend compile={'PASSED' if be_build_passed else 'FAILED'}, "
+                    f"runtime health={'OK' if health_passed else 'not yet probed'}, "
+                    f"frontend build={'PASSED' if build_passed else 'FAILED'}. "
                     f"Auto-healed {be_fixes} backend issue(s) & {fe_fixes} frontend issue(s)."
                 )
                 yield status("testing", "running", summary_msg)
@@ -3493,7 +3519,7 @@ Files: {json.dumps({k: (v if len(v) <= 6000 else f"{v[:3800]}\n<!-- ... [interio
                 try:
                     audit = _parse_json(await ai_service._generate_content(
                         audit_prompt, response_mime_type="application/json", feature_name="testing_agent",
-                        preferred_provider="groq", provider_order_override=ANALYSIS_PROVIDER_ORDER,
+                        preferred_provider="gemini", provider_order_override=ANALYSIS_PROVIDER_ORDER,
                         request_timeout_seconds=60.0, max_local_model_attempts=1,
                     ))
                 except Exception as exc:
@@ -3561,7 +3587,7 @@ Files: {json.dumps({k: (v if len(v) <= 6000 else f"{v[:3800]}\n<!-- ... [interio
             if is_framework and fw_report:
                 audit["framework_audit"] = fw_report
                 if not audit.get("summary"):
-                    audit["summary"] = f"Full-stack {stack} framework verified and production-ready."
+                    audit["summary"] = f"Full-stack {stack} audit summary unavailable; final build checks pending."
 
             if pages:
                 pages = {
@@ -3574,24 +3600,26 @@ Files: {json.dumps({k: (v if len(v) <= 6000 else f"{v[:3800]}\n<!-- ... [interio
                         html = html.replace(asset_url, asset_path)
                     pages[filename] = html
 
-                # Inject the canonical separate Navbar, Mobile Drawer, Footer, CSS & JS FIRST
+                # Inject the canonical separate Navbar, Mobile Drawer, Footer, CSS & JS FIRST (multi-page only)
                 if shell_bundle is not None:
                     pages = inject_shared_shell_into_pages(
                         pages, shell_bundle, available_assets=local_package_assets
                     )
+                elif is_single_page:
+                    pages = _enforce_single_page_navigation(pages)
                 else:
                     pages = _enforce_multipage_navigation(pages, page_list, answers)
 
                 # Self-healing deterministic layout, tag, and navigation normalization
                 pages, norm_repairs = normalize_multi_page_navigation(pages)
-                if plan.get("architecture_type") == "single_page":
+                if is_single_page:
                     pages = _enforce_single_page_navigation(pages)
                 if norm_repairs:
                     logger.info(f"Self-healed {len(norm_repairs)} multi-page navigation/layout issues across package.")
 
                 # Comprehensive deterministic quality & link audit (auto-persists learnings to agent_memory)
                 planned_fnames = [_filename(p.get("filename", ""), i, str(p.get("name") or f"Page {i+1}")) for i, p in enumerate(page_list)]
-                comp_audit = run_comprehensive_audit(pages, planned_fnames, strict_shell=True)
+                comp_audit = run_comprehensive_audit(pages, planned_fnames, strict_shell=(shell_bundle is not None))
                 audit["comprehensive_audit"] = comp_audit
                 if comp_audit.get("findings"):
                     audit.setdefault("findings", []).extend([
@@ -3601,7 +3629,7 @@ Files: {json.dumps({k: (v if len(v) <= 6000 else f"{v[:3800]}\n<!-- ... [interio
                 reference_issues = _site_reference_issues(pages, local_package_assets | set(shell_files))
                 for filename, issues in list(reference_issues.items())[:4]:
                     yield {"type": "page", "status": "repairing", "filename": filename, "name": filename[:-5].replace("-", " ").title()}
-                    reference_repair_prompt = f"""You are the Frontend Dev Agent fixing deterministic package checks. Repair only the listed missing internal files or fragment targets. Preserve the approved design, shell markers, and all working content. Return the complete HTML document only. Do not point to external search results or invent new pages or anchors.
+                    reference_repair_prompt = f"""You are the Frontend Dev Agent fixing deterministic package checks. Repair only the listed missing internal files or fragment targets. Preserve the approved design, shell markers (if present), and all working content. Return the complete HTML document only. Do not point to external search results or invent new pages or anchors.
 Filename: {filename}
 Existing package files: {json.dumps(sorted(set(pages) | local_package_assets | set(shell_files)), ensure_ascii=False)}
 Issues: {json.dumps(issues, ensure_ascii=False)}
@@ -3639,12 +3667,14 @@ HTML:
                     brand_name=brand_name,
                 )
 
-                # Re-apply deterministic shell AFTER all AI repairs & copy passes,
+                # Re-apply deterministic shell AFTER all AI repairs & copy passes (multi-page only),
                 # guaranteeing 100% identical navbar/drawer/footer + intact CSS cascade order.
                 if shell_bundle is not None:
                     pages = inject_shared_shell_into_pages(
                         pages, shell_bundle, available_assets=local_package_assets
                     )
+                elif is_single_page:
+                    pages = _enforce_single_page_navigation(pages)
                 else:
                     pages = _enforce_multipage_navigation(pages, page_list, answers)
                 pages = {
@@ -3681,7 +3711,7 @@ HTML:
                     asset_paths=all_static_assets,
                     css_files=all_css_files,
                     js_files=all_js_files,
-                    strict_shell=True,
+                    strict_shell=(shell_bundle is not None),
                 )
                 audit["comprehensive_audit"] = final_comp_audit
                 blocking_findings = [
@@ -3698,13 +3728,13 @@ HTML:
                     if audit["passed"] else
                     f"Final checks found issues requiring attention (HTML/CSS findings: {final_comp_audit.get('total_findings', 0)}, unresolved references: {sum(map(len, reference_issues.values()))}, blocking review findings: {len(blocking_findings)})."
                 )
-                yield status("testing", "completed", str(audit["summary"])[:250])
+                yield status("testing", "completed" if audit["passed"] else "warning", str(audit["summary"])[:250])
             else:
                 generated_assets = {}
                 all_static_assets = set()
                 all_css_files = {}
                 all_js_files = {}
-                yield status("testing", "completed", str(audit.get("summary") or "Full-stack framework audit complete.")[:250])
+                yield status("testing", "running", "Initial framework checks finished; verifying the final repaired source before release.")
             site_content = {
                 "title": str(plan.get("title") or genre)[:255],
                 "summary": str(plan.get("summary") or "")[:1000],
@@ -3728,6 +3758,8 @@ HTML:
                 raise RuntimeError("Full-stack generation is incomplete: both frontend and backend are required. Nothing was published.")
             validation_warnings: list[str] = []
             release_report: dict[str, Any] = {"passed": False, "findings": []}
+            pre_release_be = dict(backend_files)
+            pre_release_fe = dict(react_files)
             try:
                 pages, backend_files, react_files, release_report = await release_audit_agent.audit_and_fix_before_packaging(
                     is_framework=is_framework,
@@ -3762,7 +3794,7 @@ HTML:
                     asset_paths=all_static_assets,
                     css_files=all_css_files,
                     js_files=all_js_files,
-                    strict_shell=True,
+                    strict_shell=(shell_bundle is not None),
                 )
                 final_refs = _site_reference_issues(pages, all_static_assets)
                 if final_pages.get("status") != "passed" or final_refs:
@@ -3771,9 +3803,12 @@ HTML:
                         f"(findings={final_pages.get('total_findings', 0)}, unresolved references={sum(map(len, final_refs.values()))})."
                     )
             if is_framework:
-                # Reconcile model names after the last release repair, then test the packaged source cleanly (no fake passes).
-                be_ok = True
-                fe_ok = True
+                # Reconcile model names after release repair, repair only if source changed or prior build failed,
+                # and never report a fake pass.
+                be_ok = bool(fw_report.get("backend_build_verified", False))
+                be_log = str(fw_report.get("backend_build_log") or "")
+                fe_ok = bool(fw_report.get("build_verified", False))
+                fe_log = str(fw_report.get("build_log") or "")
                 health_ok = True
                 if backend_files:
                     from app.services.generated_api_contract import (
@@ -3787,36 +3822,90 @@ HTML:
                     contract_issues = backend_dependency_issues(backend_files) + backend_security_issues(backend_files)
                     if contract_issues:
                         validation_warnings.append("Backend dependency or security issues: " + json.dumps(contract_issues)[:1500])
-                    be_ok, be_log, _ = await framework_auditor.verify_backend_build(backend_files, stack_key=stack, max_attempts=1)
+
+                    backend_changed = backend_files != pre_release_be
+                    if backend_changed or not be_ok:
+                        be_ok, be_log, repaired_be = await framework_auditor.verify_backend_build(
+                            backend_files, stack_key=stack, max_attempts=2
+                        )
+                        if repaired_be:
+                            backend_files = repaired_be
+                    audit["final_backend_build_verified"] = be_ok
                     if not be_ok:
                         agent_memory.record_validation(be_log, "final_backend_build")
                         validation_warnings.append(f"Final backend check did not pass: {be_log[:1000]}")
+
                     from app.services.python_runtime_check import verify_python_health
-                    health_ok, health_log = await asyncio.to_thread(verify_python_health, backend_files)
-                    if not health_ok:
-                        agent_memory.record_validation(health_log, "backend_runtime")
-                        validation_warnings.append(f"Backend runtime probe did not pass: {health_log[-2000:]}")
+                    is_node_be = any(k in stack.lower() for k in ("express", "nest", "node")) or (
+                        any(p.endswith("package.json") for p in backend_files) and not any(p.endswith(".py") for p in backend_files)
+                    )
+                    if not is_node_be:
+                        health_ok, health_log = await asyncio.to_thread(verify_python_health, backend_files)
+                        if not health_ok and "Isolated backend verification unavailable:" not in health_log and be_ok:
+                            from app.services.debugger_service import ai_debugger
+                            tb_files = re.findall(r'File "([^"]+\.py)"', health_log or "")
+                            repair_target = next(
+                                (k for tb in reversed(tb_files) for k in backend_files if tb.replace("\\", "/").endswith(k.replace("\\", "/").removeprefix("backend/"))),
+                                next((k for k in backend_files if k.endswith(("app/main.py", "main.py"))), None),
+                            )
+                            if repair_target and repair_target in backend_files:
+                                logger.info("Backend runtime probe failed in %s; attempting one AI repair pass.", repair_target)
+                                fixed_be = await ai_debugger.debug_code_with_ai(
+                                    code=backend_files[repair_target],
+                                    filename=repair_target,
+                                    error_message=f"FastAPI startup or /api/health probe failed:\n{health_log[-3000:]}",
+                                    framework="python",
+                                )
+                                if fixed_be and fixed_be != backend_files[repair_target]:
+                                    backend_files[repair_target] = fixed_be
+                                    backend_files, _, _ = reconcile_model_imports(backend_files)
+                                    be_ok, be_log, repaired_be2 = await framework_auditor.verify_backend_build(
+                                        backend_files, stack_key=stack, max_attempts=2
+                                    )
+                                    if repaired_be2:
+                                        backend_files = repaired_be2
+                                    audit["final_backend_build_verified"] = be_ok
+                                    health_ok, health_log = await asyncio.to_thread(verify_python_health, backend_files)
+                        if not health_ok:
+                            agent_memory.record_validation(health_log, "backend_runtime")
+                            validation_warnings.append(f"Backend runtime probe did not pass: {health_log[-2000:]}")
+                    else:
+                        health_ok = None
                     audit["backend_runtime_verified"] = health_ok
                     if isinstance(audit.get("framework_audit"), dict):
                         audit["framework_audit"]["backend_build_verified"] = be_ok
                         audit["framework_audit"]["backend_build_log"] = be_log[:1000]
                         audit["framework_audit"]["health_endpoint_verified"] = health_ok
                 if react_files:
-                    audit["final_frontend_build_verified"] = False
-                    if fw_report.get("build_timed_out"):
-                        fe_ok = False
-                        validation_warnings.append(
-                            "Final frontend build was skipped because the earlier isolated build timed out; source is included in the package."
+                    stack_low = stack.lower()
+                    fe_framework = (
+                        "vue" if stack_low.startswith("vue-")
+                        else "angular" if stack_low.startswith("angular-")
+                        else "nextjs" if "next" in stack_low
+                        else "react"
+                    )
+                    frontend_changed = react_files != pre_release_fe
+                    timed_out_earlier = bool(fw_report.get("build_timed_out"))
+                    if (frontend_changed or not fe_ok) and not timed_out_earlier:
+                        repaired_fe_ok, repaired_fe_log, repaired_fe = await framework_auditor.verify_frontend_build(
+                            react_files, max_attempts=2, framework=fe_framework, allow_repair=True, asset_files=framework_assets
                         )
-                    else:
-                        fe_framework = "vue" if stack.startswith("vue-") else "angular" if stack.startswith("angular-") else "react"
-                        fe_ok, fe_log, _ = await framework_auditor.verify_frontend_build(react_files, max_attempts=1, framework=fe_framework, allow_repair=False, asset_files=framework_assets)
-                        if not fe_ok:
-                            validation_warnings.append(f"Final frontend build did not pass: {fe_log[:1000]}")
-                        audit["final_frontend_build_verified"] = fe_ok
-                        if isinstance(audit.get("framework_audit"), dict):
-                            audit["framework_audit"]["build_verified"] = fe_ok
-                            audit["framework_audit"]["build_log"] = fe_log[:1000]
+                        if repaired_fe != react_files:
+                            react_files = repaired_fe
+                            # Re-verify repaired output read-only (no mutation during final gate).
+                            fe_ok, fe_log, _ = await framework_auditor.verify_frontend_build(
+                                react_files, max_attempts=1, framework=fe_framework, allow_repair=False, asset_files=framework_assets
+                            )
+                        else:
+                            fe_ok, fe_log = repaired_fe_ok, repaired_fe_log
+                    elif timed_out_earlier:
+                        fe_ok = False
+                    if not fe_ok:
+                        validation_warnings.append(f"Final frontend build did not pass: {fe_log[:1000]}")
+                    audit["final_frontend_build_verified"] = fe_ok
+                    if isinstance(audit.get("framework_audit"), dict):
+                        audit["framework_audit"]["build_verified"] = fe_ok
+                        audit["framework_audit"]["build_log"] = fe_log[:1000]
                 remaining = framework_auditor.audit_fullstack_runtime_and_assets(backend_files, react_files, stack, asset_paths=set(framework_assets))
                 has_remaining_critical = any(f.get("severity") == "critical" for f in remaining)
                 if has_remaining_critical:
@@ -3827,7 +3916,7 @@ HTML:
                 if isinstance(audit.get("framework_audit"), dict):
                     audit["framework_audit"]["runtime_findings"] = remaining
                     audit["framework_audit"]["passed"] = bool(
-                        (not backend_files or be_ok)
+                        (not backend_files or (be_ok and health_ok))
                         and (not react_files or fe_ok)
                         and not has_remaining_critical
                     )
@@ -3835,25 +3924,52 @@ HTML:
                 if (
                     not validation_warnings
                     and not has_remaining_critical
-                    and (not backend_files or (be_ok and health_ok))
+                    and (not backend_files or (be_ok and (health_ok is True or is_node_be)))
                     and (not react_files or fe_ok)
                     and release_report.get("passed")
                 ):
                     audit["passed"] = True
                     audit["summary"] = (
-                        f"Full-stack {stack} framework verified (backend=OK, health={'OK' if health_ok else 'n/a'}, frontend=OK, findings={len(remaining)})."
+                        f"Full-stack {stack} framework verified (backend=OK, health={'OK' if health_ok is True else 'not probed (Node)'}, frontend=OK, findings={len(remaining)})."
                     )
                 else:
                     audit["passed"] = False
 
             if validation_warnings:
                 audit["passed"] = False
-                audit["summary"] = "Source saved with validation warnings; deployment readiness is not verified."
+                audit["summary"] = ("Framework validation failed; no project was published." if is_framework else "Source saved with validation warnings; deployment readiness is not verified.")
                 audit["validation_warnings"] = validation_warnings
                 logger.warning("Generated project will be packaged with validation warnings: %s", validation_warnings)
 
             audit["release_status"] = "verified" if audit.get("passed") is True and not validation_warnings else "needs_attention"
             audit["verification_scope"] = "source_checks_and_available_build_checks; deployment configuration and browser acceptance required"
+
+            if is_framework:
+                is_node_final = bool(backend_files) and (
+                    any(k in stack.lower() for k in ("express", "nest", "node"))
+                    or (any(p.endswith("package.json") for p in backend_files) and not any(p.endswith(".py") for p in backend_files))
+                )
+                if is_node_final:
+                    audit["verification_scope"] = "frontend_build_and_node_syntax_or_build_only (no live Node runtime probe); deployment configuration and browser acceptance required"
+                from app.services.build_verification import require_verified_framework_build
+                try:
+                    require_verified_framework_build(
+                        audit,
+                        has_frontend=is_fullstack or bool(react_files),
+                        has_backend=is_fullstack or bool(backend_files),
+                        require_runtime_probe=not is_node_final,
+                    )
+                except RuntimeError as build_error:
+                    yield status("testing", "failed", str(build_error))
+                    for warning in validation_warnings:
+                        yield status("testing", "failed", warning[:1500])
+                    raise
+                final_testing_msg = (
+                    "Final frontend build, backend build, and release checks passed (no live Node runtime probe configured)."
+                    if is_node_final
+                    else "Final frontend build, backend build, runtime health probe, and release checks passed."
+                )
+                yield status("testing", "completed", final_testing_msg)
 
             yield status("packaging", "running", "Preparing the private dashboard project and downloadable source package.")
             package_prompt = f"""You are the Packaging Agent. Create concise package documentation from the confirmed site details. Never invent facts. Return JSON only: {{\"readme\":\"Markdown README with setup, pages, features, image source notes, and limitations\",\"clinerules\":\"Useful project-specific instructions for future edits, preserve architecture and design system\"}}.
@@ -3864,7 +3980,7 @@ Audit: {json.dumps(audit, ensure_ascii=False)[:2000]}"""
             try:
                 package_data = _parse_json(await ai_service._generate_content(
                     package_prompt, response_mime_type="application/json", feature_name="packaging_agent",
-                    preferred_provider="groq", provider_order_override=ANALYSIS_PROVIDER_ORDER,
+                    preferred_provider="gemini", provider_order_override=ANALYSIS_PROVIDER_ORDER,
                     request_timeout_seconds=60.0, max_local_model_attempts=1,
                 ))
             except Exception as exc:
@@ -3873,8 +3989,10 @@ Audit: {json.dumps(audit, ensure_ascii=False)[:2000]}"""
             readme = str(package_data.get("readme") or f"# {plan.get('title') or genre}\n\nGenerated in Site Studio.\n")[:12000]
             if skip_html_mirror:
                 readme += "\n\n## Source structure\n\n- `frontend/`: Full-stack React/Vue/Angular application with separate CSS stylesheets (`src/index.css`, `src/styles/`).\n- `backend/`: FastAPI + PostgreSQL REST API.\n- `docker-compose.yml`: One-command local full-stack orchestration.\n- `data/site-content.json`: Site title, page lineup, and design direction.\n"
-            else:
+            elif shell_files:
                 readme += "\n\n## Source structure\n\n- HTML pages live at the package root.\n- Shared default Navbar & Footer source partials live in `partials/navbar.html` and `partials/footer.html`, styled by `assets/css/shell.css` and driven by `assets/js/shell.js` (deterministically injected into every page so offline `file://` preview and SEO work with zero flash).\n- Page styles are separated into `assets/css/`.\n- Browser interaction code, when generated, is separated into `assets/js/`.\n- `data/site-content.json` contains the site title, page lineup, and design direction.\n"
+            else:
+                readme += "\n\n## Source structure\n\n- Single-page standalone `index.html` lives at the package root with inline navigation header, scrolling sections, and footer.\n- Page styles are separated into `assets/css/`.\n- Browser interaction code, when generated, is separated into `assets/js/`.\n- `data/site-content.json` contains the site title, page lineup, and design direction.\n"
             readme += "\n\n## Before public launch\n\nReview studio-plan.json test_audit and resolve every validation warning. Configure the production domain and regenerate sitemap.xml/robots.txt, server-side mail credentials and recipient, allowed CORS origins, database persistence/backups, and payment secrets where applicable. Test every approved page and form on desktop and mobile; source verification does not certify deployment configuration. Never expose backend secrets in frontend environment variables.\n"
             generated_clinerules = str(package_data.get("clinerules") or "")[:6000]
             clinerules = f"{STUDIO_CLINERULES}\n\n## Project-specific instructions\n{generated_clinerules}"[:9000]
@@ -3936,6 +4054,8 @@ Audit: {json.dumps(audit, ensure_ascii=False)[:2000]}"""
                     bundle.writestr("assets/image-sources.txt", "User-selected image URLs (review each source's license before public redistribution):\n" + "\n".join(safe_images))
                 package_issues = package_reference_issues(bundle)
                 if package_issues:
+                    if is_framework:
+                        raise RuntimeError("Generated framework package has unresolved local references. No project was published: " + "; ".join(package_issues[:5]))
                     audit["passed"] = False
                     audit["release_status"] = "needs_attention"
                     audit.setdefault("validation_warnings", []).extend(package_issues)
@@ -4131,7 +4251,7 @@ Audit: {json.dumps(audit, ensure_ascii=False)[:2000]}"""
                 {**p, "sections": filter_redundant_shell_sections(p.get("sections") or [])}
                 for p in pages
             ],
-            "shared_shell": default_shared_shell_plan(page_structure=page_structure),
+            "shared_shell": None if page_structure == "single_page" else default_shared_shell_plan(page_structure=page_structure),
             "questions": questions,
             "image_uploads": [
                 {"role": "portrait", "label": "Profile / Portrait Photo", "hint": "Upload your portrait photo (saved as assets/profile-photo.png)", "multiple": False},

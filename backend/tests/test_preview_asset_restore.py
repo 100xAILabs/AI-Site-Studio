@@ -99,7 +99,7 @@ async def test_zip_only_replace_survives_temp_wipe_and_sequential_replace(client
         files={"file": ("upload1.png", upload_1, "image/png")},
     )
     assert r1.status_code == 200, r1.text
-    draft_id = r1.json()["preview_url"].split("/preview/live/")[1].split("/")[0]
+    draft_id = r1.json().get("template_id") or r1.json()["preview_url"].split("/preview/live/")[1].split("/")[0].split("~")[0]
 
     # Simulate temp wipe between requests
     shutil.rmtree(temp_dir, ignore_errors=True)
@@ -132,15 +132,15 @@ async def test_zip_only_replace_survives_temp_wipe_and_sequential_replace(client
     )
     assert res.status_code == 200, res.text
 
-    # Verify restored bytes in live preview, DB ZIP, and has_backup=False
+    # Verify restored bytes in live preview, incremental draft store + exported ZIP, and has_backup=False
     served = await client.get(f"/api/v1/preview/live/{draft_id}/assets/hero.png", headers=headers)
     assert served.status_code == 200
     assert served.content == orig_png
 
+    from app.services.editor_drafts import read_files, export_archive
     draft = await db.get(Template, uuid.UUID(draft_id))
-    draft_zip_id = uuid.UUID(draft.download_assets["zip"].split("/")[-1])
-    draft_blob = await db.get(StoredFile, draft_zip_id)
-    with zipfile.ZipFile(io.BytesIO(draft_blob.data), "r") as zf:
+    assert (await read_files(db, draft))["assets/hero.png"] == orig_png
+    with zipfile.ZipFile(io.BytesIO(await export_archive(db, draft)), "r") as zf:
         assert zf.read("assets/hero.png") == orig_png
 
     listed_after = await client.get(f"/api/v1/preview/live/{draft_id}/assets", headers=headers)
@@ -227,9 +227,12 @@ async def test_external_code_ref_replace_and_revoke(client, db, tmp_path, monkey
     assert res.status_code == 200, res.text
     assert res.json().get("restored_code_ref") == external_url
 
+    from app.services.editor_drafts import read_files, export_archive
     await db.refresh(draft)
-    new_blob = await db.get(StoredFile, uuid.UUID(draft.download_assets["zip"].split("/")[-1]))
-    with zipfile.ZipFile(io.BytesIO(new_blob.data), "r") as zf:
+    draft_files = await read_files(db, draft)
+    assert external_url in draft_files["index.html"].decode("utf-8")
+    assert rel_path not in draft_files
+    with zipfile.ZipFile(io.BytesIO(await export_archive(db, draft)), "r") as zf:
         assert external_url in zf.read("index.html").decode("utf-8")
         assert rel_path not in zf.namelist()
 
