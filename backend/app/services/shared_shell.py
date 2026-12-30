@@ -725,7 +725,7 @@ html {{
 }}
 .ss-footer-grid {{
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
   gap: clamp(1.75rem, 3vw, 2.75rem);
   margin-bottom: clamp(2rem, 4vw, 3rem);
 }}
@@ -835,6 +835,7 @@ html {{
 }}
 @media (max-width: 960px) {{
   .ss-nav,
+  .ss-header a.ss-cta-btn,
   .ss-header-actions .ss-cta-btn {{
     display: none;
   }}
@@ -846,6 +847,9 @@ html {{
   }}
 }}
 @media (max-width: 768px) {{
+  .ss-header-inner {{
+    gap: 0.5rem;
+  }}
   .ss-footer-grid {{
     grid-template-columns: 1fr;
     gap: 1.75rem;
@@ -853,6 +857,11 @@ html {{
   .ss-footer-bottom {{
     flex-direction: column;
     align-items: flex-start;
+  }}
+}}
+@media (max-width: 480px) {{
+  .ss-brand-text {{
+    max-width: min(46vw, 190px);
   }}
 }}
 @media (prefers-reduced-motion: reduce) {{
@@ -1829,6 +1838,38 @@ def inspect_css_integrity(css_source: str, source_name: str = "inline") -> list[
                 "message": f"Selector '{selector[:80]}' forces the mobile hamburger visible on desktop outside a @media query.",
             })
     return findings
+
+
+_MINMAX_PX_RE = re.compile(r"minmax\(\s*(?!min\()(\d{3,4}(?:\.\d+)?)px\s*,", re.IGNORECASE)
+_DECL_MIN_WIDTH_RE = re.compile(r"(?<![a-zA-Z0-9_-])min-width\s*:\s*(?!min\()(\d{3,4}(?:\.\d+)?)px(\s*(?:!important)?\s*(?=[;\}]))", re.IGNORECASE)
+_SHELL_CTA_HIDE_RE = re.compile(
+    r"(\.ss-header\s+a\.ss-cta-btn\s*,\s*)?(\.ss-header-actions\s+\.ss-cta-btn(?=\s*\{\s*display\s*:\s*none))",
+    re.IGNORECASE,
+)
+
+
+def heal_responsive_css_rules(css_source: str) -> str:
+    """Wrap large bare grid minmax(>=220px) and min-width(>=240px) values with min(100%, ...) without touching @media queries or comments."""
+    if not css_source or not isinstance(css_source, str):
+        return css_source
+
+    def _fix_segment(seg: str) -> str:
+        seg = _MINMAX_PX_RE.sub(
+            lambda m: f"minmax(min(100%, {m.group(1)}px)," if float(m.group(1)) >= 220 else m.group(0),
+            seg,
+        )
+        seg = _DECL_MIN_WIDTH_RE.sub(
+            lambda m: f"min-width: min(100%, {m.group(1)}px){m.group(2)}" if float(m.group(1)) >= 240 else m.group(0),
+            seg,
+        )
+        seg = _SHELL_CTA_HIDE_RE.sub(
+            lambda m: m.group(0) if m.group(1) else f".ss-header a.ss-cta-btn,\n  {m.group(2)}",
+            seg,
+        )
+        return seg
+
+    parts = re.split(r"(/\*[\s\S]*?\*/)", css_source)
+    return "".join(part if part.startswith("/*") else _fix_segment(part) for part in parts)
 
 
 class _DuplicateAttrAndControlParser(HTMLParser):

@@ -1925,6 +1925,20 @@ async def list_live_preview_assets(
     }
 
 
+async def _require_draft_asset_access(
+    db: AsyncSession,
+    current_user: User,
+    template: Template,
+) -> Template:
+    """Resolve/fork the editable draft first, then enforce private draft ownership."""
+    template = await _editable_draft(db, current_user, template)
+    user_role = getattr(current_user.role, "value", current_user.role)
+    is_admin = getattr(current_user, "is_admin", False) or str(user_role).lower() in ("admin", "super_admin")
+    if template.seller_id != current_user.id and not is_admin:
+        raise HTTPException(status_code=403, detail="Only the owner of this private draft can modify its assets")
+    return template
+
+
 @router.post("/live/{template_id}/assets/replace")
 async def replace_live_preview_asset(
     template_id: str,
@@ -1955,10 +1969,7 @@ async def replace_live_preview_asset(
     template = await template_repo.get_by_id_or_slug(raw_tid)
     if not template:
         raise HTTPException(status_code=404, detail="Template not found")
-    user_role = getattr(current_user.role, "value", current_user.role)
-    if template.seller_id != current_user.id and str(user_role).lower() not in ("admin", "super_admin"):
-        raise HTTPException(status_code=403, detail="Only the owner of this private draft can replace its assets")
-    template = await _editable_draft(db, current_user, template)
+    template = await _require_draft_asset_access(db, current_user, template)
     template_id = str(template.id)
 
     # Enforce token limit (1 token per asset replacement)
@@ -2194,10 +2205,7 @@ async def restore_live_preview_asset(
     if not template:
         raise HTTPException(status_code=404, detail="Template not found")
 
-    is_admin = getattr(current_user, "is_admin", False) or getattr(current_user, "role", None) in ("admin", "super_admin")
-    if template.seller_id != current_user.id and not is_admin:
-        raise HTTPException(status_code=403, detail="Not authorized to restore assets for this template")
-    template = await _editable_draft(db, current_user, template)
+    template = await _require_draft_asset_access(db, current_user, template)
     template_id = str(template.id)
 
     # Path traversal validation on target_rel_path
@@ -9602,12 +9610,27 @@ async def serve_live_preview(
         )
         if filepath:
             lower_fp = filepath.lower()
-            if lower_fp.endswith(".css"):
-                return Response(content=b"", media_type="text/css")
-            if lower_fp.endswith(static_asset_exts):
+            is_css_req = lower_fp.endswith(".css")
+            if is_css_req or lower_fp.endswith(static_asset_exts):
                 clean_req_fp = filepath.replace("\\", "/").lstrip("./").lstrip("/")
                 req_base = os.path.basename(clean_req_fp).lower()
-                guess_mime = mimetypes.guess_type(clean_req_fp)[0] or "application/octet-stream"
+                guess_mime = "text/css" if is_css_req else (mimetypes.guess_type(clean_req_fp)[0] or "application/octet-stream")
+
+                # 0-draft. Prioritize incremental DB draft files so replaced photos/CSS override stale disk or base ZIP
+                if (template.download_assets or {}).get("_draft_revision"):
+                    try:
+                        from app.services.editor_drafts import read_files
+                        draft_files_req = await read_files(db, template)
+                        draft_matches = _select_zip_entries(list(draft_files_req), clean_req_fp, allow_basename=True)
+                        if draft_matches:
+                            return Response(
+                                content=draft_files_req[draft_matches[0]],
+                                media_type=guess_mime,
+                                headers=security_scanner.get_secure_preview_headers(),
+                            )
+                    except Exception:
+                        pass
+
                 # 0a. Check extracted disk directories first (including public/ and src/ prefixes)
                 asset_scan_roots = [
                     os.path.join(tempfile.gettempdir(), "ai_site_studio", "live_previews", str(raw_id)),
@@ -9666,6 +9689,8 @@ async def serve_live_preview(
                 except Exception:
                     pass
 
+                if is_css_req:
+                    return Response(content=b"", media_type="text/css")
                 if lower_fp.endswith((".png", ".jpg", ".jpeg", ".svg", ".webp", ".gif", ".ico", ".avif")):
                     placeholder_svg = f'<svg xmlns="http://www.w3.org/2000/svg" width="600" height="400" viewBox="0 0 600 400"><rect width="100%" height="100%" fill="#1e293b"/><text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle" fill="#94a3b8" font-family="sans-serif" font-size="16">Missing: {os.path.basename(filepath)}</text></svg>'
                     return Response(content=placeholder_svg.encode("utf-8"), media_type="image/svg+xml", headers=security_scanner.get_secure_preview_headers())
@@ -9858,6 +9883,12 @@ async def serve_live_preview(
 
         from app.services.editor_nodes import normalize_nodes
         all_jsx_files = {name: normalize_nodes(source, name) for name, source in all_jsx_files.items()}
+        all_vue_files = {name: normalize_nodes(source, name) for name, source in all_vue_files.items()}
+        all_svelte_files = {name: normalize_nodes(source, name) for name, source in all_svelte_files.items()}
+        all_angular_files = {
+            name: (normalize_nodes(source, name) if name.lower().endswith((".html", ".htm")) else source)
+            for name, source in all_angular_files.items()
+        }
 
         # Determine target framework
         requested_fw = (request.query_params.get("framework") or "").strip().lower()
@@ -10138,7 +10169,10 @@ async def serve_live_preview(
                     "  </script>\n"
                     "  <style>\n"
                     "    *, *::before, *::after { box-sizing: border-box; }\n"
-                    "    body { margin: 0; font-family: 'Inter', system-ui, sans-serif; background: #090d16; color: #fff; }\n"
+                    "    html, body { margin: 0; max-width: 100%; overflow-x: clip; scrollbar-width: thin; scrollbar-color: rgba(148,163,184,0.45) transparent; font-family: 'Inter', system-ui, sans-serif; background: #090d16; color: #fff; }\n"
+                    "    ::-webkit-scrollbar { width: 5px; height: 5px; } ::-webkit-scrollbar-thumb { background: rgba(148,163,184,0.45); border-radius: 999px; }\n"
+                    "    [class*=\"-grid\"] > *, .grid > * { min-width: 0; max-width: 100%; }\n"
+                    "    img, video, iframe, canvas { max-width: 100%; }\n"
                     "    @keyframes studio-spin { to { transform: rotate(360deg); } }\n"
                     f"    {safe_css}\n"
                     "  </style>\n"
@@ -11084,25 +11118,40 @@ async def serve_live_preview(
                 target_html_route = filepath.strip("/").lower() if (filepath and "." not in filepath) else ""
 
                 selected_html = None
+                selected_html_key = None
                 if target_html_name:
                     for k, content in all_html_files.items():
                         if os.path.basename(k).lower() == target_html_name:
                             selected_html = content
+                            selected_html_key = k
                             break
                 elif target_html_route:
                     for k, content in all_html_files.items():
                         base_no_ext = os.path.splitext(os.path.basename(k))[0].lower()
                         if base_no_ext == target_html_route or base_no_ext == target_html_route + ".html":
                             selected_html = content
+                            selected_html_key = k
                             break
 
                 if not selected_html:
-                    selected_html = index_html_content or (next(iter(all_html_files.values())) if all_html_files else "")
+                    for cand_k in ("index.html", "index.htm", "home.html", "app.html"):
+                        hit_k = next((k for k in all_html_files if os.path.basename(k).lower() == cand_k), None)
+                        if hit_k:
+                            selected_html_key = hit_k
+                            selected_html = all_html_files[hit_k]
+                            break
+                if not selected_html:
+                    if all_html_files:
+                        selected_html_key = next(iter(all_html_files.keys()))
+                        selected_html = all_html_files[selected_html_key]
+                    else:
+                        selected_html = index_html_content or ""
 
                 if not selected_html:
                     raise ValueError("No HTML content available to serve")
 
-                html_out = selected_html
+                from app.services.editor_nodes import normalize_nodes
+                html_out = normalize_nodes(selected_html, selected_html_key or target_html_name or filepath or "index.html")
                 from app.services.shared_shell import is_shared_shell_partial_content, wrap_shell_partial_for_preview
                 if is_shared_shell_partial_content(html_out, target_html_name or filepath):
                     html_out = wrap_shell_partial_for_preview(html_out, target_html_name or filepath, index_html_content or "")
@@ -12172,7 +12221,14 @@ async def serve_live_preview(
                     else:
                         html_content = f"<head>{viewport_meta}</head>\n" + html_content
 
-                # 1b. Enforce modern motion system (hero entrance animations, scroll reveals, hover lifts)
+                # 1b. Enforce modern motion system (hero entrance animations, scroll reveals, hover lifts) + heal inline responsive CSS
+                from app.services.shared_shell import heal_responsive_css_rules
+                html_content = re.sub(
+                    r"(<style\b[^>]*>)([\s\S]*?)(</style\s*>)",
+                    lambda m: f"{m.group(1)}{heal_responsive_css_rules(m.group(2))}{m.group(3)}",
+                    html_content,
+                    flags=re.IGNORECASE,
+                )
                 from app.services.site_compiler import inject_modern_motion_system
                 html_content = inject_modern_motion_system(html_content)
     
@@ -13594,6 +13650,28 @@ async def serve_live_preview(
     transform: translate(1px, -1px) !important;
     opacity: 1 !important;
   }}
+  .site-studio-embedded-watermark ~ .creator-deployment-badge {{
+    left: 14px !important;
+    right: auto !important;
+  }}
+  @media (max-width: 640px) {{
+    .creator-deployment-badge,
+    .site-studio-embedded-watermark ~ .creator-deployment-badge {{
+      left: 8px !important;
+      right: auto !important;
+      bottom: 42px !important;
+      max-width: calc(100vw - 16px) !important;
+    }}
+    .creator-badge-link {{
+      padding: 4px 9px !important;
+      font-size: 10px !important;
+      gap: 5px !important;
+    }}
+    .creator-badge-icon {{
+      width: 16px !important;
+      height: 16px !important;
+    }}
+  }}
 </style>
 """
                             if "</body>" in html_content:
@@ -13608,6 +13686,18 @@ async def serve_live_preview(
                 html_content = html_content.replace("href='/marketplace'", f"href='{purchase_url}'")
     
                 content = html_content.encode("utf-8")
+            except Exception:
+                pass
+        elif mime_type == "text/css":
+            try:
+                low_css_fp = (rel_check or filepath or "").lower()
+                if low_css_fp.endswith("site-studio-core.css"):
+                    from app.services.watermark_service import generate_core_css
+                    content = generate_core_css().encode("utf-8")
+                elif not low_css_fp.endswith(".min.css"):
+                    from app.services.shared_shell import heal_responsive_css_rules
+                    healed_css = heal_responsive_css_rules(content.decode("utf-8", errors="ignore"))
+                    content = healed_css.encode("utf-8")
             except Exception:
                 pass
         from app.services.security_scanner import security_scanner

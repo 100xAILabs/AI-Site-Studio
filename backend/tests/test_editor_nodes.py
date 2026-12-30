@@ -202,3 +202,140 @@ def test_reorder_siblings_up_down_and_drag_drop_for_html_and_jsx():
     with pytest.raises(ValueError, match="dynamic"):
         apply_node_edit(jsx_dynamic, "App.tsx", {"node_id": spans[1]["id"], "operation": "reorder", "direction": "up"})
 
+
+def test_vue_svelte_angular_normalization_and_dynamic_guards():
+    from app.services.editor_nodes import apply_node_style_to_files
+
+    vue_src = (
+        '<template><div :class="{ active: ok }"><h1>{{ title }}</h1><p>Static Copy</p></div></template>\n'
+        '<script setup>const msg = "<p>ignored</p>";</script>'
+    )
+    vue_nodes = source_nodes(vue_src, "src/App.vue")
+    assert [n["tag"] for n in vue_nodes] == ["div", "h1", "p"]
+    h1_vue = next(n for n in vue_nodes if n["tag"] == "h1")
+    p_vue = next(n for n in vue_nodes if n["tag"] == "p")
+    assert h1_vue["text_editable"] is False
+    assert p_vue["text_editable"] is True
+
+    norm_vue = normalize_nodes(vue_src, "src/App.vue")
+    assert normalize_nodes(norm_vue, "src/App.vue") == norm_vue
+    assert 'data-studio-dynamic="1"' in norm_vue
+    assert '<p>ignored</p>' in norm_vue
+    assert strip_editor_attributes(norm_vue) == vue_src
+
+    changed_vue = apply_node_edit(vue_src, "src/App.vue", {"node_id": p_vue["id"], "value": "Updated Vue Copy"})
+    assert "Updated Vue Copy" in changed_vue
+    with pytest.raises(ValueError, match="dynamic"):
+        apply_node_edit(vue_src, "src/App.vue", {"node_id": h1_vue["id"], "value": "Nope"})
+
+    div_vue = next(n for n in vue_nodes if n["tag"] == "div")
+    styled_vue, _ = apply_node_style_to_files(
+        {"src/App.vue": vue_src, "src/main.js": "import { createApp } from 'vue';\n"},
+        "src/App.vue",
+        {"node_id": div_vue["id"], "operation": "style", "styles": {"padding": "24px"}},
+    )
+    assert ':class="{ active: ok }"' in styled_vue["src/App.vue"]
+    assert 'data-el="st-' in styled_vue["src/App.vue"]
+    assert "import './styles/studio-layout.css';" in styled_vue["src/main.js"]
+    assert "padding: 24px;" in styled_vue["src/styles/studio-layout.css"]
+
+    svelte_src = "<section><h2>{heading}</h2><button>Launch</button></section>"
+    sv_nodes = source_nodes(svelte_src, "src/App.svelte")
+    assert next(n for n in sv_nodes if n["tag"] == "h2")["text_editable"] is False
+    sv_btn = next(n for n in sv_nodes if n["tag"] == "button")
+    assert sv_btn["text_editable"] is True
+    assert "Go!" in apply_node_edit(svelte_src, "src/App.svelte", {"node_id": sv_btn["id"], "value": "Go!"})
+
+    ng_src = '<section><div [class]="cardClass"><p>Static Angular</p><span>{{ count }}</span></div></section>'
+    ng_nodes = source_nodes(ng_src, "src/app/app.component.html")
+    assert next(n for n in ng_nodes if n["tag"] == "span")["text_editable"] is False
+    assert next(n for n in ng_nodes if n["tag"] == "p")["text_editable"] is True
+
+
+def test_canvas_inspector_responsive_toolbar_and_refresh():
+    from app.services.editor_canvas import INSPECTOR_JS
+    from app.services.editor_nodes import apply_node_style_to_files
+
+    assert "flex-wrap:wrap;" in INSPECTOR_JS
+    assert "STUDIO_NODE_REFRESH" in INSPECTOR_JS
+    assert "STUDIO_SET_BREAKPOINT" in INSPECTOR_JS
+    assert "commitLiveRule" in INSPECTOR_JS
+    assert "abRect = actionBar.getBoundingClientRect()" in INSPECTOR_JS
+
+    # Desktop horizontal drag offset & wide px width (>320px) reset automatically on mobile unless overridden
+    files = {"index.html": '<html><head></head><body><section><div class="hero-card">Hello</div></section></body></html>'}
+    box = next(n for n in source_nodes(files["index.html"], "index.html") if n["tag"] == "div")
+    moved, _ = apply_node_style_to_files(
+        files,
+        "index.html",
+        {"node_id": box["id"], "operation": "style", "breakpoint": "base", "styles": {"position": "relative", "left": "96px", "top": "12px", "width": "604px"}},
+    )
+    css = moved["assets/css/studio-layout.css"]
+    assert "left: 96px;" in css
+    assert "@media (max-width: 768px)" in css
+    assert "/* [auto-mobile-guard:" in css
+    assert "left: 0px;" in css
+    assert "width: auto; max-width: 100%;" in css
+
+    # Explicit mobile left + width overrides replace auto-mobile-guard
+    mob_override, _ = apply_node_style_to_files(
+        {**files, **moved},
+        "index.html",
+        {"node_id": box["id"], "operation": "style", "breakpoint": "mobile", "styles": {"left": "12px", "width": "280px"}},
+    )
+    mob_css = mob_override["assets/css/studio-layout.css"]
+    assert "/* [auto-mobile-guard:" not in mob_css
+    assert "left: 12px;" in mob_css and "width: 280px;" in mob_css
+
+
+def test_canvas_dual_color_popovers_form_select_safety_and_container_text_inherit():
+    from app.services.editor_canvas import INSPECTOR_JS
+    from app.services.editor_nodes import apply_node_style_to_files
+
+    # Toolbar exposes Text (A), Fill, and Border popovers + CSS isolation + select dropdown safety
+    for token in (
+        'data-act="pick-color"',
+        'data-act="pick-bg"',
+        'data-act="pick-border"',
+        "studio-overlay-reset",
+        "[data-studio-overlay] button",
+        "openColorPopover",
+        "select option,select optgroup",
+    ):
+        assert token in INSPECTOR_JS
+
+    # Container div holding form controls propagates text color safely while letting child color override
+    form_html = (
+        '<html><head></head><body><section>'
+        '<div class="form-group">'
+        '<label for="cat" class="form-label">Inquiry Category</label>'
+        '<select id="cat" class="form-select"><option>General Inquiry</option></select>'
+        "</div></section></body></html>"
+    )
+    nodes = source_nodes(form_html, "contact.html")
+    group_div = next(n for n in nodes if n["tag"] == "div")
+    lbl_node = next(n for n in nodes if n["tag"] == "label")
+    sel_node = next(n for n in nodes if n["tag"] == "select")
+    assert lbl_node["text_editable"] is True
+    assert sel_node["text_editable"] is False
+
+    res1, _ = apply_node_style_to_files(
+        {"contact.html": form_html},
+        "contact.html",
+        {"node_id": group_div["id"], "operation": "style", "styles": {"color": "#111827", "backgroundColor": "#f8fafc"}},
+    )
+    res2, _ = apply_node_style_to_files(
+        {**{"contact.html": form_html}, **res1},
+        "contact.html",
+        {"node_id": sel_node["id"], "operation": "style", "styles": {"color": "#4f46e5", "backgroundColor": "#ffffff", "borderColor": "#cbd5e1"}},
+    )
+    css = res2["assets/css/studio-layout.css"]
+    inherit_idx = css.index(":where(html) :where(body)")
+    child_idx = css.index("color: #4f46e5;")
+    assert inherit_idx < child_idx
+    assert "color: inherit;" in css
+    assert "background-color: #ffffff; background-image: none; border-color: #cbd5e1;" in css
+
+
+
+

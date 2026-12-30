@@ -1120,6 +1120,63 @@ async def test_single_page_omits_shared_shell_while_multipage_keeps_it():
     assert audit["status"] == "passed", audit["findings"]
 
 
+@pytest.mark.asyncio
+async def test_responsive_css_healer_and_mobile_watermark_guards():
+    from app.services.release_audit_agent import release_audit_agent
+    from app.services.shared_shell import heal_responsive_css_rules
+    from app.services.watermark_service import generate_core_css
+
+    raw_css = """
+    @media (min-width: 992px) {
+      .wide-grid { grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); }
+      .brand-text { min-width: 300px; }
+    }
+    @media (max-width: 960px) {
+      .ss-header-actions .ss-cta-btn { display: none; }
+    }
+    .values-grid { grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
+    """
+    healed = heal_responsive_css_rules(raw_css)
+    assert "@media (min-width: 992px)" in healed
+    assert ".ss-header a.ss-cta-btn," in healed
+    assert "minmax(min(100%, 380px), 1fr)" in healed
+    assert "minmax(min(100%, 320px), 1fr)" in healed
+    assert "min-width: min(100%, 300px);" in healed
+    # Idempotent
+    assert heal_responsive_css_rules(healed) == healed
+
+    # Release audit auto-heals both inline <style> and external CSS files before packaging
+    pages = {
+        "index.html": (
+            '<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width, initial-scale=1.0">'
+            "<style>.cards{grid-template-columns:repeat(auto-fit,minmax(340px,1fr));}</style></head>"
+            "<body><header><nav><a href='index.html'>Home</a></nav></header><main><h1>Studio</h1><p>Welcome home.</p></main><footer><p>Footer</p></footer></body></html>"
+        )
+    }
+    css_files = {"assets/css/about.css": ".values-grid { grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }\n"}
+    fixed_pages, _, _, report = await release_audit_agent.audit_and_fix_before_packaging(
+        is_framework=False,
+        pages=pages,
+        backend_files={},
+        react_files={},
+        css_files=css_files,
+    )
+    assert "minmax(min(100%, 340px),1fr)" in fixed_pages["index.html"]
+    assert "minmax(min(100%, 300px), 1fr)" in css_files["assets/css/about.css"]
+    assert report["fixes_count"] >= 2
+
+    # Mobile watermark stays bounded inside narrow phone screens
+    wm_css = generate_core_css()
+    assert "max-width: calc(100vw - 16px)" in wm_css
+    assert "@media (max-width: 440px)" in wm_css
+
+    # MOTION_CSS protects overlay buttons from min-height:44px rules and guarantees select option legibility
+    from app.services.site_compiler import MOTION_CSS
+    assert "[data-studio-overlay], [data-studio-overlay] *" in MOTION_CSS
+    assert ":where(select option, select optgroup)" in MOTION_CSS
+
+
+
 
 
 

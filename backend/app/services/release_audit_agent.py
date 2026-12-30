@@ -12,6 +12,7 @@ from app.services.ai_service import ai_service, clean_code_response, repair_trun
 from app.services.shared_shell import (
     heal_common_static_html_bugs,
     heal_common_static_js_bugs,
+    heal_responsive_css_rules,
     inspect_css_integrity,
     inspect_html_quality,
     inspect_js_quality,
@@ -270,9 +271,26 @@ class ReleaseAuditAgent:
                     count=1,
                     flags=re.IGNORECASE,
                 )
+            cleaned = re.sub(
+                r"(<style\b[^>]*>)([\s\S]*?)(</style\s*>)",
+                lambda m: f"{m.group(1)}{heal_responsive_css_rules(m.group(2))}{m.group(3)}",
+                cleaned,
+                flags=re.IGNORECASE,
+            )
             if cleaned != orig:
                 pages[filename] = cleaned
                 fixes.append(f"Repaired HTML structure/attrs/handlers/viewport in {filename}")
+        if css_files:
+            for css_path, css_code in list(css_files.items()):
+                if not isinstance(css_code, str) or not css_path.lower().endswith(".css"):
+                    continue
+                low_css = css_path.lower()
+                if "site-studio-core" in low_css or low_css.endswith(".min.css"):
+                    continue
+                healed_css = heal_responsive_css_rules(css_code)
+                if healed_css != css_code:
+                    css_files[css_path] = healed_css
+                    fixes.append(f"Wrapped rigid grid/min-width bounds in {css_path} for mobile/tablet safety")
         if js_files:
             for js_path, js_code in list(js_files.items()):
                 if not isinstance(js_code, str) or not js_path.lower().endswith(".js") or "site-studio-runtime" in js_path.lower():
@@ -459,7 +477,7 @@ class ReleaseAuditAgent:
             fixes.extend(self._audit_and_fix_env_example(backend_files, react_files))
             fixes.extend(await self._repair_syntax_issues(backend_files, react_files))
 
-        if pages:
+        if pages or css_files or js_files:
             fixes.extend(self._audit_and_fix_static_pages(pages, asset_paths=asset_paths, css_files=css_files, js_files=js_files))
 
         findings = self._remaining_static_findings(

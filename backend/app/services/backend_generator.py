@@ -622,9 +622,10 @@ OUTPUT INSTRUCTIONS (CRITICAL — follow exactly):
 - ALL-DEVICE & MOBILE RESPONSIVENESS (MANDATORY):
   * Every page and component MUST be 100% responsive across all screen sizes: mobile phones (320px–480px), tablets (768px–1024px), laptops, and large desktop screens.
   * Use responsive layout classes (e.g. `grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3`, `flex flex-col md:flex-row`, `px-4 sm:px-6 lg:px-8`).
+  * In multi-link Navbar components, show desktop links at `lg:flex` and the mobile/tablet drawer button at `lg:hidden` (`1024px`) so 768px portrait tablets never crowd or wrap header navigation links.
   * Implement a working accessible mobile menu: a real button with aria-label, aria-controls pointing to a uniquely identified drawer, and aria-expanded updated on every toggle. Click/tap and Enter/Space must open and close it; Escape and selecting an internal link must close it. Do not render decorative/nonfunctional hamburger icons.
   * Ensure touch targets for buttons, links, and inputs have at least 44px tap height (`min-h-[44px]`).
-  * Ensure zero horizontal overflow (`overflow-x-hidden`).
+  * Ensure zero horizontal overflow (`overflow-x-clip`).
 - MULTI-PAGE COMPLETENESS (MANDATORY): Generate every planned page and register a real route for each. Header, footer, cards, and calls to action must link to the correct route; never use placeholder `#` links for planned pages. Keep the same navigation, visual system, and responsive behavior across routes. Verify route paths and menu behavior in the generated source.
 - 1:1 ALL-IMAGE MANDATE: Render all uploaded images from 'Image assets' across the UI (profile in About/Bio, all showcase images in the gallery/works grid). Never reuse the same image path across multiple cards when unused assets exist. Every single uploaded asset must be featured.
 - MANDATORY HIGH-FIDELITY CSS & MODERN UI STYLING:

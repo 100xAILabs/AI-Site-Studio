@@ -241,3 +241,125 @@ async def test_external_code_ref_replace_and_revoke(client, db, tmp_path, monkey
     final_item = listed_final.json()["assets"][0]
     assert final_item["code_ref"] == external_url
     assert final_item["has_backup"] is False
+
+
+@pytest.mark.asyncio
+async def test_pro_subscriber_replace_forks_and_react_serve_fallback_reads_draft_overlay(client, db, tmp_path, monkeypatch):
+    """Pro non-seller replaces a React template photo directly -> forks cleanly and serve_fallback serves new draft asset."""
+    proj_base = tmp_path / "projects"
+    temp_dir = tmp_path / "temp_react"
+    proj_base.mkdir()
+    temp_dir.mkdir()
+    monkeypatch.setattr(local_project_manager, "base_dir", proj_base)
+    monkeypatch.setattr(tempfile, "tempdir", str(temp_dir))
+
+    orig_png = _make_png((200, 30, 30))
+    new_png = _make_png((20, 200, 90))
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("package.json", '{"name":"demo-react","dependencies":{"react":"^18.0.0"}}')
+        zf.writestr("src/index.css", ".hero { color: white; }")
+        zf.writestr("src/App.jsx", 'export default function App({ title }){ return <main><h1>{title}</h1><img src="/assets/hero.png" alt="Hero"/></main>; }')
+        zf.writestr("public/assets/hero.png", orig_png)
+
+    seller, category = await _seed_user_and_category(db)
+    pro_buyer = User(
+        email=f"pro-buyer-{uuid.uuid4().hex[:6]}@example.com",
+        username=f"probuyer_{uuid.uuid4().hex[:6]}",
+        role="buyer",
+        subscription_tier="pro",
+        ai_credits=50,
+        is_active=True,
+        is_email_verified=True,
+    )
+    free_user = User(
+        email=f"free-buyer-{uuid.uuid4().hex[:6]}@example.com",
+        username=f"freebuyer_{uuid.uuid4().hex[:6]}",
+        role="buyer",
+        subscription_tier="free",
+        ai_credits=50,
+        is_active=True,
+        is_email_verified=True,
+    )
+    blob = StoredFile(
+        storage_key="tests/react-asset.zip",
+        original_filename="react-asset.zip",
+        data=buf.getvalue(),
+        content_type="application/zip",
+        size=len(buf.getvalue()),
+    )
+    db.add_all([pro_buyer, free_user, blob])
+    await db.flush()
+
+    root = Template(
+        title="React SaaS Photo",
+        slug=f"react-saas-{uuid.uuid4().hex[:6]}",
+        description="React asset test",
+        short_description="React asset",
+        category_id=category.id,
+        seller_id=seller.id,
+        framework=TemplateFramework.REACT,
+        thumbnail_url="https://example.com/thumb.png",
+        status=TemplateStatus.PUBLISHED,
+        price=49,
+        template_origin="marketplace",
+        is_marketplace=True,
+        download_assets={"zip": f"/api/v1/files/{blob.id}"},
+    )
+    db.add(root)
+    await db.commit()
+
+    # Free user must still be blocked from replacing assets on paid template
+    free_headers = {"Authorization": f"Bearer {create_access_token(subject=str(free_user.id))}"}
+    blocked = await client.post(
+        f"/api/v1/preview/live/{root.id}/assets/replace",
+        headers=free_headers,
+        data={"target_rel_path": "public/assets/hero.png"},
+        files={"file": ("new.png", new_png, "image/png")},
+    )
+    assert blocked.status_code == 403
+
+    # Pro non-seller forks private draft cleanly and persists new image
+    pro_headers = {"Authorization": f"Bearer {create_access_token(subject=str(pro_buyer.id))}"}
+    rep = await client.post(
+        f"/api/v1/preview/live/{root.id}/assets/replace",
+        headers=pro_headers,
+        data={"target_rel_path": "public/assets/hero.png"},
+        files={"file": ("new.png", new_png, "image/png")},
+    )
+    assert rep.status_code == 200, rep.text
+    draft_id = rep.json()["template_id"]
+    assert draft_id != str(root.id)
+
+    # Even if temp dir has stale/old image on disk, React preview static asset serves _draft_revision bytes
+    stale_dir = temp_dir / "ai_site_studio" / "live_previews" / draft_id / "public" / "assets"
+    stale_dir.mkdir(parents=True, exist_ok=True)
+    (stale_dir / "hero.png").write_bytes(orig_png)
+
+    token_res = await client.post(f"/api/v1/preview/live/{draft_id}/access", headers=pro_headers)
+    assert token_res.status_code == 200, token_res.text
+    cap_path = token_res.json()["url"].split("/api/v1/preview/live/")[1].rstrip("/")
+
+    asset_res = await client.get(f"/api/v1/preview/live/{cap_path}/assets/hero.png")
+    assert asset_res.status_code == 200
+    assert asset_res.content == new_png
+
+    # Saving CSS via /file-save updates draft overlay and serve_fallback serves it directly
+    css_save = await client.post(
+        f"/api/v1/preview/live/{draft_id}/file-save",
+        headers=pro_headers,
+        json={"path": "src/index.css", "content": ".hero { color: #10b981; }", "is_auto_save": True},
+    )
+    assert css_save.status_code == 200, css_save.text
+    assert css_save.json()["saved_changes"] is True
+
+    css_res = await client.get(f"/api/v1/preview/live/{cap_path}/src/index.css")
+    assert css_res.status_code == 200
+    assert "#10b981" in css_res.text
+
+    html_res = await client.get(f"/api/v1/preview/live/{cap_path}/")
+    assert html_res.status_code == 200
+    assert "#10b981" in html_res.text
+    assert 'data-studio-id=' in html_res.text
+    assert 'data-studio-dynamic="1"' in html_res.text
+

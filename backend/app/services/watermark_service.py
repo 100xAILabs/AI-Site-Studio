@@ -163,13 +163,44 @@ body::before {
 
 @media (max-width: 640px) {
   .site-studio-embedded-watermark {
-    bottom: 10px !important;
-    right: 10px !important;
-    padding: 4px 6px 4px 10px !important;
+    bottom: 8px !important;
+    right: 8px !important;
+    max-width: calc(100vw - 16px) !important;
+    padding: 3px 5px 3px 8px !important;
+  }
+  .site-studio-watermark-inner {
+    gap: 5px !important;
+    flex-wrap: nowrap !important;
+    white-space: nowrap !important;
+  }
+  .site-studio-watermark-link {
+    font-size: 9.5px !important;
+    gap: 4px !important;
+    white-space: nowrap !important;
+    flex-shrink: 1 !important;
+    min-width: 0 !important;
   }
   .site-studio-upgrade-pill {
-    padding: 4px 10px !important;
-    font-size: 10.5px !important;
+    padding: 3px 8px !important;
+    font-size: 9.5px !important;
+    gap: 3px !important;
+    white-space: nowrap !important;
+    flex-shrink: 0 !important;
+  }
+}
+
+@media (max-width: 440px) {
+  .site-studio-watermark-icon,
+  .site-studio-pill-bolt {
+    display: none !important;
+  }
+  .site-studio-watermark-link {
+    font-size: 8.5px !important;
+    letter-spacing: -0.02em !important;
+  }
+  .site-studio-upgrade-pill {
+    padding: 3px 6px !important;
+    font-size: 8.5px !important;
   }
 }
 """

@@ -54,7 +54,9 @@ const BREAKPOINTS = [
 export default function CanvasInspector({
   templateId,
   token,
+  activePage = "",
   viewportMode = "desktop",
+  onViewportChange = null,
   initialTokens = null,
   diagnostics = [],
   buildVerified = false,
@@ -89,6 +91,10 @@ export default function CanvasInspector({
   }, [viewportMode]);
 
   useEffect(() => {
+    post({ type: "STUDIO_SET_BREAKPOINT", breakpoint });
+  }, [breakpoint]);
+
+  useEffect(() => {
     if (initialTokens && typeof initialTokens === "object") {
       setTokensMap((prev) => ({ ...prev, ...initialTokens }));
     }
@@ -97,6 +103,13 @@ export default function CanvasInspector({
   useEffect(() => {
     setRuntimeDiagnostic("");
   }, [templateId]);
+
+  useEffect(() => {
+    setNode(null);
+    setStylesDraft({});
+    setError("");
+    setSavedLabel("");
+  }, [activePage]);
 
   const savingRef = useRef(saving);
   savingRef.current = saving;
@@ -187,7 +200,7 @@ export default function CanvasInspector({
   onSelectSectionRef.current = onSelectSection;
 
   useEffect(() => {
-    const enable = () => post({ type: "STUDIO_INSPECT_ENABLE", enabled });
+    const enable = () => post({ type: "STUDIO_INSPECT_ENABLE", enabled, breakpoint });
     enable();
     document.addEventListener("load", enable, true);
     const receive = (event) => {
@@ -212,6 +225,11 @@ export default function CanvasInspector({
         setNode((prev) => (prev && prev.node_id === data.node_id ? { ...prev, text: data.text } : prev));
         return;
       }
+      if (data.type === "STUDIO_NODE_REFRESH" && data.node_id && data.file) {
+        setNode((prev) => (prev && prev.node_id === data.node_id ? { ...prev, ...data } : prev));
+        setStylesDraft(data.styles || {});
+        return;
+      }
       if (data.type === "STUDIO_NODE_SELECTED" || data.type === "STUDIO_NODE_INLINE_EDIT") {
         if (!data.node_id || !data.file) return;
         setNode(data);
@@ -226,8 +244,9 @@ export default function CanvasInspector({
           saveRef.current(data, "text", data.text);
         }
       } else if (data.type === "STUDIO_NODE_STYLE_COMMIT" && data.node_id && data.file && data.styles) {
+        const targetBp = data.breakpoint || breakpoint;
         setStylesDraft((prev) => ({ ...prev, ...data.styles }));
-        saveRef.current(data, "style", undefined, { styles: data.styles, breakpoint });
+        saveRef.current(data, "style", undefined, { styles: data.styles, breakpoint: targetBp });
       } else if (data.type === "STUDIO_NODE_REORDER_REQUEST" && data.node_id && data.file) {
         const extra = data.direction
           ? { direction: data.direction }
@@ -393,8 +412,8 @@ export default function CanvasInspector({
                 </button>
               )}
             </div>
-            <div className="grid grid-cols-3 gap-1.5">
-              <label className="block text-[11px]">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+              <label className="block text-[11px] min-w-0">
                 <span className="block text-muted-foreground mb-1">Text Color</span>
                 <div className="flex items-center gap-1 rounded border border-border bg-background px-1.5 py-1">
                   <input
@@ -403,12 +422,12 @@ export default function CanvasInspector({
                     value={/^#[0-9a-f]{6}$/i.test(stylesDraft.color || "") ? stylesDraft.color : "#ffffff"}
                     onChange={(e) => scheduleStyleColorCommit("color", e.target.value)}
                     onBlur={(e) => flushStyleColorCommit("color", e.target.value)}
-                    className="h-5 w-6 rounded border-0 bg-transparent p-0 cursor-pointer"
+                    className="h-5 w-6 rounded border-0 bg-transparent p-0 cursor-pointer shrink-0"
                   />
                   <span className="text-[10px] font-mono truncate">{stylesDraft.color || "auto"}</span>
                 </div>
               </label>
-              <label className="block text-[11px]">
+              <label className="block text-[11px] min-w-0">
                 <span className="block text-muted-foreground mb-1">Box Fill</span>
                 <div className="flex items-center gap-1 rounded border border-border bg-background px-1.5 py-1">
                   <input
@@ -417,12 +436,12 @@ export default function CanvasInspector({
                     value={/^#[0-9a-f]{6}$/i.test(stylesDraft.backgroundColor || "") ? stylesDraft.backgroundColor : "#1e293b"}
                     onChange={(e) => scheduleStyleColorCommit("backgroundColor", e.target.value)}
                     onBlur={(e) => flushStyleColorCommit("backgroundColor", e.target.value)}
-                    className="h-5 w-6 rounded border-0 bg-transparent p-0 cursor-pointer"
+                    className="h-5 w-6 rounded border-0 bg-transparent p-0 cursor-pointer shrink-0"
                   />
                   <span className="text-[10px] font-mono truncate">{stylesDraft.backgroundColor || "auto"}</span>
                 </div>
               </label>
-              <label className="block text-[11px]">
+              <label className="block text-[11px] min-w-0 col-span-2 sm:col-span-1">
                 <span className="block text-muted-foreground mb-1">Border</span>
                 <div className="flex items-center gap-1 rounded border border-border bg-background px-1.5 py-1">
                   <input
@@ -431,7 +450,7 @@ export default function CanvasInspector({
                     value={/^#[0-9a-f]{6}$/i.test(stylesDraft.borderColor || "") ? stylesDraft.borderColor : "#4f46e5"}
                     onChange={(e) => scheduleStyleColorCommit("borderColor", e.target.value)}
                     onBlur={(e) => flushStyleColorCommit("borderColor", e.target.value)}
-                    className="h-5 w-6 rounded border-0 bg-transparent p-0 cursor-pointer"
+                    className="h-5 w-6 rounded border-0 bg-transparent p-0 cursor-pointer shrink-0"
                   />
                   <span className="text-[10px] font-mono truncate">{stylesDraft.borderColor || "auto"}</span>
                 </div>
@@ -496,7 +515,20 @@ export default function CanvasInspector({
                 <button
                   key={bpItem.id}
                   type="button"
-                  onClick={() => setBreakpoint(bpItem.id)}
+                  onClick={() => {
+                    setBreakpoint(bpItem.id);
+                    if (onViewportChange) {
+                      onViewportChange(
+                        bpItem.id === "mobile"
+                          ? "mobile"
+                          : bpItem.id === "tablet"
+                          ? "tablet"
+                          : viewportMode === "laptop"
+                          ? "laptop"
+                          : "desktop"
+                      );
+                    }
+                  }}
                   className={`flex-1 py-1 px-1.5 rounded text-[10px] font-semibold border cursor-pointer ${
                     breakpoint === bpItem.id
                       ? "bg-indigo-600 text-white border-indigo-500"
@@ -512,22 +544,49 @@ export default function CanvasInspector({
           {/* Text / Attribute Fields */}
           {["text", "href", "src", "alt"]
             .filter((field) => field === "text" || node[field] != null)
-            .map((field) => (
-              <label key={field} className="block text-xs">
-                {field === "text" ? "Text" : field === "href" ? "Link URL" : field === "src" ? "Image URL" : "Image description"}
-                <input
-                  className="mt-1 w-full rounded border border-border bg-background p-2 text-xs"
-                  value={node[field] || ""}
-                  disabled={saving}
-                  onChange={(e) => {
-                    const value = e.target.value;
-                    setNode({ ...node, [field]: value });
-                    post({ ...node, type: "STUDIO_NODE_UPDATE", operation: field, value });
-                  }}
-                  onBlur={() => save(node, field, node[field] || "")}
-                />
-              </label>
-            ))}
+            .map((field) => {
+              const isLockedDynamicText = field === "text" && node.textEditable === false;
+              return (
+                <div key={field} className="space-y-1.5">
+                  <label className="block text-xs">
+                    {field === "text" ? "Text" : field === "href" ? "Link URL" : field === "src" ? "Image URL" : "Image description"}
+                    <input
+                      className={`mt-1 w-full rounded border border-border bg-background p-2 text-xs ${isLockedDynamicText ? "opacity-60 cursor-not-allowed" : ""}`}
+                      value={node[field] || ""}
+                      disabled={saving || isLockedDynamicText}
+                      onChange={(e) => {
+                        if (isLockedDynamicText) return;
+                        const value = e.target.value;
+                        setNode({ ...node, [field]: value });
+                        post({ ...node, type: "STUDIO_NODE_UPDATE", operation: field, value });
+                      }}
+                      onBlur={() => {
+                        if (isLockedDynamicText) return;
+                        save(node, field, node[field] || "");
+                      }}
+                    />
+                  </label>
+                  {isLockedDynamicText && (
+                    <div className="rounded-md border border-amber-500/35 bg-amber-500/10 p-2 text-[11px] space-y-1.5">
+                      <p className="text-amber-600 font-medium leading-snug">
+                        Contains a dynamic template expression. Use Edit with AI or section fields to update it safely.
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {onPlanAiFix && (
+                          <button
+                            type="button"
+                            onClick={() => onPlanAiFix(`Update the dynamic content inside ${node.file || "this component"} near "${String(node.text || "").slice(0, 60)}"`)}
+                            className="px-2 py-0.5 rounded bg-orange-600 text-white text-[10px] font-semibold hover:bg-orange-700 cursor-pointer"
+                          >
+                            Edit with AI
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
 
           {/* Typography: Font Family, Size, Weight, Line Height */}
           <div className="space-y-2 border-t border-border/50 pt-2">
@@ -739,14 +798,16 @@ export default function CanvasInspector({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-xs pt-1 border-t border-border/50">
-            <button
-              type="button"
-              disabled={saving}
-              onClick={() => save(node, node.tag === "img" ? "src" : "text", node.tag === "img" ? node.src || "" : node.text || "")}
-              className="px-2 py-1 rounded bg-emerald-600 text-white font-semibold hover:bg-emerald-700 cursor-pointer disabled:opacity-50"
-            >
-              Save node
-            </button>
+            {(node.tag === "img" || node.textEditable !== false) && (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => save(node, node.tag === "img" ? "src" : "text", node.tag === "img" ? node.src || "" : node.text || "")}
+                className="px-2 py-1 rounded bg-emerald-600 text-white font-semibold hover:bg-emerald-700 cursor-pointer disabled:opacity-50"
+              >
+                Save node
+              </button>
+            )}
             {node.tag === "img" && onOpenPhotos && (
               <button
                 type="button"
@@ -756,9 +817,11 @@ export default function CanvasInspector({
                 Upload photo
               </button>
             )}
-            <button type="button" disabled={saving || undoing} onClick={() => save(node, "text", "")} className="cursor-pointer hover:underline">
-              Clear text
-            </button>
+            {node.tag !== "img" && node.textEditable !== false && (
+              <button type="button" disabled={saving || undoing} onClick={() => save(node, "text", "")} className="cursor-pointer hover:underline">
+                Clear text
+              </button>
+            )}
             <button type="button" disabled={saving || undoing} onClick={() => save(node, "delete", "")} className="px-2 py-1 rounded bg-rose-500/15 text-rose-400 font-semibold hover:bg-rose-500/25 cursor-pointer disabled:opacity-50">
               🗑 Delete element
             </button>

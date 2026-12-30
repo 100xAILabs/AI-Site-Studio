@@ -95,9 +95,9 @@ STUDIO_CLINERULES = """# Studio website code rules
 - 100% ALL-DEVICE & MOBILE FRIENDLY (MANDATORY):
   * Every page MUST include `<meta name="viewport" content="width=device-width, initial-scale=1.0">` inside `<head>`.
   * The site must render perfectly on all devices: smartphones (320px–480px), tablets (768px–1024px), laptops, and large desktop screens without ANY horizontal overflow (zero horizontal scrollbar; use overflow-x: hidden on body).
-  * Navigation on Mobile: When viewing on mobile screens (< 768px), navigation links must collapse into a mobile hamburger menu drawer with a clean, working open/close toggle script.
+  * Navigation on Mobile & Tablet: Collapse navigation links into a working mobile hamburger drawer below 960px (`@media (max-width: 960px)` for CSS, `lg:flex` / `lg:hidden` for Tailwind).
   * Mobile Touch Targets: All interactive buttons, links, inputs, and controls must have at least 44px height for effortless finger taps.
-  * Fluid Layouts & Grids: Multi-column grids and flex containers must stack vertically into a single column on mobile screens (@media (max-width: 768px) { grid-template-columns: 1fr !important; flex-direction: column !important; }).
+  * Fluid Layouts & Grids: Multi-column grids and flex containers must never overflow narrow phones (`grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr))` or `min-width: min(100%, 280px)`), and stack cleanly on tablet/mobile breakpoints (`@media (max-width: 768px) { grid-template-columns: 1fr !important; flex-direction: column !important; }`).
   * Fluid Typography & Media: Headings must scale using clamp() or media queries; all images/videos must have max-width: 100%; height: auto;.
 - Generate one planned page per call and keep page names and relative links consistent.
 - Treat the UI Designer's system as binding: reuse its palette, type scale, spacing, borders, shadows, and motion language on every page.
@@ -1092,6 +1092,7 @@ def _enforce_design_palette(html: str, design_system: dict[str, Any] | None = No
   --color-text-muted: {muted_hex};
 }}
 html, body {{
+  color-scheme: {("light" if is_light else "dark")};
   background-color: {bg_hex} !important;
   background-image: none !important;
   color: {text_hex} !important;
@@ -1100,7 +1101,7 @@ html, body {{
 :where(a:hover):not([data-ss-shell] *) {{ opacity: 0.85; }}
 :where(p, li, small):not([data-ss-shell] *) {{ color: {muted_hex}; }}
 :where(h1, h2, h3, h4):not([data-ss-shell] *) {{ color: {text_hex}; }}
-:where(input:not([type="checkbox"]):not([type="radio"]), textarea, select):not([data-ss-shell] *) {{
+:where(input:not([type="checkbox"]):not([type="radio"]), textarea, select):not([data-ss-shell] *):not([data-studio-overlay] *) {{
   width: 100%;
   min-height: 44px;
   padding: 0.75rem 1rem;
@@ -1110,7 +1111,11 @@ html, body {{
   color: {text_hex};
   font: inherit;
 }}
-:where(button, .btn, .button, [type="submit"]):not([data-ss-shell] *) {{
+:where(select option, select optgroup):not([data-ss-shell] *):not([data-studio-overlay] *) {{
+  background-color: {surface_hex};
+  color: {text_hex};
+}}
+:where(button, .btn, .button, [type="submit"]):not([data-ss-shell] *):not([data-studio-overlay] *) {{
   min-height: 44px;
   padding: 0.75rem 1.4rem;
   border-radius: 0.65rem;
@@ -1481,7 +1486,7 @@ def _ensure_uploaded_assets_and_owner_copy(
             f'          <span class="section-subtitle">Product &amp; Visual Showcase</span>\n'
             f'          <h2 class="section-title">Featured Work &amp; Interface Highlights</h2>\n'
             f'        </div>\n'
-            f'        <div class="showcase-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:1.5rem;">\n'
+            f'        <div class="showcase-grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:1.5rem;">\n'
             + "\n".join(cards_html) +
             f'\n        </div>\n'
             f'      </div>\n'

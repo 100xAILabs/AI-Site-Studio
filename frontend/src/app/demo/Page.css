@@ -479,10 +479,19 @@
   color: #e5e7eb;
 }
 
-/* ── Responsive Mobile Rules ───────────────────────────────────────────── */
-@media (max-width: 768px) {
-  .demo-topbar-center {
+/* ── Responsive Mobile & Tablet Rules ──────────────────────────────────── */
+@media (max-width: 1024px) {
+  .demo-frame-wrapper.device-tablet {
+    width: min(768px, 100%);
+    max-width: 100%;
+  }
+}
+@media (max-width: 639px) {
+  .demo-device-btn span {
     display: none;
+  }
+  .demo-device-btn {
+    padding: 5px 8px;
   }
   .demo-hide-mobile {
     display: none;
@@ -500,6 +509,7 @@
   .demo-frame-wrapper.device-mobile {
     width: 100%;
     height: 100%;
+    max-width: 100%;
     border-radius: 0;
     box-shadow: none;
   }

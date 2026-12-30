@@ -23,6 +23,64 @@ MOTION_CSS = """<style id="studio-motion-engine">
 
 html {
   scroll-behavior: smooth !important;
+  max-width: 100%;
+  overflow-x: clip;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.45) transparent;
+}
+
+body {
+  max-width: 100%;
+  overflow-x: clip;
+}
+
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.45);
+  border-radius: 999px;
+}
+
+main, section {
+  max-width: 100%;
+}
+
+[class*="-grid"] > *, .grid > *, .container > *, [class*="-container"] > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+img, video, iframe, canvas {
+  max-width: 100%;
+}
+
+[data-studio-overlay], [data-studio-overlay] * {
+  min-height: 0;
+}
+
+:where(select option, select optgroup):not([data-ss-shell] *):not([data-studio-overlay] *) {
+  background-color: #ffffff;
+  color: #0f172a;
+}
+
+@media (max-width: 960px) {
+  .ss-header a.ss-cta-btn,
+  .ss-header-actions .ss-cta-btn {
+    display: none !important;
+  }
+}
+
+@media (max-width: 768px) {
+  html body [class*="st-"] {
+    max-width: 100% !important;
+  }
 }
 
 /* Top Scroll Progress Indicator */
@@ -588,6 +646,8 @@ MOTION_SCRIPT = """<script id="studio-motion-script">
       window.addEventListener('scroll', checkVisible, { passive: true });
       window.addEventListener('resize', checkVisible, { passive: true });
       window.addEventListener('pageshow', checkVisible);
+      window.addEventListener('load', checkVisible);
+      setTimeout(checkVisible, 450);
     } else {
       document.querySelectorAll(ALL_REVEAL_SEL).forEach(revealEl);
     }

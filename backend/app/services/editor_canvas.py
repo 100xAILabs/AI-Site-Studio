@@ -4,8 +4,13 @@ INSPECTOR_JS = r"""
 (function () {
   if (window.__studioInspector) return;
   window.__studioInspector = true;
-  var enabled = false, selected = null, overlay = null, hoverOverlay = null, dropLine = null;
-  var actionBar = null, sizeHud = null, resizing = null, draggingReorder = null, draggingMove = null, pendingDrag = null, suppressClickUntil = 0;
+  var enabled = false, selected = null, overlay = null, hoverOverlay = null, dropLine = null, activeBp = '';
+  var actionBar = null, colorPopover = null, activeColorRole = '', sizeHud = null, resizing = null, draggingReorder = null, draggingMove = null, pendingDrag = null, suppressClickUntil = 0;
+  function getActiveBp() {
+    if (activeBp === 'base' || activeBp === 'tablet' || activeBp === 'mobile') return activeBp;
+    var vw = window.innerWidth || document.documentElement.clientWidth || 1280;
+    return vw <= 768 ? 'mobile' : (vw <= 1024 ? 'tablet' : 'base');
+  }
   var FONT_SPECS = {
     'Inter': 'Inter:wght@300;400;500;600;700;800',
     'Plus Jakarta Sans': 'Plus+Jakarta+Sans:wght@400;500;600;700;800',
@@ -104,6 +109,7 @@ INSPECTOR_JS = r"""
       node_id: element.dataset.studioId,
       file: element.dataset.studioFile,
       tag: element.tagName.toLowerCase(),
+      textEditable: element.dataset.studioDynamic !== '1',
       text: element.textContent || '',
       href: element.getAttribute('href'),
       src: element.getAttribute('src'),
@@ -150,10 +156,11 @@ INSPECTOR_JS = r"""
   }
   function isInlineTextNode(el) {
     if (!el || !el.tagName) return false;
+    if (el.dataset && el.dataset.studioDynamic === '1') return false;
     var tag = el.tagName.toUpperCase();
     if (/^(H[1-6]|P|SPAN|A|BUTTON|LABEL|STRONG|EM|LI|BLOCKQUOTE)$/.test(tag)) return true;
     if (tag === 'DIV') {
-      var hasBlockChild = !!el.querySelector('section,div,p,h1,h2,h3,h4,h5,h6,ul,ol,table,img,form');
+      var hasBlockChild = !!el.querySelector('section,div,p,h1,h2,h3,h4,h5,h6,ul,ol,table,img,form,label,input,select,textarea,button,nav,header,footer');
       if (!hasBlockChild && (el.textContent || '').trim().length > 0) return true;
     }
     return false;
@@ -232,16 +239,56 @@ INSPECTOR_JS = r"""
     el.style.setProperty('display', 'none', 'important');
     parent.postMessage(payload, '*');
   }
+  var COLOR_PRESETS = ['#ffffff','#f8fafc','#94a3b8','#1e293b','#000000','#ef4444','#f97316','#eab308','#10b981','#06b6d4','#3b82f6','#6366f1','#8b5cf6','#ec4899'];
+  function ensureOverlayStyles() {
+    if (document.getElementById('studio-overlay-reset')) return;
+    var st = document.createElement('style');
+    st.id = 'studio-overlay-reset';
+    st.setAttribute('data-studio-overlay', 'true');
+    st.textContent =
+      '[data-studio-overlay],[data-studio-overlay] *{box-sizing:border-box!important;letter-spacing:normal!important;text-transform:none!important;transform:none!important;box-shadow:none;min-height:0!important;min-width:0!important;}'
+      + '[data-studio-overlay] button{display:inline-flex!important;align-items:center!important;justify-content:center!important;width:auto!important;height:auto!important;min-height:24px!important;padding:3px 6px!important;margin:0!important;border-radius:4px!important;font:600 11px/1.1 system-ui,sans-serif!important;box-shadow:none!important;background-image:none!important;}'
+      + '[data-studio-overlay] input[type="color"]{width:28px!important;height:26px!important;padding:0!important;margin:0!important;border:1px solid rgba(255,255,255,.35)!important;border-radius:5px!important;background:transparent!important;cursor:pointer!important;}'
+      + '[data-studio-overlay] input[type="text"]{width:100%!important;height:26px!important;padding:2px 7px!important;margin:0!important;border:1px solid rgba(148,163,184,.45)!important;border-radius:5px!important;background:#1e293b!important;color:#f8fafc!important;font:500 11px/1.2 ui-monospace,monospace!important;}'
+      + ':where(select option,select optgroup):not([data-ss-shell] *):not([data-studio-overlay] *){background-color:#ffffff;color:#0f172a;}';
+    (document.head || document.documentElement).appendChild(st);
+  }
+  if (document.head || document.documentElement) { ensureOverlayStyles(); }
+  function closeColorPopover() {
+    activeColorRole = '';
+    if (colorPopover) colorPopover.style.display = 'none';
+  }
   function ensureOverlays() {
+    ensureOverlayStyles();
     if (!overlay) {
       overlay = document.createElement('div');
       overlay.dataset.studioOverlay = 'true';
       overlay.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483647;box-sizing:border-box;border-radius:4px;border:2px solid #6366f1;display:none;';
       actionBar = document.createElement('div');
       actionBar.dataset.studioOverlay = 'true';
-      actionBar.style.cssText = 'position:absolute;top:-40px;left:0;display:flex;align-items:center;gap:4px;background:#4f46e5;color:#fff;font:600 11px/1 system-ui,sans-serif;padding:4px 7px;border-radius:7px;box-shadow:0 4px 14px rgba(0,0,0,0.32);pointer-events:auto;white-space:nowrap;user-select:none;touch-action:none;';
-      actionBar.innerHTML = '<span data-act="drag" title="Drag anywhere to move position" style="cursor:grab;padding:2px 6px;border-radius:4px;background:rgba(255,255,255,.16);user-select:none;touch-action:none;">✥ Drag</span><span data-act="swap" title="Drag to swap order with siblings" style="cursor:ns-resize;padding:2px 5px;border-radius:4px;background:rgba(255,255,255,.12);user-select:none;touch-action:none;">⇅ Swap</span><button type="button" data-act="parent" title="Select parent card / section" style="background:rgba(255,255,255,.14);color:#fff;border:none;border-radius:4px;padding:2px 5px;cursor:pointer;">↖</button><span data-act="label" style="opacity:.85;"></span><label data-act="color-wrap" title="Change text color of selected element" style="position:relative;display:inline-flex;align-items:center;gap:3px;background:rgba(255,255,255,.16);border-radius:4px;padding:2px 5px;cursor:pointer;"><span>A</span><span data-act="color-dot" style="width:9px;height:9px;border-radius:50%;border:1px solid #fff;background:#ffffff;"></span><input type="color" data-act="color" style="position:absolute;inset:0;opacity:0;width:100%;height:100%;cursor:pointer;border:0;padding:0;" /></label><label data-act="bg-wrap" title="Change background color of selected element or box" style="position:relative;display:inline-flex;align-items:center;gap:3px;background:rgba(255,255,255,.16);border-radius:4px;padding:2px 5px;cursor:pointer;"><span>Fill</span><span data-act="bg-dot" style="width:9px;height:9px;border-radius:2px;border:1px solid #fff;background:transparent;"></span><input type="color" data-act="bg-color" style="position:absolute;inset:0;opacity:0;width:100%;height:100%;cursor:pointer;border:0;padding:0;" /></label><button type="button" data-act="font-down" title="Decrease Font Size" style="background:rgba(255,255,255,.16);color:#fff;border:none;border-radius:4px;padding:2px 5px;cursor:pointer;">A-</button><button type="button" data-act="font-up" title="Increase Font Size" style="background:rgba(255,255,255,.16);color:#fff;border:none;border-radius:4px;padding:2px 5px;cursor:pointer;">A+</button><button type="button" data-act="up" title="Move Up" style="background:rgba(255,255,255,.16);color:#fff;border:none;border-radius:4px;padding:2px 5px;cursor:pointer;">↑</button><button type="button" data-act="down" title="Move Down" style="background:rgba(255,255,255,.16);color:#fff;border:none;border-radius:4px;padding:2px 5px;cursor:pointer;">↓</button><button type="button" data-act="delete" title="Delete selected element (Del)" style="background:rgba(244,63,94,.28);color:#ffe4e6;border:none;border-radius:4px;padding:2px 6px;cursor:pointer;font-weight:700;">🗑</button>';
+      actionBar.style.cssText = 'position:absolute;top:-40px;left:0;display:flex;flex-wrap:wrap;align-items:center;gap:4px;background:#4f46e5;color:#fff;font:600 11px/1 system-ui,sans-serif;padding:4px 7px;border-radius:7px;box-shadow:0 4px 14px rgba(0,0,0,0.32);pointer-events:auto;white-space:nowrap;user-select:none;touch-action:none;';
+      actionBar.innerHTML = '<span data-act="drag" title="Drag anywhere to move position" style="cursor:grab;padding:3px 6px;border-radius:4px;background:rgba(255,255,255,.16);user-select:none;touch-action:none;">✥ Drag</span><span data-act="swap" title="Drag to swap order with siblings" style="cursor:ns-resize;padding:3px 5px;border-radius:4px;background:rgba(255,255,255,.12);user-select:none;touch-action:none;">⇅ Swap</span><button type="button" data-act="parent" title="Select parent card / section" style="background:rgba(255,255,255,.14);color:#fff;border:none;border-radius:4px;padding:3px 5px;cursor:pointer;">↖</button><span data-act="label" style="opacity:.85;"></span><button type="button" data-act="pick-color" title="Change text color of selected element" style="gap:4px;background:rgba(255,255,255,.18);color:#fff;border:none;cursor:pointer;"><span>A</span><span data-act="color-dot" style="width:10px;height:10px;border-radius:50%;border:1px solid #fff;background:#ffffff;display:inline-block;"></span></button><button type="button" data-act="pick-bg" title="Change background / box fill color" style="gap:4px;background:rgba(255,255,255,.18);color:#fff;border:none;cursor:pointer;"><span>Fill</span><span data-act="bg-dot" style="width:10px;height:10px;border-radius:2px;border:1px solid #fff;background:transparent;display:inline-block;"></span></button><button type="button" data-act="pick-border" title="Change border color" style="gap:4px;background:rgba(255,255,255,.18);color:#fff;border:none;cursor:pointer;"><span>Border</span><span data-act="border-dot" style="width:10px;height:10px;border-radius:2px;border:1px solid #fff;background:transparent;display:inline-block;"></span></button><button type="button" data-act="font-down" title="Decrease Font Size" style="background:rgba(255,255,255,.16);color:#fff;border:none;cursor:pointer;">A-</button><button type="button" data-act="font-up" title="Increase Font Size" style="background:rgba(255,255,255,.16);color:#fff;border:none;cursor:pointer;">A+</button><button type="button" data-act="up" title="Move Up" style="background:rgba(255,255,255,.16);color:#fff;border:none;cursor:pointer;">↑</button><button type="button" data-act="down" title="Move Down" style="background:rgba(255,255,255,.16);color:#fff;border:none;cursor:pointer;">↓</button><button type="button" data-act="delete" title="Delete selected element (Del)" style="background:rgba(244,63,94,.28);color:#ffe4e6;border:none;cursor:pointer;font-weight:700;">🗑</button>';
       overlay.appendChild(actionBar);
+      colorPopover = document.createElement('div');
+      colorPopover.dataset.studioOverlay = 'true';
+      colorPopover.style.cssText = 'position:absolute;display:none;width:228px;background:#0f172a;color:#f8fafc;border:1px solid rgba(148,163,184,0.42);border-radius:10px;padding:9px;box-shadow:0 12px 32px rgba(0,0,0,0.48)!important;pointer-events:auto;z-index:2147483647;font:500 11px/1.3 system-ui,sans-serif;';
+      var swatchesHtml = COLOR_PRESETS.map(function(c) {
+        return '<button type="button" data-swatch="' + c + '" title="' + c + '" style="width:24px!important;height:22px!important;padding:0!important;border:1px solid rgba(255,255,255,.28)!important;border-radius:5px!important;background:' + c + '!important;cursor:pointer;"></button>';
+      }).join('');
+      colorPopover.innerHTML =
+        '<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:7px;padding-bottom:5px;border-bottom:1px solid rgba(148,163,184,0.22);">'
+        + '<span data-act="pop-title" style="font-weight:700;font-size:11px;color:#f8fafc;">Color</span>'
+        + '<div style="display:flex;align-items:center;gap:4px;">'
+        + '<button type="button" data-act="pop-transparent" style="background:rgba(255,255,255,.1)!important;color:#cbd5e1!important;border:1px solid rgba(148,163,184,.3)!important;font-size:10px!important;cursor:pointer;">Clear</button>'
+        + '<button type="button" data-act="pop-reset" style="background:rgba(255,255,255,.1)!important;color:#cbd5e1!important;border:1px solid rgba(148,163,184,.3)!important;font-size:10px!important;cursor:pointer;">Auto</button>'
+        + '<button type="button" data-act="pop-close" title="Close" style="background:transparent!important;color:#94a3b8!important;border:none!important;font-size:12px!important;cursor:pointer;">✕</button>'
+        + '</div></div>'
+        + '<div style="display:grid;grid-template-columns:repeat(7,1fr);gap:4px;margin-bottom:8px;">' + swatchesHtml + '</div>'
+        + '<div style="display:flex;align-items:center;gap:6px;">'
+        + '<input type="color" data-act="pop-native" title="Open full color picker" />'
+        + '<input type="text" data-act="pop-hex" placeholder="#000000" aria-label="Hex color" />'
+        + '</div>';
+      overlay.appendChild(colorPopover);
       sizeHud = document.createElement('div');
       sizeHud.dataset.studioOverlay = 'true';
       sizeHud.style.cssText = 'position:absolute;bottom:-22px;right:0;display:none;background:#0f172a;color:#f8fafc;font:600 10px/1 monospace;padding:3px 6px;border-radius:4px;pointer-events:none;';
@@ -301,10 +348,150 @@ INSPECTOR_JS = r"""
       });
 
       actionBar.addEventListener('pointerdown', function(ev) {
-        if (ev.target && ev.target.closest && ev.target.closest('button[data-act="delete"], button[data-act="parent"]')) {
+        if (ev.target && ev.target.closest && ev.target.closest('button[data-act="delete"], button[data-act="parent"], button[data-act="pick-color"], button[data-act="pick-bg"], button[data-act="pick-border"]')) {
           ev.preventDefault();
         }
       }, true);
+
+      function roleMeta(role) {
+        if (role === 'backgroundColor') return { prop: 'backgroundColor', dot: 'bg-dot', title: 'Fill / Box Color', fallback: '#1e293b' };
+        if (role === 'borderColor') return { prop: 'borderColor', dot: 'border-dot', title: 'Border Color', fallback: '#6366f1' };
+        return { prop: 'color', dot: 'color-dot', title: 'Text Color', fallback: '#ffffff' };
+      }
+      function readRoleColor(el, role) {
+        if (!el) return '';
+        var bp = getActiveBp();
+        var rKey = (el.dataset && el.dataset.studioId ? el.dataset.studioId : '') + '@' + bp;
+        var liveVal = (LIVE_RULES[rKey] && LIVE_RULES[rKey].styles && LIVE_RULES[rKey].styles[role]) || '';
+        if (liveVal) return liveVal;
+        var ecs = getComputedStyle(el);
+        if (role === 'backgroundColor') {
+          return (ecs.backgroundColor === 'transparent' || ecs.backgroundColor === 'rgba(0, 0, 0, 0)') ? '' : toHex(ecs.backgroundColor);
+        }
+        if (role === 'borderColor') {
+          return (ecs.borderColor === 'transparent' || ecs.borderColor === 'rgba(0, 0, 0, 0)') ? '' : toHex(ecs.borderColor);
+        }
+        return toHex(ecs.color) || '#ffffff';
+      }
+      function applyQuickColor(propKey, val, commit) {
+        if (!selected || !selected.dataset.studioId) return;
+        var meta = roleMeta(propKey);
+        var bp = getActiveBp();
+        var rKey = selected.dataset.studioId + '@' + bp;
+        var entry = LIVE_RULES[rKey] || { node_id: selected.dataset.studioId, bp: bp, styles: {} };
+        if (val) entry.styles[propKey] = val;
+        else delete entry.styles[propKey];
+        LIVE_RULES[rKey] = entry;
+        renderLiveNodeStyles();
+        var dot = actionBar.querySelector('[data-act="' + meta.dot + '"]');
+        if (dot) dot.style.background = val || (propKey === 'color' ? (readRoleColor(selected, 'color') || '#ffffff') : 'transparent');
+        if (commit) {
+          var patch = {};
+          patch[propKey] = val;
+          parent.postMessage({
+            type: 'STUDIO_NODE_STYLE_COMMIT',
+            node_id: selected.dataset.studioId,
+            file: selected.dataset.studioFile,
+            section_id: detectSectionId(selected),
+            breakpoint: bp,
+            styles: patch
+          }, '*');
+        }
+      }
+      function openColorPopover(role) {
+        if (!selected || !colorPopover) return;
+        if (activeColorRole === role && colorPopover.style.display === 'block') {
+          closeColorPopover();
+          return;
+        }
+        activeColorRole = role;
+        var meta = roleMeta(role);
+        var currentVal = readRoleColor(selected, role);
+        var titleEl = colorPopover.querySelector('[data-act="pop-title"]');
+        var transBtn = colorPopover.querySelector('[data-act="pop-transparent"]');
+        var nativeInp = colorPopover.querySelector('input[data-act="pop-native"]');
+        var hexInp = colorPopover.querySelector('input[data-act="pop-hex"]');
+        if (titleEl) titleEl.textContent = meta.title;
+        if (transBtn) transBtn.style.display = (role === 'backgroundColor' || role === 'borderColor') ? 'inline-flex' : 'none';
+        if (nativeInp) nativeInp.value = /^#[0-9a-f]{6}$/i.test(currentVal) ? currentVal : meta.fallback;
+        if (hexInp) hexInp.value = currentVal || '';
+        colorPopover.style.display = 'block';
+        var r = selected.getBoundingClientRect();
+        var abRect = actionBar.getBoundingClientRect();
+        var vw = window.innerWidth || document.documentElement.clientWidth || 393;
+        var popW = 228;
+        var relLeft = 0;
+        if (r.left + popW > vw - 6) relLeft = Math.max(6 - r.left, vw - 6 - popW - r.left);
+        if (r.left + relLeft < 6) relLeft = 6 - r.left;
+        colorPopover.style.left = Math.round(relLeft) + 'px';
+        var barTop = parseFloat(actionBar.style.top) || -(abRect.height + 8);
+        var popH = colorPopover.offsetHeight || 136;
+        colorPopover.style.top = (barTop < 0 && r.top >= (abRect.height + popH + 14))
+          ? (barTop - popH - 6) + 'px'
+          : (barTop + abRect.height + 6) + 'px';
+        var popRect = colorPopover.getBoundingClientRect();
+        if (popRect.top < 6) {
+          colorPopover.style.top = (barTop + abRect.height + 6) + 'px';
+        }
+      }
+
+      if (colorPopover) {
+        var popNative = colorPopover.querySelector('input[data-act="pop-native"]');
+        var popHex = colorPopover.querySelector('input[data-act="pop-hex"]');
+        colorPopover.addEventListener('click', function(ev) {
+          ev.stopPropagation();
+          var sw = ev.target && ev.target.closest ? ev.target.closest('[data-swatch]') : null;
+          if (sw && activeColorRole) {
+            var cVal = sw.getAttribute('data-swatch') || '';
+            if (popNative && /^#[0-9a-f]{6}$/i.test(cVal)) popNative.value = cVal;
+            if (popHex) popHex.value = cVal;
+            applyQuickColor(activeColorRole, cVal, true);
+            return;
+          }
+          var actBtn = ev.target && ev.target.closest ? ev.target.closest('[data-act]') : null;
+          if (!actBtn) return;
+          var pact = actBtn.getAttribute('data-act');
+          if (pact === 'pop-close') { closeColorPopover(); return; }
+          if (pact === 'pop-transparent' && activeColorRole) {
+            if (popHex) popHex.value = 'transparent';
+            applyQuickColor(activeColorRole, 'transparent', true);
+            return;
+          }
+          if (pact === 'pop-reset' && activeColorRole) {
+            if (popHex) popHex.value = '';
+            applyQuickColor(activeColorRole, '', true);
+          }
+        }, true);
+        if (popNative) {
+          popNative.addEventListener('input', function() {
+            if (!activeColorRole) return;
+            if (popHex) popHex.value = popNative.value;
+            applyQuickColor(activeColorRole, popNative.value, false);
+          });
+          popNative.addEventListener('change', function() {
+            if (!activeColorRole) return;
+            if (popHex) popHex.value = popNative.value;
+            applyQuickColor(activeColorRole, popNative.value, true);
+          });
+        }
+        if (popHex) {
+          popHex.addEventListener('input', function() {
+            if (!activeColorRole) return;
+            var hv = popHex.value.trim();
+            if (/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(hv) || hv === 'transparent') {
+              if (popNative && /^#[0-9a-f]{6}$/i.test(hv)) popNative.value = hv;
+              applyQuickColor(activeColorRole, hv, false);
+            }
+          });
+          popHex.addEventListener('change', function() {
+            if (!activeColorRole) return;
+            var hv = popHex.value.trim();
+            if (/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(hv) || hv === 'transparent' || hv === '') {
+              applyQuickColor(activeColorRole, hv, true);
+            }
+          });
+        }
+      }
 
       actionBar.addEventListener('click', function(ev) {
         if (!selected) return;
@@ -312,11 +499,16 @@ INSPECTOR_JS = r"""
         if (!btn) return;
         ev.preventDefault(); ev.stopPropagation();
         var act = btn.dataset.act;
+        if (act === 'pick-color') { openColorPopover('color'); return; }
+        if (act === 'pick-bg') { openColorPopover('backgroundColor'); return; }
+        if (act === 'pick-border') { openColorPopover('borderColor'); return; }
         if (act === 'delete') {
+          closeColorPopover();
           deleteElement(selected);
           return;
         }
         if (act === 'parent') {
+          closeColorPopover();
           var p = selected.parentElement && selected.parentElement.closest ? selected.parentElement.closest('[data-studio-id]') : null;
           if (p && !/^(HTML|BODY)$/i.test(p.tagName || '')) {
             selected = p;
@@ -329,14 +521,16 @@ INSPECTOR_JS = r"""
         if (act === 'font-down' || act === 'font-up') {
           var curFs = Math.round(parseFloat(getComputedStyle(selected).fontSize) || 16);
           var nextFs = Math.max(10, Math.min(160, curFs + (act === 'font-up' ? 2 : -2))) + 'px';
-          selected.style.setProperty('font-size', nextFs);
+          var fsPatch = { fontSize: nextFs };
+          commitLiveRule(selected, fsPatch);
           highlight(selected);
           parent.postMessage({
             type: 'STUDIO_NODE_STYLE_COMMIT',
             node_id: selected.dataset.studioId,
             file: selected.dataset.studioFile,
             section_id: detectSectionId(selected),
-            styles: { fontSize: nextFs }
+            breakpoint: getActiveBp(),
+            styles: fsPatch
           }, '*');
           return;
         }
@@ -420,48 +614,6 @@ INSPECTOR_JS = r"""
         }, true);
       }
 
-      var txtColorInput = actionBar.querySelector('input[data-act="color"]');
-      var bgColorInput = actionBar.querySelector('input[data-act="bg-color"]');
-      function applyQuickColor(propKey, val, dotAct) {
-        if (!selected || !selected.dataset.studioId) return;
-        var bp = 'base';
-        var rKey = selected.dataset.studioId + '@' + bp;
-        var entry = LIVE_RULES[rKey] || { node_id: selected.dataset.studioId, bp: bp, styles: {} };
-        entry.styles[propKey] = val;
-        LIVE_RULES[rKey] = entry;
-        renderLiveNodeStyles();
-        var dot = actionBar.querySelector('[data-act="' + dotAct + '"]');
-        if (dot) dot.style.background = val;
-      }
-      if (txtColorInput) {
-        txtColorInput.addEventListener('input', function() { applyQuickColor('color', txtColorInput.value, 'color-dot'); });
-        txtColorInput.addEventListener('change', function() {
-          if (!selected) return;
-          applyQuickColor('color', txtColorInput.value, 'color-dot');
-          parent.postMessage({
-            type: 'STUDIO_NODE_STYLE_COMMIT',
-            node_id: selected.dataset.studioId,
-            file: selected.dataset.studioFile,
-            section_id: detectSectionId(selected),
-            styles: { color: txtColorInput.value }
-          }, '*');
-        });
-      }
-      if (bgColorInput) {
-        bgColorInput.addEventListener('input', function() { applyQuickColor('backgroundColor', bgColorInput.value, 'bg-dot'); });
-        bgColorInput.addEventListener('change', function() {
-          if (!selected) return;
-          applyQuickColor('backgroundColor', bgColorInput.value, 'bg-dot');
-          parent.postMessage({
-            type: 'STUDIO_NODE_STYLE_COMMIT',
-            node_id: selected.dataset.studioId,
-            file: selected.dataset.studioFile,
-            section_id: detectSectionId(selected),
-            styles: { backgroundColor: bgColorInput.value }
-          }, '*');
-        });
-      }
-
       document.documentElement.appendChild(overlay);
     }
     if (!hoverOverlay) {
@@ -501,16 +653,15 @@ INSPECTOR_JS = r"""
       var ecs = getComputedStyle(element);
       var hexFg = toHex(ecs.color) || '#ffffff';
       var hexBg = (ecs.backgroundColor === 'transparent' || ecs.backgroundColor === 'rgba(0, 0, 0, 0)') ? '' : toHex(ecs.backgroundColor);
-      var cWrap = actionBar.querySelector('[data-act="color-wrap"]');
+      var hexBorder = (ecs.borderColor === 'transparent' || ecs.borderColor === 'rgba(0, 0, 0, 0)' || ecs.borderWidth === '0px') ? '' : toHex(ecs.borderColor);
+      var cBtn = actionBar.querySelector('[data-act="pick-color"]');
       var cDot = actionBar.querySelector('[data-act="color-dot"]');
-      var cInp = actionBar.querySelector('input[data-act="color"]');
       var bDot = actionBar.querySelector('[data-act="bg-dot"]');
-      var bInp = actionBar.querySelector('input[data-act="bg-color"]');
-      if (cWrap) cWrap.style.display = (element.tagName && element.tagName.toUpperCase() === 'IMG') ? 'none' : 'inline-flex';
+      var brDot = actionBar.querySelector('[data-act="border-dot"]');
+      if (cBtn) cBtn.style.display = (element.tagName && element.tagName.toUpperCase() === 'IMG') ? 'none' : 'inline-flex';
       if (cDot) cDot.style.background = hexFg;
-      if (cInp) cInp.value = hexFg;
       if (bDot) bDot.style.background = hexBg || 'transparent';
-      if (bInp) bInp.value = hexBg || '#1e293b';
+      if (brDot) brDot.style.background = hexBorder || 'transparent';
       var rt = reorderTarget(element);
       var canSwap = rt.sibs && rt.sibs.length >= 2;
       var swapBtn = actionBar.querySelector('[data-act="swap"]');
@@ -520,7 +671,29 @@ INSPECTOR_JS = r"""
       if (upBtn) upBtn.style.display = canSwap ? 'inline-block' : 'none';
       if (dnBtn) dnBtn.style.display = canSwap ? 'inline-block' : 'none';
       var r = element.getBoundingClientRect();
-      actionBar.style.top = r.top < 44 ? (r.height + 12) + 'px' : '-40px';
+      var vw = window.innerWidth || document.documentElement.clientWidth || 393;
+      if (vw <= 480) {
+        actionBar.style.padding = '3px 5px';
+        actionBar.style.gap = '2px';
+        actionBar.style.fontSize = '10px';
+      } else {
+        actionBar.style.padding = '4px 7px';
+        actionBar.style.gap = '4px';
+        actionBar.style.fontSize = '11px';
+      }
+      actionBar.style.maxWidth = Math.max(200, vw - 12) + 'px';
+      actionBar.style.left = '0px';
+      var abRect = actionBar.getBoundingClientRect();
+      var desiredLeft = 0;
+      if (r.left + abRect.width > vw - 6) {
+        desiredLeft = Math.max(6 - r.left, vw - 6 - abRect.width - r.left);
+      }
+      if (r.left + desiredLeft < 6) {
+        desiredLeft = 6 - r.left;
+      }
+      actionBar.style.left = Math.round(desiredLeft) + 'px';
+      var abHeight = abRect.height || 34;
+      actionBar.style.top = r.top < (abHeight + 10) ? (r.height + 10) + 'px' : -(abHeight + 8) + 'px';
     }
   }
   function hoverHighlight(element) {
@@ -535,6 +708,14 @@ INSPECTOR_JS = r"""
 
   document.addEventListener('dragstart', function(ev) {
     if (enabled && (draggingMove || draggingReorder || resizing || pendingDrag || (selected && target(ev) === selected))) {
+      ev.preventDefault();
+    }
+  }, true);
+
+  document.addEventListener('mousedown', function(ev) {
+    if (!enabled) return;
+    if (ev.target && ev.target.closest && ev.target.closest('[data-studio-overlay]')) return;
+    if (ev.target && ev.target.closest && ev.target.closest('select')) {
       ev.preventDefault();
     }
   }, true);
@@ -691,11 +872,14 @@ INSPECTOR_JS = r"""
           left: dm.lastLeft + 'px',
           top: dm.lastTop + 'px'
         };
+        commitLiveRule(dm.node, movePatch);
+        highlight(dm.node);
         parent.postMessage({
           type: 'STUDIO_NODE_STYLE_COMMIT',
           node_id: dm.node.dataset.studioId,
           file: dm.node.dataset.studioFile,
           section_id: detectSectionId(dm.node),
+          breakpoint: getActiveBp(),
           styles: movePatch
         }, '*');
       }
@@ -714,11 +898,14 @@ INSPECTOR_JS = r"""
       if (rs.lastH) patch.height = rs.lastH;
       if (sizeHud) sizeHud.style.display = 'none';
       if (Object.keys(patch).length) {
+        commitLiveRule(selected, patch);
+        highlight(selected);
         parent.postMessage({
           type: 'STUDIO_NODE_STYLE_COMMIT',
           node_id: selected.dataset.studioId,
           file: selected.dataset.studioFile,
           section_id: detectSectionId(selected),
+          breakpoint: getActiveBp(),
           styles: patch
         }, '*');
       }
@@ -771,10 +958,23 @@ INSPECTOR_JS = r"""
   document.addEventListener('pointerover', function(e) { if(enabled && !resizing && !draggingReorder && !draggingMove) hoverHighlight(target(e)); }, true);
   document.addEventListener('pointerleave', function() { if(hoverOverlay) hoverOverlay.style.display='none'; }, true);
   window.addEventListener('scroll', function() { if (selected) highlight(selected); if (hoverOverlay) hoverOverlay.style.display='none'; }, true);
-  window.addEventListener('resize', function() { if (selected) highlight(selected); }, true);
+  var __studioResizeRaf = 0;
+  window.addEventListener('resize', function() {
+    if (!enabled || !selected) return;
+    highlight(selected);
+    if (__studioResizeRaf) cancelAnimationFrame(__studioResizeRaf);
+    __studioResizeRaf = requestAnimationFrame(function() {
+      __studioResizeRaf = 0;
+      if (enabled && selected && document.contains(selected)) {
+        highlight(selected);
+        send('STUDIO_NODE_REFRESH', selected);
+      }
+    });
+  }, true);
   document.addEventListener('click', function(e) {
     if (Date.now() < suppressClickUntil) { e.preventDefault(); e.stopPropagation(); return; }
     if (e.target && e.target.closest && e.target.closest('[data-studio-overlay]')) return;
+    closeColorPopover();
     var t = target(e);
     if (!enabled || !t) return;
     e.preventDefault(); e.stopPropagation();
@@ -834,7 +1034,7 @@ INSPECTOR_JS = r"""
       tag.id = 'studio-live-node-preview';
       document.head.appendChild(tag);
     }
-    var baseOut = [], tabOut = [], mobOut = [];
+    var baseInherit = [], baseOut = [], tabInherit = [], tabOut = [], mobInherit = [], mobOut = [];
     Object.keys(LIVE_RULES).forEach(function(key) {
       var entry = LIVE_RULES[key];
       var decls = [];
@@ -850,19 +1050,48 @@ INSPECTOR_JS = r"""
       if (!decls.length) return;
       var sel = '[data-studio-id="' + entry.node_id + '"]';
       var rule = 'html body ' + sel + ' { ' + decls.join(' ') + ' }';
-      if (entry.bp === 'tablet') tabOut.push(rule);
-      else if (entry.bp === 'mobile') mobOut.push(rule);
-      else baseOut.push(rule);
+      var inheritRule = entry.styles.color
+        ? 'html body ' + sel + ' :where(h1,h2,h3,h4,h5,h6,p,span,a,li,label,strong,em,small,button,input,textarea,select) { color: inherit; }'
+        : '';
+      if (entry.bp === 'tablet') {
+        if (inheritRule) tabInherit.push(inheritRule);
+        tabOut.push(rule);
+      } else if (entry.bp === 'mobile') {
+        if (inheritRule) mobInherit.push(inheritRule);
+        mobOut.push(rule);
+      } else {
+        if (inheritRule) baseInherit.push(inheritRule);
+        baseOut.push(rule);
+      }
     });
-    tag.textContent = baseOut.join('\n')
-      + (tabOut.length ? '\n@media (max-width: 1024px) {\n' + tabOut.join('\n') + '\n}' : '')
-      + (mobOut.length ? '\n@media (max-width: 768px) {\n' + mobOut.join('\n') + '\n}' : '');
+    tag.textContent = baseInherit.concat(baseOut).join('\n')
+      + ((tabInherit.length || tabOut.length) ? '\n@media (max-width: 1024px) {\n' + tabInherit.concat(tabOut).join('\n') + '\n}' : '')
+      + ((mobInherit.length || mobOut.length) ? '\n@media (max-width: 768px) {\n' + mobInherit.concat(mobOut).join('\n') + '\n}' : '');
+  }
+  function commitLiveRule(nodeEl, patch) {
+    if (!nodeEl || !nodeEl.dataset || !nodeEl.dataset.studioId || !patch) return;
+    var bp = getActiveBp();
+    var rKey = nodeEl.dataset.studioId + '@' + bp;
+    var entry = LIVE_RULES[rKey] || { node_id: nodeEl.dataset.studioId, bp: bp, styles: {} };
+    Object.keys(patch).forEach(function(k) {
+      var cssK = STYLE_PROP_MAP[k];
+      if (cssK) nodeEl.style.removeProperty(cssK);
+      if (k === 'width') {
+        nodeEl.style.removeProperty('max-width');
+        nodeEl.style.removeProperty('box-sizing');
+      }
+      if (patch[k]) entry.styles[k] = patch[k];
+      else delete entry.styles[k];
+    });
+    LIVE_RULES[rKey] = entry;
+    renderLiveNodeStyles();
   }
 
   window.addEventListener('message', function(e) {
     if (e.source !== parent || !e.data) return;
     var d=e.data;
-    if(d.type==='STUDIO_INSPECT_ENABLE') {enabled=!!d.enabled; if(!enabled){highlight(null); hoverHighlight(null);} return;}
+    if(d.type==='STUDIO_SET_BREAKPOINT' && d.breakpoint) { activeBp = d.breakpoint; return; }
+    if(d.type==='STUDIO_INSPECT_ENABLE') { enabled=!!d.enabled; if(d.breakpoint) activeBp=d.breakpoint; if(!enabled){highlight(null); hoverHighlight(null);} return; }
     if(d.type==='STUDIO_NODE_HIGHLIGHT' && d.node_id) {
       var found=Array.from(document.querySelectorAll('[data-studio-id]')).find(function(n){return n.dataset.studioId===d.node_id && (!d.file || n.dataset.studioFile===d.file);});
       if(found){ selected=found; found.scrollIntoView({behavior:'smooth',block:'center'}); highlight(found); }

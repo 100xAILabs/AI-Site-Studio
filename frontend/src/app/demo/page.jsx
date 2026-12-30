@@ -4,7 +4,7 @@ import React, { useState, useEffect } from "react";
 import { useParams, useSearchParams, useNavigate } from "react-router-dom";
 import Link from "@/components/Link";
 import {
-  ArrowLeft, Monitor, Tablet, Smartphone, RefreshCw,
+  ArrowLeft, Monitor, Laptop, Tablet, Smartphone, RefreshCw,
   ExternalLink, Zap, Clock, ShoppingCart, Lock, Sparkles, Download
 } from "lucide-react";
 import { useTemplate } from "@/hooks/useTemplates";
@@ -14,6 +14,7 @@ import { api } from "@/lib/api";
 import { cn, formatPrice } from "@/lib/utils";
 import { useCartStore } from "@/store";
 import { toast } from "sonner";
+import DeviceFrameShell from "@/components/DeviceFrameShell";
 import "./Page.css";
 
 // Demo duration: 5 minutes = 300 seconds
@@ -274,6 +275,7 @@ export default function LiveDemoPage() {
           <div className="demo-device-tabs">
             {[
               { id: "desktop", Icon: Monitor, label: "Desktop" },
+              { id: "laptop",  Icon: Laptop,  label: "Laptop"  },
               { id: "tablet",  Icon: Tablet,  label: "Tablet"  },
               { id: "mobile",  Icon: Smartphone, label: "Mobile" },
             ].map(({ id, Icon, label }) => (
@@ -366,13 +368,13 @@ export default function LiveDemoPage() {
           </div>
         )}
 
-        <div className={cn("demo-frame-wrapper", `device-${device}`, isDemoExpired && "demo-frame-blurred")}>
+        <DeviceFrameShell device={device} blurred={isDemoExpired}>
           {previewUrl ? (
             <iframe
               key={iframeKey}
               src={isDemoExpired ? "about:blank" : previewUrl}
               title={`${template?.title || targetIdentifier} Live Demo`}
-              className="demo-iframe"
+              className="demo-iframe block w-full h-full border-none bg-white"
               sandbox="allow-scripts allow-forms allow-popups allow-modals allow-same-origin"
               onLoad={() => setIsIframeLoading(false)}
             />
@@ -398,7 +400,7 @@ export default function LiveDemoPage() {
               </Link>
             </div>
           )}
-        </div>
+        </DeviceFrameShell>
       </main>
     </div>
   );

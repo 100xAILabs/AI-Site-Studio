@@ -232,9 +232,35 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #ffffff;
+  background: #f1ede6;
   position: relative;
   overflow: hidden;
+  min-height: 0;
+}
+
+.demo-frame-blurred {
+  filter: blur(12px) brightness(0.3) saturate(0.5);
+  pointer-events: none;
+  user-select: none;
+}
+
+@media (max-width: 767px) {
+  .cr-demo-topbar {
+    padding: 0 10px;
+    gap: 8px;
+  }
+  .cr-demo-divider,
+  .cr-demo-brand-pill,
+  .cr-demo-badge-framework,
+  .cr-demo-device-btn span {
+    display: none;
+  }
+  .cr-demo-device-btn {
+    padding: 6px 8px;
+  }
+  .cr-demo-title {
+    max-width: 120px;
+  }
 }
 
 .cr-demo-frame-container {

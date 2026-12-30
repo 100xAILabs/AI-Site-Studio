@@ -11,7 +11,7 @@ from app.models.template import TemplateStatus
 from app.core.local_project_manager import _clean_rel_path, _contained_path, local_project_manager
 from app.services.editor_nodes import strip_editor_attributes
 
-TEXT = (".html", ".htm", ".jsx", ".tsx", ".js", ".ts", ".css", ".json", ".py", ".md", ".txt", ".yaml", ".yml")
+TEXT = (".html", ".htm", ".jsx", ".tsx", ".js", ".ts", ".css", ".scss", ".vue", ".svelte", ".json", ".py", ".md", ".txt", ".yaml", ".yml")
 
 
 async def read_files(db, template):

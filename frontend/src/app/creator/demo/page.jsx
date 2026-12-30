@@ -9,6 +9,7 @@ import StorefrontUnavailableState from "@/components/creator/StorefrontUnavailab
 import {
   ArrowLeft,
   Monitor,
+  Laptop,
   Tablet,
   Smartphone,
   RefreshCw,
@@ -19,6 +20,7 @@ import {
   ShoppingCart,
   Loader2,
 } from "lucide-react";
+import DeviceFrameShell from "@/components/DeviceFrameShell";
 import "./demo.css";
 
 const DEMO_DURATION_SECONDS = 300;
@@ -241,6 +243,14 @@ export default function CreatorDemoPage() {
             </button>
             <button
               type="button"
+              onClick={() => setDevice("laptop")}
+              className={`cr-demo-device-btn ${device === "laptop" ? "active" : ""}`}
+            >
+              <Laptop className="w-3.5 h-3.5" />
+              <span>Laptop</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setDevice("tablet")}
               className={`cr-demo-device-btn ${device === "tablet" ? "active" : ""}`}
             >
@@ -311,13 +321,13 @@ export default function CreatorDemoPage() {
           </div>
         )}
 
-        <div className={`cr-demo-frame-container ${device}`}>
+        <DeviceFrameShell device={device} blurred={isDemoExpired}>
           {livePreviewUrl ? (
             <iframe
               key={iframeKey}
               src={livePreviewUrl}
               title={`${template?.title || templateSlug} Demo`}
-              className="cr-demo-iframe"
+              className="cr-demo-iframe block w-full h-full border-none bg-white"
               sandbox="allow-scripts allow-forms allow-popups allow-modals allow-same-origin"
               onLoad={() => setIsLoading(false)}
             />
@@ -339,7 +349,7 @@ export default function CreatorDemoPage() {
               </Link>
             </div>
           )}
-        </div>
+        </DeviceFrameShell>
       </main>
     </div>
   );

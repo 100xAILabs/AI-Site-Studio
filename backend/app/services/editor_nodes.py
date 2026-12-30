@@ -8,7 +8,7 @@ import re
 from functools import lru_cache
 from typing import Any
 
-EDITABLE = frozenset("h1 h2 h3 h4 h5 h6 p span a button img section article div header footer nav li label blockquote strong em".split())
+EDITABLE = frozenset("h1 h2 h3 h4 h5 h6 p span a button img section article div header footer nav li label blockquote strong em input textarea select".split())
 ATTR = re.compile(r'''\s(data-studio-id|href|src|alt|id|class|className)\s*=\s*(["'])(.*?)\2''', re.S)
 INTERNAL = re.compile(
     r'''\s+data-studio-(?:id|file|path|selected|hover|deleted|prev-display|card-deleted|dynamic|overlay)(?:\s*=\s*(?:"[^"]*"|'[^']*'))?'''
@@ -30,26 +30,44 @@ def _parser(jsx):
     return Parser(_language(jsx))
 
 
+_SUPPORTED_EXTS = (".html", ".htm", ".jsx", ".tsx", ".vue", ".svelte")
+
+
+def _opening_tag_match(raw: bytes, node):
+    element = node.type in _ELEM_TYPES
+    opening = next((c for c in node.children if c.type in _OPENING_TYPES), node) if element else None
+    tag_match = re.match(rb"<([A-Za-z][\w:-]*)", raw[opening.start_byte:opening.end_byte]) if opening else None
+    return opening, tag_match
+
+
 def source_nodes(source: str, filename: str) -> list[dict]:
-    if not filename.lower().endswith((".html", ".htm", ".jsx", ".tsx")):
+    low = filename.lower()
+    if not low.endswith(_SUPPORTED_EXTS):
         return []
-    jsx = filename.lower().endswith((".jsx", ".tsx"))
+    jsx = low.endswith((".jsx", ".tsx"))
+    is_vue = low.endswith(".vue")
+    is_svelte = low.endswith(".svelte")
+    is_mustache = is_vue or low.endswith(".component.html")
     raw = source.encode("utf-8")
     root = _parser(jsx).parse(raw).root_node
     nodes = []
-    def visit(node, path, counters, parent_section=""):
-        element = node.type in _ELEM_TYPES
-        opening = next((c for c in node.children if c.type in _OPENING_TYPES), node) if element else None
-        tag_match = re.match(rb"<([A-Za-z][\w:-]*)", raw[opening.start_byte:opening.end_byte]) if opening else None
+    def visit(node, path, counters, parent_section="", in_template=not is_vue):
+        opening, tag_match = _opening_tag_match(raw, node)
         if tag_match:
             tag = tag_match.group(1).decode()
+            closing = next((c for c in reversed(node.children) if c.type in ("end_tag", "jsx_closing_element")), None)
+            if not in_template:
+                if is_vue and tag.lower() == "template":
+                    for child in node.children:
+                        if child != opening and child != closing:
+                            visit(child, path, counters, parent_section, True)
+                return
             count = counters.get(tag, 0)
             counters[tag] = count + 1
             path = f"{path}/{tag}[{count}]"
             opening_text = raw[opening.start_byte:opening.end_byte].decode()
             attrs = {m.group(1): html.unescape(m.group(3)) for m in ATTR.finditer(opening_text)}
             node_id = attrs.get("data-studio-id") or "sn-" + hashlib.sha256((filename.replace('\\', '/') + ':' + path).encode()).hexdigest()[:20]
-            closing = next((c for c in reversed(node.children) if c.type in ("end_tag", "jsx_closing_element")), None)
             section = attrs.get("id") or parent_section
             if tag in ("nav", "footer", "header") and not section:
                 section = "navbar" if tag in ("nav", "header") else "footer"
@@ -64,6 +82,9 @@ def source_nodes(source: str, filename: str) -> list[dict]:
                         dynamic = True
                         return
                     if n.type in ("text", "jsx_text", "entity", "html_character_reference"):
+                        frag = raw[n.start_byte:n.end_byte].decode(errors="ignore")
+                        if (is_svelte and "{" in frag) or (is_mustache and "{{" in frag):
+                            dynamic = True
                         text_nodes.append((n.start_byte, n.end_byte))
                     elif n.type not in ("start_tag", "end_tag", "jsx_opening_element", "jsx_closing_element", "script_element", "style_element"):
                         for c in n.children:
@@ -74,17 +95,17 @@ def source_nodes(source: str, filename: str) -> list[dict]:
                 text = html.unescape("".join(raw[a:b].decode() for a, b in text_nodes)).strip()
                 nodes.append(dict(id=node_id, file=filename, path=path, tag=tag, text=text,
                                   href=attrs.get("href"), src=attrs.get("src"), alt=attrs.get("alt"),
-                                  section_id=section, text_editable=bool(closing) and not dynamic,
+                                  section_id=section, text_editable=bool(closing) and not dynamic and tag.lower() not in ("input", "textarea", "select", "img"),
                                   start=node.start_byte, end=node.end_byte, opening_start=opening.start_byte,
                                   opening_end=opening.end_byte, inner_start=inner_start, inner_end=inner_end,
                                   text_spans=text_nodes, anchored="data-studio-id" in attrs))
             child_counts = {}
             for child in node.children:
                 if child != opening and child != closing:
-                    visit(child, path, child_counts, section)
+                    visit(child, path, child_counts, section, True)
         else:
             for child in node.children:
-                visit(child, path, counters, parent_section)
+                visit(child, path, counters, parent_section, in_template)
     visit(root, "", {})
     return nodes
 
@@ -104,7 +125,8 @@ def normalize_nodes(source, filename):
             pos -= 1
             while pos > n["opening_start"] and raw[pos - 1:pos] in (b" ", b"\t"):
                 pos -= 1
-        attribute = f' data-studio-id="{n["id"]}" data-studio-file="{html.escape(filename, quote=True)}"'.encode()
+        dynamic_attr = ' data-studio-dynamic="1"' if (not n["text_editable"] and n["tag"] != "img") else ""
+        attribute = f' data-studio-id="{n["id"]}" data-studio-file="{html.escape(filename, quote=True)}"{dynamic_attr}'.encode()
         raw = raw[:pos] + attribute + raw[pos:]
     return raw.decode()
 
@@ -144,18 +166,25 @@ _OPENING_TYPES = ("start_tag", "jsx_opening_element", "self_closing_tag")
 
 
 def _build_node_tree(source: str, filename: str):
-    jsx = filename.lower().endswith((".jsx", ".tsx"))
+    low = filename.lower()
+    jsx = low.endswith((".jsx", ".tsx"))
+    is_vue = low.endswith(".vue")
     raw = source.encode("utf-8")
     root = _parser(jsx).parse(raw).root_node
     id_by_ts: dict[tuple[int, int], str] = {}
     parent_by_ts: dict[tuple[int, int], Any] = {}
 
-    def walk(node, path, counters, parent_elem):
-        element = node.type in _ELEM_TYPES
-        opening = next((c for c in node.children if c.type in _OPENING_TYPES), node) if element else None
-        tag_match = re.match(rb"<([A-Za-z][\w:-]*)", raw[opening.start_byte:opening.end_byte]) if opening else None
+    def walk(node, path, counters, parent_elem, in_template=not is_vue):
+        opening, tag_match = _opening_tag_match(raw, node)
         if tag_match:
             tag = tag_match.group(1).decode()
+            closing = next((c for c in reversed(node.children) if c.type in ("end_tag", "jsx_closing_element")), None)
+            if not in_template:
+                if is_vue and tag.lower() == "template":
+                    for child in node.children:
+                        if child != opening and child != closing:
+                            walk(child, path, counters, node, True)
+                return
             count = counters.get(tag, 0)
             counters[tag] = count + 1
             path = f"{path}/{tag}[{count}]"
@@ -167,14 +196,13 @@ def _build_node_tree(source: str, filename: str):
             if parent_elem is not None:
                 parent_by_ts[key] = parent_elem
             child_counts = {}
-            closing = next((c for c in reversed(node.children) if c.type in ("end_tag", "jsx_closing_element")), None)
             for child in node.children:
                 if child != opening and child != closing:
-                    walk(child, path, child_counts, node)
+                    walk(child, path, child_counts, node, True)
         else:
             next_parent = node if node.type in ("document", "fragment", "program") and parent_elem is None else parent_elem
             for child in node.children:
-                walk(child, path, counters, next_parent)
+                walk(child, path, counters, next_parent, in_template)
 
     walk(root, "", {}, root)
     return raw, id_by_ts, parent_by_ts
@@ -378,7 +406,7 @@ def ensure_node_style_anchor(source: str, filename: str, node_id: str, raw_file:
         return source, f'[data-el="{anchor}"]', anchor
 
     class_attr = "className" if is_jsx else "class"
-    lit_re = re.compile(r'\b' + class_attr + r'\s*=\s*(["\'])(.*?)\1', re.S)
+    lit_re = re.compile(r'(?<![:\[@\w.-])' + class_attr + r'\s*=\s*(["\'])(.*?)\1', re.S)
     m_lit = lit_re.search(opening)
     if m_lit:
         existing_classes = m_lit.group(2).split()
@@ -386,8 +414,8 @@ def ensure_node_style_anchor(source: str, filename: str, node_id: str, raw_file:
             new_val = (m_lit.group(2) + " " + anchor).strip()
             quote = m_lit.group(1)
             opening = opening[:m_lit.start()] + f"{class_attr}={quote}{new_val}{quote}" + opening[m_lit.end():]
-    elif re.search(r'\b(?:class|className)\s*=\s*\{', opening):
-        # Dynamic JSX className={...}: attach permanent `data-el` attribute without altering expression syntax
+    elif re.search(r'\b(?:class|className)\s*=\s*\{', opening) or re.search(r'(?::class|v-bind:class|\[class\]|class:)\s*=?', opening):
+        # Dynamic class expression/binding: attach permanent `data-el` attribute without altering expression syntax
         css_selector = f'[data-el="{anchor}"]'
         pos = opening.rfind("/>") if opening.endswith("/>") else len(opening) - 1
         opening = opening[:pos] + f' data-el="{anchor}"' + opening[pos:]
@@ -420,7 +448,10 @@ def apply_node_style_to_files(files: dict[str, str], filename: str, edit: dict) 
     if updated_source != files[filename]:
         changed[filename] = updated_source
 
-    frontend = next((p.split("src/")[0] for p in files if "src/" in p and p.endswith((".jsx", ".tsx"))), None)
+    frontend = next(
+        (p.split("src/")[0] for p in files if "src/" in p and p.endswith((".jsx", ".tsx", ".vue", ".svelte", ".component.ts", ".component.html"))),
+        None,
+    )
     if frontend is not None:
         layout_path = frontend + "src/styles/studio-layout.css"
     else:
@@ -489,13 +520,37 @@ def apply_node_style_to_files(files: dict[str, str], filename: str, edit: dict) 
         css_parts.append(f'@import url("{google_url}");')
     for b_bp in ("base", "tablet", "mobile"):
         bp_blocks = [(k_anchor, val) for (k_anchor, k_bp), val in blocks.items() if k_bp == b_bp]
-        if not bp_blocks:
-            continue
+        inherit_rules = []
         inner_rules = []
         for k_anchor, (r_sel, r_props) in bp_blocks:
             decls = " ".join(f"{pk}: {pv};" for pk, pv in r_props.items())
+            if r_props.get("color"):
+                base_sel = r_sel[len("html body "):] if r_sel.startswith("html body ") else r_sel
+                inherit_rules.append(
+                    f":where(html) :where(body) {base_sel} :where(h1, h2, h3, h4, h5, h6, p, span, a, li, label, strong, em, small, button, input, textarea, select) {{ color: inherit; }}"
+                )
             inner_rules.append(f"/* [node:{k_anchor}@{b_bp}] */\n{r_sel} {{ {decls} }}\n/* [/node:{k_anchor}@{b_bp}] */")
-        joined = "\n".join(inner_rules)
+        if b_bp == "mobile":
+            for (k_anchor, k_bp), (r_sel, r_props) in blocks.items():
+                if k_bp != "base":
+                    continue
+                mob_props = blocks.get((k_anchor, "mobile"), (None, {}))[1]
+                guard_decls: list[str] = []
+                base_left = r_props.get("left", "")
+                if base_left and base_left != "0px" and "left" not in mob_props:
+                    guard_decls.append("left: 0px;")
+                base_width = r_props.get("width", "")
+                m_w = re.fullmatch(r"(\d+(?:\.\d+)?)px", base_width)
+                if m_w and float(m_w.group(1)) > 320 and "width" not in mob_props:
+                    guard_decls.append("width: auto; max-width: 100%;")
+                if guard_decls:
+                    inner_rules.append(
+                        f"/* [auto-mobile-guard:{k_anchor}] */\n{r_sel} {{ {' '.join(guard_decls)} }}\n/* [/auto-mobile-guard:{k_anchor}] */"
+                    )
+        all_rules = inherit_rules + inner_rules
+        if not all_rules:
+            continue
+        joined = "\n".join(all_rules)
         if b_bp == "tablet":
             css_parts.append(f"@media (max-width: 1024px) {{\n{joined}\n}}")
         elif b_bp == "mobile":
@@ -507,9 +562,9 @@ def apply_node_style_to_files(files: dict[str, str], filename: str, edit: dict) 
     if new_layout_css != existing_css:
         changed[layout_path] = new_layout_css
 
-    # Link stylesheet into React entries or HTML <head> cleanly
+    # Link stylesheet into React/Vue/Svelte/Angular entries or HTML <head> cleanly
     if frontend is not None:
-        entries = [p for p in files if p.startswith(frontend + "src/") and p.rsplit("/", 1)[-1] in ("main.jsx", "main.tsx", "index.jsx", "index.tsx", "index.js")]
+        entries = [p for p in files if p.startswith(frontend + "src/") and p.rsplit("/", 1)[-1] in ("main.jsx", "main.tsx", "main.js", "main.ts", "index.jsx", "index.tsx", "index.js")]
         for entry in entries:
             entry_src = changed.get(entry, files[entry])
             if "./styles/studio-layout.css" not in entry_src:

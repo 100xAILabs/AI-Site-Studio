@@ -22,11 +22,12 @@ import {
   Copy, RotateCcw, ArrowLeft, Sliders, Globe, Bot, Send,
   CheckCircle2, Play, Code, Search, X, Wand2, ArrowUpRight,
   ChevronRight, ChevronLeft, ChevronDown, MoreVertical, Menu, Eye, Phone, MapPin, Clock, ShoppingBag, ShoppingCart, Share2, Upload,
-  Link2, ExternalLink, Lock, Coins
+  Link2, ExternalLink, Lock, Coins, Maximize2, Minimize2, PanelRight
 } from "lucide-react";
 import { cn, formatPrice } from "@/lib/utils";
 import { api } from "@/lib/api";
 import CanvasInspector from "@/components/CanvasInspector";
+import { computeDeviceMetrics } from "@/components/DeviceFrameShell";
 import { useCartStore } from "@/store";
 import { useAuthStore } from "@/store/authStore";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -462,11 +463,16 @@ function detectTemplateSections(templateData, pages) {
   return detected;
 }
 
-export const dispatchLiveIframeColor = (color) => {
-  if (!/^#[0-9a-f]{3}([0-9a-f]{3})?$/i.test(color || "")) return;
-  const value = color.length === 4 ? "#" + [...color.slice(1)].map((c) => c + c).join("") : color;
+export const dispatchLiveIframeColor = (color, extraTokens = null) => {
+  const tokens = { ...(extraTokens && typeof extraTokens === "object" ? extraTokens : {}) };
+  if (/^#[0-9a-f]{3}([0-9a-f]{3})?$/i.test(color || "")) {
+    const value = color.length === 4 ? "#" + [...color.slice(1)].map((c) => c + c).join("") : color;
+    tokens["--btn-primary-bg"] = value;
+    tokens["--accent"] = value;
+  }
+  if (!Object.keys(tokens).length) return;
   document.querySelectorAll("iframe").forEach((frame) => frame.contentWindow?.postMessage({
-    type: "STUDIO_THEME_TOKENS", tokens: { "--btn-primary-bg": value, "--accent": value },
+    type: "STUDIO_THEME_TOKENS", tokens,
   }, "*"));
 };
 
@@ -709,11 +715,14 @@ export default function PreviewPage() {
     isPaidOrder
   );
 
-  // 2 Top Mode Buttons State: "manual" | "ai"
-  const [editorMode, setEditorMode] = useState("manual"); // "manual" | "ai" | "assets"
+  // 2 Top Mode Buttons State: "manual" | "ai" | "assets"
+  const [editorMode, setEditorMode] = useState("manual");
+  const [isFullscreenEditor, setIsFullscreenEditor] = useState(false);
+  const [fullscreenInspectorOpen, setFullscreenInspectorOpen] = useState(false);
   const [projectAssets, setProjectAssets] = useState([]);
   const [loadingAssets, setLoadingAssets] = useState(false);
   const [assetFilter, setAssetFilter] = useState("all"); // "all" | "missing"
+  const [selectedPhotoNode, setSelectedPhotoNode] = useState(null);
   const [brokenPreviewPaths, setBrokenPreviewPaths] = useState(() => new Set());
   const [loadedPreviewKeys, setLoadedPreviewKeys] = useState(() => new Set());
   const [replacingAssetPath, setReplacingAssetPath] = useState(null);
@@ -723,17 +732,52 @@ export default function PreviewPage() {
   const assetFileInputRef = useRef(null);
   const [selectedAssetForUpload, setSelectedAssetForUpload] = useState(null);
 
+  const cleanAssetTargetPath = (rawSrc) =>
+    String(rawSrc || "")
+      .split("?")[0]
+      .split("#")[0]
+      .replace(/^https?:\/\/[^/]+/i, "")
+      .replace(/^\/api\/v1\/preview\/live\/[^/]+\//i, "")
+      .replace(/^\.?\//, "")
+      .trim()
+      .toLowerCase();
+
+  const doesAssetMatchPhotoTarget = useCallback((asset, targetNode) => {
+    if (!asset || !targetNode) return false;
+    const rawTarget = String(targetNode.src || "").trim();
+    const normTarget = cleanAssetTargetPath(rawTarget);
+    const targetBase = normTarget.split("/").pop() || "";
+    const candidates = [asset.rel_path, asset.code_ref, asset.filename]
+      .filter(Boolean)
+      .map((c) => cleanAssetTargetPath(c));
+    if (normTarget && candidates.some((c) => c === normTarget || c.endsWith("/" + normTarget) || normTarget.endsWith("/" + c))) {
+      return true;
+    }
+    if (targetBase && candidates.some((c) => c.split("/").pop() === targetBase)) {
+      return true;
+    }
+    if (targetNode.alt && asset.alt && String(asset.alt).trim().toLowerCase() === String(targetNode.alt).trim().toLowerCase()) {
+      return true;
+    }
+    return false;
+  }, []);
+
   const missingAssetCount = useMemo(
     () => projectAssets.filter((a) => a.is_missing || a.is_placeholder || brokenPreviewPaths.has(a.rel_path)).length,
     [projectAssets, brokenPreviewPaths]
   );
 
-  const displayedProjectAssets = useMemo(
-    () => (assetFilter === "missing"
+  const displayedProjectAssets = useMemo(() => {
+    const filtered = assetFilter === "missing"
       ? projectAssets.filter((a) => a.is_missing || a.is_placeholder || brokenPreviewPaths.has(a.rel_path))
-      : projectAssets),
-    [projectAssets, assetFilter, brokenPreviewPaths]
-  );
+      : projectAssets;
+    if (!selectedPhotoNode) return filtered;
+    return [...filtered].sort((a, b) => {
+      const aMatch = doesAssetMatchPhotoTarget(a, selectedPhotoNode) ? 1 : 0;
+      const bMatch = doesAssetMatchPhotoTarget(b, selectedPhotoNode) ? 1 : 0;
+      return bMatch - aMatch;
+    });
+  }, [projectAssets, assetFilter, brokenPreviewPaths, selectedPhotoNode, doesAssetMatchPhotoTarget]);
 
   const fetchProjectAssets = async (explicitTemplateId = null) => {
     const targetId = explicitTemplateId || effectiveTemplateId || templateId;
@@ -940,6 +984,69 @@ export default function PreviewPage() {
   const [rightSidebarCollapsed, setRightSidebarCollapsed] = useState(false);
   const [showMobileActionMenu, setShowMobileActionMenu] = useState(false);
 
+  const handleTogglePhotosMode = () => {
+    if (isFullscreenEditor && fullscreenInspectorOpen && editorMode === "assets") {
+      setFullscreenInspectorOpen(false);
+      return;
+    }
+    const nextMode = !isFullscreenEditor && editorMode === "assets" ? "manual" : "assets";
+    setEditorMode(nextMode);
+    if (nextMode === "assets" && !loadingAssets) {
+      fetchProjectAssets();
+    }
+    if (mobilePanel === "sections") setMobilePanel("edit");
+    if (isFullscreenEditor) setFullscreenInspectorOpen(true);
+  };
+
+  const handleToggleAiMode = () => {
+    const userTier = (user?.subscription_tier || "free").toLowerCase();
+    const isExtreme = ["extreme", "agency", "enterprise"].includes(userTier);
+    const isAdmin = user?.role === "admin" || user?.role === "super_admin";
+    if (!isExtreme && !isAdmin) {
+      if (window.confirm("The Smart Synthesis Editor is an exclusive feature of the Extreme Plan. It allows conversational code refactoring, full-stack generation, and automated multi-site healing. Would you like to view the Extreme Plan now?")) {
+        navigate("/pricing");
+      }
+      return;
+    }
+    if (isFullscreenEditor && fullscreenInspectorOpen && editorMode === "ai") {
+      setFullscreenInspectorOpen(false);
+      return;
+    }
+    const nextMode = !isFullscreenEditor && editorMode === "ai" ? "manual" : "ai";
+    setEditorMode(nextMode);
+    if (mobilePanel === "sections") setMobilePanel("edit");
+    if (isFullscreenEditor) setFullscreenInspectorOpen(true);
+  };
+
+  const handleToggleInspectorDrawer = () => {
+    if (!isFullscreenEditor) return;
+    if (fullscreenInspectorOpen && editorMode === "manual") {
+      setFullscreenInspectorOpen(false);
+      return;
+    }
+    setEditorMode("manual");
+    setFullscreenInspectorOpen(true);
+  };
+
+  useEffect(() => {
+    if (!isFullscreenEditor) return;
+    const onKeyDown = (e) => {
+      if (e.key !== "Escape") return;
+      const target = e.target;
+      const tag = target?.tagName?.toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "select" || target?.isContentEditable) {
+        return;
+      }
+      if (fullscreenInspectorOpen) {
+        setFullscreenInspectorOpen(false);
+      } else {
+        setIsFullscreenEditor(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isFullscreenEditor, fullscreenInspectorOpen]);
+
   // Center Stage Viewport & Theme State
   const [viewMode, setViewMode] = useState(() => {
     if (typeof window !== "undefined") {
@@ -955,6 +1062,40 @@ export default function PreviewPage() {
   const [canvasViewport, setCanvasViewport] = useState("desktop"); // "desktop" | "laptop" | "tablet" | "mobile"
   const [canvasBg, setCanvasBg] = useState("light"); // "light" | "dark" | "grid"
   const [canvasZoom, setCanvasZoom] = useState(1); // 0.5 .. 1.5
+  const stageAreaRef = useRef(null);
+  const [stageSize, setStageSize] = useState({ width: 0, height: 0, top: 92 });
+
+  useEffect(() => {
+    const el = stageAreaRef.current;
+    if (!el) return;
+    const measure = () => {
+      const w = Math.floor(el.clientWidth || 0);
+      const h = Math.floor(el.clientHeight || 0);
+      const rectTop = typeof el.getBoundingClientRect === "function" ? Math.round(el.getBoundingClientRect().top || 0) : 0;
+      const top = Math.max(84, rectTop + 8);
+      setStageSize((prev) => (prev.width === w && prev.height === h && prev.top === top ? prev : { width: w, height: h, top }));
+    };
+    measure();
+    const rafId = typeof requestAnimationFrame !== "undefined" ? requestAnimationFrame(measure) : null;
+    const settleTimer = setTimeout(measure, 280);
+    let ro = null;
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(measure);
+      ro.observe(el);
+    }
+    window.addEventListener("resize", measure);
+    return () => {
+      if (rafId !== null && typeof cancelAnimationFrame !== "undefined") cancelAnimationFrame(rafId);
+      clearTimeout(settleTimer);
+      if (ro) ro.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, [leftSidebarCollapsed, rightSidebarCollapsed, mobilePanel, isFullscreenEditor, fullscreenInspectorOpen]);
+
+  const viewportMetrics = useMemo(
+    () => computeDeviceMetrics(canvasViewport, stageSize.width, stageSize.height, canvasZoom),
+    [canvasViewport, canvasZoom, stageSize.width, stageSize.height]
+  );
   const [notice, setNotice] = useState("");
   const [hasUnfinalizedChanges, setHasUnfinalizedChanges] = useState(false);
   const [isRevoking, setIsRevoking] = useState(false);
@@ -1021,6 +1162,7 @@ export default function PreviewPage() {
     const isFile = page.id && !page.id.startsWith("#");
     setActivePage(page.id);
     setEditorMode("manual");
+    setSelectedPhotoNode(null);
     if (isFile) {
       // Force fresh reload of the canvas iframe for the selected subpage file
       setIframeKey((k) => k + 1);
@@ -1987,11 +2129,22 @@ export default function PreviewPage() {
             const effectiveToken = authToken || useAuthStore.getState()?.token;
             const undoRes = await api.post(`/preview/live/${undoTargetId}/undo-revision`, {}, effectiveToken);
             if (undoRes?.status === "success") {
-              const pageQuery = activePage ? `?page=${encodeURIComponent(activePage)}` : "";
+              const targetPage =
+                lastEntry.page && !String(lastEntry.page).startsWith("#") ? lastEntry.page : activePage;
+              if (targetPage && targetPage !== activePage) {
+                setActivePage(targetPage);
+              }
+              const pageQuery = targetPage ? `?page=${encodeURIComponent(targetPage)}` : "";
               const extRes = await api.get(`/preview/live/${undoTargetId}/extracted-data${pageQuery}`, effectiveToken).catch(() => null);
               if (extRes?.status === "success" && extRes.sections) {
                 setSectionProps((prev) => ({ ...prev, ...extRes.sections }));
                 initialSectionPropsRef.current = { ...initialSectionPropsRef.current, ...extRes.sections };
+                if (extRes.tokens && typeof extRes.tokens === "object") {
+                  setDesignTokens(extRes.tokens);
+                }
+                if (Array.isArray(extRes.diagnostics)) {
+                  setPreviewDiagnostics(extRes.diagnostics);
+                }
                 if (Array.isArray(extRes.sections_list) && extRes.sections_list.length > 0) {
                   setSections(extRes.sections_list.map((s) => ({
                     ...s,
@@ -2000,7 +2153,8 @@ export default function PreviewPage() {
                 }
               }
               setIframeKey((prev) => prev + 1);
-              setNotice(`↩ Stepped back 1 edit (${sectionName || "canvas change"} — ${nextStack.length} left).`);
+              const pageHint = targetPage ? ` on ${targetPage}` : "";
+              setNotice(`↩ Stepped back 1 edit (${sectionName || "canvas change"}${pageHint} — ${nextStack.length} left).`);
               setTimeout(() => setNotice(""), 3500);
               return;
             }
@@ -2068,6 +2222,9 @@ export default function PreviewPage() {
       }
 
       const restoredProps = JSON.parse(JSON.stringify(prevProps || {}));
+      if (lastEntry.page && !String(lastEntry.page).startsWith("#") && lastEntry.page !== activePage) {
+        setActivePage(lastEntry.page);
+      }
       if (sectionId !== currentSection?.id) {
         setSelectedSectionId(sectionId);
       }
@@ -2189,7 +2346,7 @@ export default function PreviewPage() {
         localStorage.setItem(`studio_theme_color_${activeTemplateId}`, newColor);
       } catch (_) {}
       // Broadcast live styling to iframes immediately
-      dispatchLiveIframeColor(newColor);
+      dispatchLiveIframeColor(newColor, res?.tokens);
       // Update local state across all sections
       setSectionProps((prev) => {
         const next = { ...prev };
@@ -3096,7 +3253,7 @@ export default function PreviewPage() {
               </span>
             </div>
             <div style={{ fontSize: "11px", color: "#94a3b8", lineHeight: 1.5 }}>
-              ✓ Full Visual &amp; Code Editor • ✓ Typography, Layout &amp; Drag Tools • ✓ Live Asset Customizer
+              ✓ Full Visual Editor • ✓ Typography, Layout &amp; Drag Tools • ✓ Live Asset Customizer
             </div>
           </div>
 
@@ -3168,7 +3325,7 @@ export default function PreviewPage() {
     : null;
 
   return (
-    <div className="sb-fullpage-root">
+    <div className={cn("sb-fullpage-root", isFullscreenEditor && "sb-fullscreen-active")}>
       {/* Insufficient AI Tokens Modal */}
       {showTokensDepletedModal && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
@@ -3270,14 +3427,7 @@ export default function PreviewPage() {
               {/* 📸 Image Editor */}
               <button
                 type="button"
-                onClick={() => {
-                  const nextMode = editorMode === "assets" ? "manual" : "assets";
-                  setEditorMode(nextMode);
-                  if (nextMode === "assets" && !loadingAssets) {
-                    fetchProjectAssets();
-                  }
-                  if (mobilePanel === "sections") setMobilePanel("edit");
-                }}
+                onClick={handleTogglePhotosMode}
                 className={cn(
                   "flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold border transition-all cursor-pointer select-none whitespace-nowrap shrink-0",
                   editorMode === "assets"
@@ -3302,19 +3452,7 @@ export default function PreviewPage() {
               {/* 🤖 Use AI to Change Code */}
               <button
                 type="button"
-                onClick={() => {
-                  const userTier = (user?.subscription_tier || "free").toLowerCase();
-                  const isExtreme = ["extreme", "agency", "enterprise"].includes(userTier);
-                  const isAdmin = user?.role === "admin" || user?.role === "super_admin";
-                  if (!isExtreme && !isAdmin) {
-                    if (window.confirm("The Smart Synthesis Editor is an exclusive feature of the Extreme Plan. It allows conversational code refactoring, full-stack generation, and automated multi-site healing. Would you like to view the Extreme Plan now?")) {
-                      navigate("/pricing");
-                    }
-                    return;
-                  }
-                  setEditorMode(editorMode === "ai" ? "manual" : "ai");
-                  if (mobilePanel === "sections") setMobilePanel("edit");
-                }}
+                onClick={handleToggleAiMode}
                 className={cn(
                   "flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold border transition-all cursor-pointer select-none whitespace-nowrap shrink-0",
                   editorMode === "ai"
@@ -3334,7 +3472,10 @@ export default function PreviewPage() {
               {editorMode !== "manual" && (
                 <button
                   type="button"
-                  onClick={() => setEditorMode("manual")}
+                  onClick={() => {
+                    setSelectedPhotoNode(null);
+                    setEditorMode("manual");
+                  }}
                   className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-bold bg-pink-500/15 hover:bg-pink-500/25 text-pink-500 border border-pink-500/30 transition-all cursor-pointer whitespace-nowrap shrink-0"
                   title="Return to section content editor"
                 >
@@ -3366,7 +3507,7 @@ export default function PreviewPage() {
                 className={cn("sb-mode-pill-btn whitespace-nowrap", viewMode === "designed" && "active-manual")}
                 title="Designed Section Output View"
               >
-                <Code className="w-3.5 h-3.5 shrink-0" />
+                <Layers className="w-3.5 h-3.5 shrink-0" />
                 <span>Output</span>
               </button>
               <button
@@ -3733,7 +3874,7 @@ export default function PreviewPage() {
         ───────────────────────────────────────────────────────────────────── */}
         <main className={cn("sb-center-stage relative", mobilePanel !== "preview" && "sb-mobile-hidden")}>
           {/* Floating Expand Pills for Collapsed Sidebars */}
-          {leftSidebarCollapsed && (
+          {!isFullscreenEditor && leftSidebarCollapsed && (
             <button
               type="button"
               onClick={() => setLeftSidebarCollapsed(false)}
@@ -3745,7 +3886,7 @@ export default function PreviewPage() {
             </button>
           )}
 
-          {rightSidebarCollapsed && (
+          {!isFullscreenEditor && rightSidebarCollapsed && (
             <button
               type="button"
               onClick={() => setRightSidebarCollapsed(false)}
@@ -3804,29 +3945,51 @@ export default function PreviewPage() {
           <div className="sb-stage-toolbar">
             <div className="flex items-center gap-2 min-w-0">
               <div className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
-              <h2 className="font-bold text-sm text-foreground flex items-center gap-2 min-w-0">
-                <span className="truncate">{currentSection.name}</span>
-                <span className="text-xs text-pink-500 font-normal whitespace-nowrap shrink-0">
-                  {viewMode === "live" ? "· Real Live Demo" : "· Designed Output View"}
-                </span>
-              </h2>
+              {isFullscreenEditor ? (
+                <select
+                  aria-label="Jump to section"
+                  value={selectedSectionId}
+                  onChange={(e) => {
+                    const secId = e.target.value;
+                    setSelectedSectionId(secId);
+                    dispatchLiveSectionScroll(secId);
+                  }}
+                  className="text-xs font-bold text-foreground bg-muted/60 border border-border/70 rounded-lg px-2 py-1 max-w-[160px] truncate cursor-pointer outline-none focus:border-primary"
+                  title="Jump to a section in this page"
+                >
+                  {sections.map((sec) => (
+                    <option key={sec.id} value={sec.id}>
+                      {sec.name}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <h2 className="font-bold text-sm text-foreground flex items-center gap-2 min-w-0">
+                  <span className="truncate">{currentSection.name}</span>
+                  <span className="text-xs text-pink-500 font-normal whitespace-nowrap shrink-0">
+                    {viewMode === "live" ? "· Real Live Demo" : "· Designed Output View"}
+                  </span>
+                </h2>
+              )}
             </div>
 
             {/* Viewport Presets and Background Theme */}
-            <div className="sb-stage-actions flex items-center gap-3">
+            <div className="sb-stage-actions flex items-center gap-2 flex-wrap">
               {/* Viewport Width Buttons & Device Indicators */}
               <div className="sb-stage-devices flex items-center gap-2">
                 <div className="sb-viewport-switcher">
                   <button
                     type="button"
+                    aria-label="Desktop view"
                     onClick={() => setCanvasViewport("desktop")}
                     className={cn("sb-tool-btn", canvasViewport === "desktop" && "active")}
-                    title="Desktop Monitor (100% Fluid)"
+                    title="Desktop Monitor (1280px+)"
                   >
                     <Monitor className="w-3.5 h-3.5" />
                   </button>
                   <button
                     type="button"
+                    aria-label="Laptop view"
                     onClick={() => setCanvasViewport("laptop")}
                     className={cn("sb-tool-btn", canvasViewport === "laptop" && "active")}
                     title="MacBook Laptop (1024px)"
@@ -3835,6 +3998,7 @@ export default function PreviewPage() {
                   </button>
                   <button
                     type="button"
+                    aria-label="Tablet view"
                     onClick={() => setCanvasViewport("tablet")}
                     className={cn("sb-tool-btn", canvasViewport === "tablet" && "active")}
                     title="iPad Tablet (768px)"
@@ -3843,6 +4007,7 @@ export default function PreviewPage() {
                   </button>
                   <button
                     type="button"
+                    aria-label="Mobile view"
                     onClick={() => setCanvasViewport("mobile")}
                     className={cn("sb-tool-btn", canvasViewport === "mobile" && "active")}
                     title="iPhone Mobile (393px)"
@@ -3850,11 +4015,16 @@ export default function PreviewPage() {
                     <Smartphone className="w-3.5 h-3.5" />
                   </button>
                 </div>
-                <span className="text-[11px] font-semibold text-muted-foreground hidden lg:inline px-2 py-0.5 rounded-full bg-muted/60 border border-border/50 select-none">
-                  {canvasViewport === "mobile" ? "iPhone 16 Pro (393 × 852)" :
-                    canvasViewport === "tablet" ? "iPad Air (768 × 1024)" :
-                      canvasViewport === "laptop" ? "MacBook Pro (1024 × 640)" :
-                        "Desktop (Fluid)"}
+                <span className="text-[11px] font-semibold text-muted-foreground hidden md:inline px-2 py-0.5 rounded-full bg-muted/60 border border-border/50 select-none">
+                  {canvasViewport === "mobile"
+                    ? `iPhone 16 Pro (393 × 852${viewportMetrics.effectiveScale < 0.99 ? ` · ${Math.round(viewportMetrics.effectiveScale * 100)}%` : ""})`
+                    : canvasViewport === "tablet"
+                    ? `iPad Air (768 × 1024${viewportMetrics.effectiveScale < 0.99 ? ` · ${Math.round(viewportMetrics.effectiveScale * 100)}%` : ""})`
+                    : canvasViewport === "laptop"
+                    ? `MacBook Pro (1024 × 640${viewportMetrics.effectiveScale < 0.99 ? ` · ${Math.round(viewportMetrics.effectiveScale * 100)}%` : ""})`
+                    : viewportMetrics.isFluid
+                    ? "Desktop (Fluid)"
+                    : `Desktop (1280px · ${Math.round(viewportMetrics.effectiveScale * 100)}%)`}
                 </span>
               </div>
 
@@ -3926,53 +4096,167 @@ export default function PreviewPage() {
                 <span>Undo{undoStepCount > 0 ? ` (${undoStepCount})` : ""}</span>
               </button>
 
-              {/* Desktop Right Sidebar Collapse Button */}
-              {!rightSidebarCollapsed && (
-                <button
-                  type="button"
-                  onClick={() => setRightSidebarCollapsed(true)}
-                  className="hidden lg:flex sb-ghost-btn text-xs py-1 px-2 items-center gap-1 cursor-pointer"
-                  title="Collapse Editor Panel"
-                >
-                  <span className="hidden xl:inline">Collapse</span>
-                  <ChevronRight className="w-3.5 h-3.5" />
-                </button>
+              {isFullscreenEditor ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleToggleInspectorDrawer}
+                    className={cn(
+                      "sb-ghost-btn text-xs py-1 px-2 border whitespace-nowrap",
+                      fullscreenInspectorOpen && editorMode === "manual"
+                        ? "bg-primary/15 border-primary/50 text-primary font-bold"
+                        : "border-border/70"
+                    )}
+                    title="Open floating Inspector & Section Fields drawer"
+                  >
+                    <PanelRight className="w-3.5 h-3.5" />
+                    <span>Inspector</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleTogglePhotosMode}
+                    className={cn(
+                      "sb-ghost-btn text-xs py-1 px-2 border whitespace-nowrap",
+                      fullscreenInspectorOpen && editorMode === "assets"
+                        ? "bg-emerald-500/15 border-emerald-500/50 text-emerald-600 font-bold"
+                        : "border-border/70"
+                    )}
+                    title="Replace photos in Full Screen"
+                  >
+                    <Image className="w-3.5 h-3.5 text-emerald-500" />
+                    <span className="hidden sm:inline">Photos</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleToggleAiMode}
+                    className={cn(
+                      "sb-ghost-btn text-xs py-1 px-2 border whitespace-nowrap",
+                      fullscreenInspectorOpen && editorMode === "ai"
+                        ? "bg-[#f94406]/15 border-[#f94406]/50 text-[#f94406] font-bold"
+                        : "border-border/70"
+                    )}
+                    title="AI Code Edit in Full Screen"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-[#f94406]" />
+                    <span className="hidden sm:inline">AI</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleFinalizeChanges(false)}
+                    disabled={savingManual || savingWithAi}
+                    className="sb-primary-gradient-btn py-1 px-2.5 text-xs whitespace-nowrap"
+                    title="Save your edits directly (uses 2 credits)"
+                  >
+                    <Zap className="w-3.5 h-3.5 text-white fill-white shrink-0" />
+                    <span>{savingManual ? "Saving..." : "Save (2 cr)"}</span>
+                    {hasUnfinalizedChanges && (
+                      <span className="w-1.5 h-1.5 rounded-full bg-amber-300 animate-pulse" />
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleFinalizeChanges(true)}
+                    disabled={savingManual || savingWithAi}
+                    className="hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-gradient-to-r from-[#f94406] to-[#ff6b2b] hover:opacity-95 text-white text-xs font-bold shadow-sm transition-all border border-[#f94406]/30 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                    title="AI Deep Save (uses 5 credits)"
+                  >
+                    <Sparkles className={`w-3 h-3 text-amber-200 shrink-0 ${savingWithAi ? "animate-spin" : ""}`} />
+                    <span>{savingWithAi ? "Saving..." : "AI Save"}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFullscreenInspectorOpen(false);
+                      setIsFullscreenEditor(false);
+                    }}
+                    className="sb-fullscreen-toggle-btn active"
+                    title="Exit Full Screen Editor (Esc)"
+                  >
+                    <Minimize2 className="w-3.5 h-3.5" />
+                    <span>Exit</span>
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setIsFullscreenEditor(true)}
+                    className="sb-fullscreen-toggle-btn"
+                    title="Expand canvas to Full Screen for wide desktop editing"
+                  >
+                    <Maximize2 className="w-3.5 h-3.5" />
+                    <span>Full Screen</span>
+                  </button>
+
+                  {/* Desktop Right Sidebar Collapse Button */}
+                  {!rightSidebarCollapsed && (
+                    <button
+                      type="button"
+                      onClick={() => setRightSidebarCollapsed(true)}
+                      className="hidden lg:flex sb-ghost-btn text-xs py-1 px-2 items-center gap-1 cursor-pointer"
+                      title="Collapse Editor Panel"
+                    >
+                      <span className="hidden xl:inline">Collapse</span>
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </>
               )}
             </div>
           </div>
 
           {/* Canvas Area with Smooth Resizing, Zoom & Hardware Device Frames */}
-          <div className={cn("sb-stage-canvas-area", `sb-bg-${canvasBg}`)}>
+          <div ref={stageAreaRef} className={cn("sb-stage-canvas-area", `sb-bg-${canvasBg}`)}>
             {/* Viewport Outer Scroll & Alignment Container */}
             <div className={cn(
               "w-full h-full transition-all duration-300 flex flex-col",
-              canvasViewport === "desktop" && canvasZoom === 1
+              viewportMetrics.isFluid
                 ? "items-center justify-start p-0 overflow-hidden"
-                : canvasZoom > 1
-                ? "items-start justify-start p-3 overflow-auto"
-                : "items-center justify-start py-6 px-3 overflow-auto"
+                : canvasViewport === "desktop" && canvasZoom <= 1
+                ? "items-center justify-start p-0 overflow-hidden"
+                : viewportMetrics.outerW * viewportMetrics.effectiveScale > Math.max(0, (stageSize.width || 9999) - 24)
+                ? "items-start justify-start py-4 px-3 overflow-auto"
+                : canvasZoom > 1 || viewportMetrics.outerH * viewportMetrics.effectiveScale > Math.max(0, (stageSize.height || 9999) - 24)
+                ? "items-center justify-start py-4 px-3 overflow-auto"
+                : "items-center justify-center py-4 px-3 overflow-auto"
             )}>
-              {/* Responsive Hardware Device Outer Wrapper */}
+              {/* Layout-reserving scaled container */}
               <div
-                className={cn(
-                  "relative mx-auto transition-all duration-300 flex flex-col select-none",
-                  canvasViewport === "mobile" && "bg-[#181d28] p-[10px] rounded-[52px] shadow-[0_25px_70px_-15px_rgba(0,0,0,0.85),0_0_0_1px_rgba(255,255,255,0.12),inset_0_0_0_2px_rgba(0,0,0,0.5)]",
-                  canvasViewport === "tablet" && "bg-[#181d28] p-[14px] rounded-[38px] shadow-[0_25px_70px_-15px_rgba(0,0,0,0.85),0_0_0_1px_rgba(255,255,255,0.1)]",
-                  canvasViewport === "laptop" && "w-full bg-[#0f172a] p-[10px] pb-0 rounded-t-2xl border-[2px] border-b-0 border-[#334155] shadow-2xl",
-                  canvasViewport === "desktop" && "rounded-none border-0 shadow-none overflow-hidden bg-white shrink-0"
-                )}
+                className="relative mx-auto shrink-0 transition-all duration-200"
                 style={
-                  canvasViewport === "mobile"
-                    ? { width: "393px", height: "852px", maxWidth: canvasZoom === 1 ? "100%" : undefined, maxHeight: canvasZoom === 1 ? "calc(100vh - 170px)" : undefined, zoom: canvasZoom }
-                    : canvasViewport === "tablet"
-                    ? { width: "768px", height: "1024px", maxWidth: canvasZoom === 1 ? "100%" : undefined, maxHeight: canvasZoom === 1 ? "calc(100vh - 170px)" : undefined, zoom: canvasZoom }
-                    : canvasViewport === "laptop"
-                    ? { width: "1024px", maxWidth: canvasZoom === 1 ? "100%" : undefined, zoom: canvasZoom }
-                    : canvasZoom < 1
-                    ? { width: `${100 / canvasZoom}%`, height: `${100 / canvasZoom}%`, zoom: canvasZoom }
-                    : { width: "100%", height: "100%", zoom: canvasZoom }
+                  viewportMetrics.isFluid
+                    ? { width: "100%", height: "100%" }
+                    : {
+                        width: `${Math.round(viewportMetrics.outerW * viewportMetrics.effectiveScale)}px`,
+                        height: `${Math.round(viewportMetrics.outerH * viewportMetrics.effectiveScale)}px`,
+                      }
                 }
               >
+                {/* Responsive Hardware Device Outer Wrapper */}
+                <div
+                  className={cn(
+                    "relative flex flex-col select-none transition-all duration-200",
+                    canvasViewport === "mobile" && "bg-[#181d28] p-[10px] rounded-[52px] shadow-[0_25px_70px_-15px_rgba(0,0,0,0.85),0_0_0_1px_rgba(255,255,255,0.12),inset_0_0_0_2px_rgba(0,0,0,0.5)]",
+                    canvasViewport === "tablet" && "bg-[#181d28] p-[14px] rounded-[38px] shadow-[0_25px_70px_-15px_rgba(0,0,0,0.85),0_0_0_1px_rgba(255,255,255,0.1)]",
+                    canvasViewport === "laptop" && "bg-[#0f172a] p-[10px] pb-0 rounded-t-2xl border-[2px] border-b-0 border-[#334155] shadow-2xl",
+                    canvasViewport === "desktop" && "rounded-none border-0 shadow-none overflow-hidden bg-white"
+                  )}
+                  style={
+                    viewportMetrics.isFluid
+                      ? { width: "100%", height: "100%" }
+                      : {
+                          width: `${viewportMetrics.outerW}px`,
+                          height: `${viewportMetrics.outerH}px`,
+                          transform: viewportMetrics.effectiveScale !== 1 ? `scale(${viewportMetrics.effectiveScale})` : undefined,
+                          transformOrigin: "top left",
+                        }
+                  }
+                >
                 {/* 1. Mobile Physical Side Buttons */}
                 {canvasViewport === "mobile" && (
                   <>
@@ -4002,56 +4286,43 @@ export default function PreviewPage() {
                   )}
                   style={
                     canvasViewport === "laptop"
-                      ? { height: "640px", maxHeight: "calc(100vh - 240px)" }
+                      ? { height: `${viewportMetrics.screenH}px` }
                       : undefined
                   }
                 >
-                  {/* Dynamic Island for Mobile */}
+                  {/* Dynamic Island Header Bar for Mobile (dedicated non-overlapping status strip) */}
                   {canvasViewport === "mobile" && (
-                    <>
-                      <div className="absolute top-2.5 left-1/2 -translate-x-1/2 z-30 pointer-events-none flex items-center justify-between px-3 w-[120px] h-[26px] bg-black rounded-full border border-white/10 shadow-md">
-                        <span className="w-2.5 h-2.5 rounded-full bg-[#0d131f] border border-[#1e293b]" />
-                        <span className="w-2 h-2 rounded-full bg-[#052e16] border border-[#14532d]" />
+                    <div className="relative h-9 shrink-0 px-6 flex items-center justify-between text-white/90 text-[11px] font-semibold tracking-tight select-none bg-black border-b border-white/10">
+                      <span>9:41</span>
+                      <div className="w-[104px] h-[22px] bg-[#090d16] rounded-full border border-white/15 flex items-center justify-between px-3 shadow-inner">
+                        <span className="w-2 h-2 rounded-full bg-[#1e293b]" />
+                        <span className="w-1.5 h-1.5 rounded-full bg-[#14532d]" />
                       </div>
-                      <div className="absolute top-0 left-0 right-0 h-10 px-7 flex items-center justify-between text-white/90 text-[11px] font-semibold tracking-tight z-20 pointer-events-none select-none bg-gradient-to-b from-black/70 via-black/30 to-transparent">
-                        <span>9:41</span>
-                        <div className="flex items-center gap-1.5 text-white/80">
-                          <span className="text-[10px]">5G</span>
-                          <div className="w-4 h-2.5 border border-white/80 rounded-sm p-[1px] flex items-center">
-                            <div className="w-full h-full bg-white rounded-2xs" />
-                          </div>
+                      <div className="flex items-center gap-1.5 text-white/80">
+                        <span className="text-[10px]">5G</span>
+                        <div className="w-4 h-2.5 border border-white/80 rounded-sm p-[1px] flex items-center">
+                          <div className="w-full h-full bg-white rounded-2xs" />
                         </div>
                       </div>
-                    </>
+                    </div>
                   )}
 
                   {/* iPad Status Bar & Camera Dot for Tablet */}
                   {canvasViewport === "tablet" && (
-                    <>
-                      <div className="absolute top-[6px] left-1/2 -translate-x-1/2 z-30 pointer-events-none">
-                        <div className="w-2.5 h-2.5 rounded-full bg-black border border-white/20" />
-                      </div>
-                      <div className="h-7 px-5 flex items-center justify-between text-white/80 text-[11px] font-semibold tracking-tight z-20 pointer-events-none select-none bg-gradient-to-b from-black/60 to-transparent">
-                        <span>iPad &bull; 9:41 AM</span>
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-[10px]">100%</span>
-                          <div className="w-4 h-2.5 border border-white/80 rounded-sm p-[1px] flex items-center">
-                            <div className="w-full h-full bg-emerald-400 rounded-2xs" />
-                          </div>
+                    <div className="relative h-7 shrink-0 px-5 flex items-center justify-between text-white/85 text-[11px] font-semibold tracking-tight select-none bg-black border-b border-white/10">
+                      <span>iPad &bull; 9:41 AM</span>
+                      <div className="w-2.5 h-2.5 rounded-full bg-[#0f172a] border border-white/20" />
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[10px]">100%</span>
+                        <div className="w-4 h-2.5 border border-white/80 rounded-sm p-[1px] flex items-center">
+                          <div className="w-full h-full bg-emerald-400 rounded-2xs" />
                         </div>
                       </div>
-                    </>
+                    </div>
                   )}
 
                   {/* ── Screen Content Viewport (PERSISTENT IFRAME - NEVER RELOADS ON RESIZE) ── */}
-                  <div
-                    className={cn(
-                      "w-full h-full min-h-0 overflow-hidden bg-white transition-all duration-300 flex-1",
-                      canvasViewport === "mobile" && "pt-8 pb-3",
-                      canvasViewport === "tablet" && "pb-2",
-                      canvasViewport === "desktop" && "p-0 m-0"
-                    )}
-                  >
+                  <div className="w-full flex-1 min-h-0 overflow-hidden bg-white">
                     {viewMode === "live" ? (
                       liveServerUrl ? (
                         <iframe
@@ -4060,8 +4331,7 @@ export default function PreviewPage() {
                           title="Live Demo Preview"
                           sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox"
                           referrerPolicy="no-referrer"
-                          className="block h-full min-h-0 w-full flex-1 border-none bg-white"
-                          style={{ display: "block", width: "100%", height: "100%", minHeight: "100%" }}
+                          className="block h-full w-full border-none bg-white"
                         />
                       ) : (
                         <div className="w-full h-full flex items-center justify-center bg-slate-50 p-6">
@@ -4097,14 +4367,14 @@ export default function PreviewPage() {
 
                   {/* Mobile Home Indicator */}
                   {canvasViewport === "mobile" && (
-                    <div className="absolute bottom-1.5 left-1/2 -translate-x-1/2 z-30 pointer-events-none">
-                      <div className="w-32 h-1 bg-white/50 rounded-full shadow-sm" />
+                    <div className="h-4 shrink-0 bg-black flex items-center justify-center pointer-events-none">
+                      <div className="w-32 h-1 bg-white/50 rounded-full" />
                     </div>
                   )}
 
                   {/* Tablet Home Indicator */}
                   {canvasViewport === "tablet" && (
-                    <div className="absolute bottom-1 left-1/2 -translate-x-1/2 z-30 pointer-events-none">
+                    <div className="h-3 shrink-0 bg-black flex items-center justify-center pointer-events-none">
                       <div className="w-40 h-1 bg-white/40 rounded-full" />
                     </div>
                   )}
@@ -4116,9 +4386,17 @@ export default function PreviewPage() {
                     <div className="w-24 h-1.5 bg-[#475569] rounded-full shadow-inner -mt-1" />
                   </div>
                 )}
+                </div>
               </div>
             </div>
           </div>
+
+          {isFullscreenEditor && notice && (
+            <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 px-3.5 py-1.5 bg-card/95 backdrop-blur-md border border-emerald-500/40 rounded-xl shadow-xl text-emerald-500 text-xs font-semibold flex items-center gap-2 pointer-events-none">
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+              <span>{notice}</span>
+            </div>
+          )}
         </main>
 
         {/* ─────────────────────────────────────────────────────────────────────
@@ -4126,11 +4404,43 @@ export default function PreviewPage() {
              IF editorMode === "manual": Shows Template's Actual Components & Fields
              IF editorMode === "ai": Shows AI Prompt Assistant
         ───────────────────────────────────────────────────────────────────── */}
-        <aside className={cn(
-          "sb-sidebar-right transition-all duration-300",
-          rightSidebarCollapsed && "sb-sidebar-collapsed",
-          mobilePanel !== "edit" && "sb-mobile-hidden"
-        )}>
+        <aside
+          className={cn(
+            "sb-sidebar-right transition-all duration-300",
+            rightSidebarCollapsed && !isFullscreenEditor && "sb-sidebar-collapsed",
+            isFullscreenEditor && fullscreenInspectorOpen && "sb-drawer-open",
+            !isFullscreenEditor && mobilePanel !== "edit" && "sb-mobile-hidden"
+          )}
+          style={
+            isFullscreenEditor && fullscreenInspectorOpen
+              ? { top: `${stageSize.top}px`, maxHeight: `calc(100dvh - ${stageSize.top + 12}px)` }
+              : undefined
+          }
+        >
+          {isFullscreenEditor && (
+            <div className="px-3.5 py-2 border-b border-border/60 bg-muted/40 flex items-center justify-between gap-2 shrink-0 select-none">
+              <span className="text-[11px] font-extrabold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                <PanelRight className="w-3.5 h-3.5 text-primary" />
+                <span>
+                  {editorMode === "assets"
+                    ? "Photos & Media"
+                    : editorMode === "ai"
+                    ? "AI Code Edit"
+                    : "Full Screen Inspector"}
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setFullscreenInspectorOpen(false)}
+                className="p-1 rounded-lg hover:bg-muted text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                title="Close Inspector Drawer (Esc)"
+                aria-label="Close Inspector Drawer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
+          <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
           {editorMode === "manual" ? (
             /* MANUAL EDIT PANEL: Template-Accurate Component Fields */
             <div className="flex flex-col h-full overflow-hidden">
@@ -4141,14 +4451,16 @@ export default function PreviewPage() {
                     <Sliders className="w-4 h-4 text-pink-500 shrink-0" />
                     <span className="font-extrabold truncate" title={currentSection.name}>{currentSection.name}</span>
                   </h3>
-                  <button
-                    type="button"
-                    onClick={() => setRightSidebarCollapsed(true)}
-                    className="hidden lg:flex p-1 rounded-md hover:bg-muted text-muted-foreground hover:text-foreground transition-colors cursor-pointer shrink-0"
-                    title="Collapse Editor Sidebar"
-                  >
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  </button>
+                  {!isFullscreenEditor && (
+                    <button
+                      type="button"
+                      onClick={() => setRightSidebarCollapsed(true)}
+                      className="hidden lg:flex p-1 rounded-md hover:bg-muted text-muted-foreground hover:text-foreground transition-colors cursor-pointer shrink-0"
+                      title="Collapse Editor Sidebar"
+                    >
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <button
@@ -4251,7 +4563,9 @@ export default function PreviewPage() {
                 <CanvasInspector
                   templateId={customDraftId || activeTemplateId}
                   token={authToken}
+                  activePage={activePage}
                   viewportMode={canvasViewport}
+                  onViewportChange={(nextVp) => setCanvasViewport(nextVp)}
                   initialTokens={designTokens}
                   diagnostics={previewDiagnostics}
                   buildVerified={buildVerified}
@@ -4269,6 +4583,7 @@ export default function PreviewPage() {
                         {
                           kind: "backend_revision",
                           templateId: nextId,
+                          page: activePage,
                           sectionId: currentSection?.id,
                           sectionName: opts?.label || currentSection?.name || "Canvas edit",
                         },
@@ -4301,14 +4616,22 @@ export default function PreviewPage() {
                       sections.find((section) => String(section.id).toLowerCase().includes(clean) || clean.includes(String(section.id).toLowerCase()));
                     if (matched) setSelectedSectionId(matched.id);
                   }}
-                  onOpenPhotos={() => {
+                  onOpenPhotos={(clickedNode) => {
+                    setSelectedPhotoNode(
+                      clickedNode && typeof clickedNode === "object"
+                        ? { src: clickedNode.src || "", alt: clickedNode.alt || "", node_id: clickedNode.node_id || "", file: clickedNode.file || "" }
+                        : null
+                    );
+                    setAssetFilter("all");
                     setEditorMode("assets");
+                    if (isFullscreenEditor) setFullscreenInspectorOpen(true);
                     if (!loadingAssets) fetchProjectAssets();
                   }}
                   onDebug={(diagMsg) => handleRunAIDebugger(diagMsg)}
                   onPlanAiFix={(diagMsg) => {
                     setAiInput(`Fix this compile/preview issue cleanly across the project: ${diagMsg}`);
                     setEditorMode("ai");
+                    if (isFullscreenEditor) setFullscreenInspectorOpen(true);
                   }}
                 />
                 {renderFriendlyFields(
@@ -4442,7 +4765,10 @@ export default function PreviewPage() {
                 <div className="flex items-center justify-between gap-2">
                   <button
                     type="button"
-                    onClick={() => setEditorMode("manual")}
+                    onClick={() => {
+                      setSelectedPhotoNode(null);
+                      setEditorMode("manual");
+                    }}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-pink-500/15 hover:bg-pink-500/25 text-pink-400 border border-pink-500/30 text-xs font-bold transition-all shadow-sm cursor-pointer group"
                     title="Return to Section Content Editor"
                   >
@@ -4528,6 +4854,25 @@ export default function PreviewPage() {
               )}
 
               <div className="sb-right-content-body space-y-3 flex-1 overflow-y-auto p-4">
+                {selectedPhotoNode && (
+                  <div className="p-2.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-[11px] font-bold text-emerald-500 truncate">
+                        Selected from Canvas{selectedPhotoNode.alt ? `: ${selectedPhotoNode.alt}` : ""}
+                      </p>
+                      {selectedPhotoNode.src && (
+                        <p className="text-[10px] font-mono text-muted-foreground truncate">{selectedPhotoNode.src}</p>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedPhotoNode(null)}
+                      className="px-2 py-0.5 rounded-md border border-border bg-background text-[10px] font-semibold hover:bg-muted cursor-pointer shrink-0"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                )}
                 {loadingAssets && projectAssets.length === 0 ? (
                   <div className="flex items-center justify-center p-8 text-xs text-muted-foreground gap-2">
                     <RefreshCw className="w-4 h-4 animate-spin text-emerald-400" />
@@ -4567,17 +4912,33 @@ export default function PreviewPage() {
                     const imgLoadKey = `${asset.rel_path}|${resolvedPreviewSrc}`;
                     const isImgLoaded = loadedPreviewKeys.has(imgLoadKey);
                     const isLogoAsset = /logo/i.test(String(asset.role || asset.filename || ""));
+                    const isTargetMatch = Boolean(selectedPhotoNode && doesAssetMatchPhotoTarget(asset, selectedPhotoNode));
 
                     return (
                       <div
                         key={`${asset.rel_path}-${asset.found_in || ""}-${asset.element_id || idx}`}
                         className={cn(
                           "p-3 rounded-xl border transition-all space-y-2",
-                          needsUpload
+                          isTargetMatch
+                            ? "border-emerald-500 bg-emerald-500/10 ring-2 ring-emerald-500/35"
+                            : needsUpload
                             ? "border-dashed border-amber-500/60 bg-amber-500/5 hover:border-amber-500"
                             : "border-border/70 bg-card/50 hover:border-emerald-500/40"
                         )}
                       >
+                        {isTargetMatch && (
+                          <div className="flex items-center justify-between text-[10px] font-bold text-emerald-500">
+                            <span>Selected Image on Canvas</span>
+                            <button
+                              type="button"
+                              onClick={() => handleTriggerReplaceAsset(asset)}
+                              disabled={replacingAssetPath === asset.rel_path}
+                              className="underline cursor-pointer"
+                            >
+                              Choose file now
+                            </button>
+                          </div>
+                        )}
                         <div className="flex items-center gap-3">
                           {needsUpload ? (
                             <button
@@ -4742,7 +5103,10 @@ export default function PreviewPage() {
                   </div>
                   <button
                     type="button"
-                    onClick={() => setEditorMode("manual")}
+                    onClick={() => {
+                      setSelectedPhotoNode(null);
+                      setEditorMode("manual");
+                    }}
                     className="w-full py-2.5 px-3 rounded-xl border border-border bg-muted/40 hover:bg-muted/70 text-muted-foreground hover:text-foreground text-xs font-semibold flex items-center justify-center gap-1.5 transition-all cursor-pointer"
                   >
                     <ArrowLeft className="w-3.5 h-3.5" />
@@ -5162,6 +5526,7 @@ export default function PreviewPage() {
               </div>
             </div>
           )}
+          </div>
         </aside>
       </div>
 
@@ -6159,7 +6524,7 @@ function ThemeColorPicker({
               </span>
             </div>
             <div className="flex items-center justify-between text-[10px] font-mono text-muted-foreground">
-              <span>{format === "HEX" ? "#4F46E5" : format === "RGB" ? "rgb(79, 70, 229)" : "hsl(231, 58%, 55%)"}</span>
+              <span>{format === "HEX" ? "#FF6B2B" : format === "RGB" ? "rgb(255, 107, 43)" : "hsl(18, 100%, 58%)"}</span>
               {isPrimaryActive && <Check className="w-3.5 h-3.5 text-[#f94406] flex-shrink-0" />}
             </div>
           </button>
@@ -6269,7 +6634,7 @@ function ThemeColorPicker({
               value={localInput}
               onChange={handleInputChange}
               onBlur={handleInputBlur}
-              placeholder={format === "HEX" ? "#4F46E5" : format === "RGB" ? "rgb(79, 70, 229)" : "hsl(231, 58%, 55%)"}
+              placeholder={format === "HEX" ? "#FF6B2B" : format === "RGB" ? "rgb(255, 107, 43)" : "hsl(18, 100%, 58%)"}
               className="sb-control-input text-xs font-mono w-full pr-8"
             />
             <button
@@ -6403,7 +6768,7 @@ function InlineColorPicker({
       </button>
 
       {isOpen && (
-        <div className="absolute right-0 top-full mt-1.5 z-50 w-60 p-2.5 rounded-xl border border-border bg-card shadow-2xl backdrop-blur-md space-y-2 text-left">
+        <div className="absolute right-0 top-full mt-1.5 z-50 w-60 max-w-[calc(100vw-2rem)] p-2.5 rounded-xl border border-border bg-card shadow-2xl backdrop-blur-md space-y-2 text-left">
           <div className="flex items-center justify-between pb-1 border-b border-border/40">
             <span className="text-[10px] font-bold text-foreground uppercase tracking-wider">{label}</span>
             {isCustom && (
@@ -6484,7 +6849,7 @@ function FieldLabelWithColor({
   extraAction = null
 }) {
   return (
-    <div className="flex items-center justify-between mb-1 gap-1.5">
+    <div className="flex flex-wrap items-center justify-between mb-1 gap-1.5">
       <label className="sb-control-label mb-0 flex items-center gap-1.5 min-w-0 truncate">
         {Icon && <Icon className="w-3 h-3 text-pink-400 shrink-0" />}
         <span className="truncate">{label}</span>
@@ -7060,6 +7425,15 @@ function renderFriendlyFields(sectionId, props, onChange, templateId = null, onA
   if (isFormSection) {
     return (
       <div className="space-y-3.5">
+        <div className="flex items-center justify-between p-2.5 rounded-lg border border-border/60 bg-muted/30">
+          <span className="text-[11px] font-bold text-foreground">Section Background</span>
+          <InlineColorPicker
+            value={props.sectionBgColor}
+            onChange={(c) => onChange("sectionBgColor", c)}
+            label="Contact Section Background Color"
+            placeholder="BG"
+          />
+        </div>
         <div>
           <FieldLabelWithColor
             label="Form Headline"
