@@ -127,6 +127,64 @@ def test_position_drag_offsets_validate_and_reset_cleanly():
         )
 
 
+def test_nested_wrapper_folder_alias_resolution_and_layout_css_path():
+    from app.services.editor_nodes import apply_node_style_to_files
+
+    files = {
+        "GrowMark/index.html": '<html><head></head><body><section><img src="img/hero.jpg" alt="Hero" /><h1>Grow Business</h1></section></body></html>'
+    }
+    # Simulate serve_live_preview flattening GrowMark/ -> index.html when stamping node_id
+    flattened_img = next(n for n in source_nodes(files["GrowMark/index.html"], "index.html") if n["tag"] == "img")
+    changed, props = apply_node_style_to_files(
+        files,
+        "GrowMark/index.html",
+        {
+            "file": "index.html",
+            "raw_file": "index.html",
+            "node_id": flattened_img["id"],
+            "operation": "style",
+            "styles": {"position": "relative", "left": "24px", "top": "12px"},
+        },
+    )
+    assert props == {"position": "relative", "left": "24px", "top": "12px"}
+    assert "GrowMark/assets/css/studio-layout.css" in changed
+    assert 'href="assets/css/studio-layout.css"' in changed["GrowMark/index.html"]
+    assert "../assets/css/studio-layout.css" not in changed["GrowMark/index.html"]
+
+    # Subsequent text/delete edit using same flattened id works cleanly
+    flattened_h1 = next(n for n in source_nodes(files["GrowMark/index.html"], "index.html") if n["tag"] == "h1")
+    edited_html = apply_node_edit(files["GrowMark/index.html"], "GrowMark/index.html", {"file": "index.html", "raw_file": "index.html", "node_id": flattened_h1["id"], "value": "Updated Grow"})
+    assert "Updated Grow" in edited_html
+
+
+def test_per_element_and_box_colors_and_reset_in_studio_layout():
+    from app.services.editor_nodes import apply_node_style_to_files
+
+    files = {"index.html": '<html><head></head><body><section><div class="hub-card"><span>GLOBAL</span></div></section></body></html>'}
+    span = next(n for n in source_nodes(files["index.html"], "index.html") if n["tag"] == "span")
+    box = next(n for n in source_nodes(files["index.html"], "index.html") if n["tag"] == "div")
+    c1, props1 = apply_node_style_to_files(
+        files,
+        "index.html",
+        {"node_id": span["id"], "operation": "style", "styles": {"color": "#f8fafc"}},
+    )
+    assert props1 == {"color": "#f8fafc"}
+    c2, props2 = apply_node_style_to_files(
+        {**files, **c1},
+        "index.html",
+        {"node_id": box["id"], "operation": "style", "styles": {"backgroundColor": "#1e293b", "borderColor": "#6366f1"}},
+    )
+    assert props2["background-color"] == "#1e293b"
+    assert props2["background-image"] == "none"
+    assert props2["border-color"] == "#6366f1"
+    css = c2["assets/css/studio-layout.css"]
+    assert css.count("color: #f8fafc;") == 1
+    assert "background-color: #1e293b; background-image: none; border-color: #6366f1;" in css
+
+    with pytest.raises(ValueError, match="Unsafe CSS|Invalid"):
+        apply_node_style_to_files(files, "index.html", {"node_id": span["id"], "operation": "style", "styles": {"color": "red;background:url(x)"}})
+
+
 def test_reorder_siblings_up_down_and_drag_drop_for_html_and_jsx():
     html_src = "<section><p>First</p><p>Second</p><p>Third</p></section>"
     ps = [n for n in source_nodes(html_src, "index.html") if n["tag"] == "p"]

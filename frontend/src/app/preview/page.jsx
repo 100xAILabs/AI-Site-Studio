@@ -690,24 +690,23 @@ export default function PreviewPage() {
     return userOrders.some(
       (ord) =>
         ord.status === "completed" &&
+        Number(ord.total ?? ord.amount ?? 0) > 0 &&
         ord.items?.some((item) => targetIds.includes(String(item.template_id)))
     );
   }, [templateData, userOrders]);
 
-  const isUserExtreme = ["extreme", "agency", "enterprise"].includes((user?.subscription_tier || "free").toLowerCase());
-  const isUserPro = Boolean(user?.is_pro_subscriber || ["pro", "creator_pro"].includes((user?.subscription_tier || "free").toLowerCase()));
+  const userSubTier = (user?.subscription_tier || "free").toLowerCase();
+  const isSubActive = !user?.subscription_expires_at || new Date(user.subscription_expires_at) > new Date();
+  const isUserExtreme = isSubActive && ["extreme", "agency", "enterprise"].includes(userSubTier);
+  const isUserPro = Boolean(user?.is_pro_subscriber || (isSubActive && ["pro", "creator_pro"].includes(userSubTier)));
   const isUserAdmin = user?.role === "admin" || user?.role === "super_admin";
-  const isUserOwner = Boolean(user?.id && templateData?.seller_id && user.id === templateData.seller_id);
+  const isPaidOrder = Boolean(hasPurchased && !templateData?.is_free && Number(templateData?.price || 0) > 0);
 
   const hasEditorAccess = Boolean(
     isUserAdmin ||
-    isUserOwner ||
     isUserExtreme ||
     isUserPro ||
-    hasPurchased ||
-    templateData?.is_free ||
-    templateData?.template_origin === "custom_draft" ||
-    (templateData?.status === "draft" && templateData?.seller_id === user?.id)
+    isPaidOrder
   );
 
   // 2 Top Mode Buttons State: "manual" | "ai"
@@ -1336,8 +1335,24 @@ export default function PreviewPage() {
         if (data) {
           setTemplateData(data);
 
-          // If the template is already an owned custom draft, bind directly to it;
-          // otherwise immediately copy it into a new isolated template and switch the editor URL to it.
+          const forkSubTier = (user?.subscription_tier || "free").toLowerCase();
+          const forkSubActive = !user?.subscription_expires_at || new Date(user.subscription_expires_at) > new Date();
+          const forkPaidPlan = Boolean(
+            user?.role === "admin" ||
+            user?.role === "super_admin" ||
+            user?.is_pro_subscriber ||
+            (forkSubActive && ["pro", "creator_pro", "extreme", "agency", "enterprise"].includes(forkSubTier))
+          );
+          const dataIds = [String(data.id), ...(data.forked_from_template_id ? [String(data.forked_from_template_id)] : [])];
+          const forkPaidOrder = Boolean(
+            !data.is_free &&
+            Number(data.price || 0) > 0 &&
+            (data.is_purchased || userOrders.some((ord) => ord.status === "completed" && Number(ord.total ?? ord.amount ?? 0) > 0 && ord.items?.some((item) => dataIds.includes(String(item.template_id)))))
+          );
+          const canForkAndEdit = Boolean(isSignedIn && (forkPaidPlan || forkPaidOrder));
+
+          // If the user holds editor rights and the template is already an owned custom draft, bind directly;
+          // otherwise fork into a private isolated draft only when the user actually has Preview Editor access.
           const isOwnedEditableDraft =
             data.status === "draft" &&
             data.template_origin !== "studio" &&
@@ -1345,7 +1360,7 @@ export default function PreviewPage() {
             data.seller_id === user.id;
           if (isOwnedEditableDraft) {
             setCustomDraftId(data.id);
-          } else if (isSignedIn && (!customDraftId || customDraftId === activeTemplateId) && autoForkedRootRef.current !== activeTemplateId) {
+          } else if (canForkAndEdit && (!customDraftId || customDraftId === activeTemplateId) && autoForkedRootRef.current !== activeTemplateId) {
             autoForkedRootRef.current = activeTemplateId;
             api.post(`/preview/live/${activeTemplateId}/fork-draft?fresh=1`, {}, effectiveToken).then((fRes) => {
               const dId = fRes?.draft_id || fRes?.data?.draft_id;
@@ -1964,7 +1979,39 @@ export default function PreviewPage() {
       editHistoryRef.current = nextStack;
       setUndoStepCount(nextStack.length);
 
-      const { sectionId, sectionName, prevProps, kind, sectionObj, sectionIndex, persisted } = lastEntry;
+      const { sectionId, sectionName, prevProps, kind, sectionObj, sectionIndex, persisted, templateId: stepTemplateId } = lastEntry;
+      if (kind === "backend_revision") {
+        const undoTargetId = stepTemplateId || savedDraftIdRef.current || customDraftId || effectiveTemplateId;
+        if (undoTargetId && undoTargetId !== "default" && isSignedIn) {
+          try {
+            const effectiveToken = authToken || useAuthStore.getState()?.token;
+            const undoRes = await api.post(`/preview/live/${undoTargetId}/undo-revision`, {}, effectiveToken);
+            if (undoRes?.status === "success") {
+              const pageQuery = activePage ? `?page=${encodeURIComponent(activePage)}` : "";
+              const extRes = await api.get(`/preview/live/${undoTargetId}/extracted-data${pageQuery}`, effectiveToken).catch(() => null);
+              if (extRes?.status === "success" && extRes.sections) {
+                setSectionProps((prev) => ({ ...prev, ...extRes.sections }));
+                initialSectionPropsRef.current = { ...initialSectionPropsRef.current, ...extRes.sections };
+                if (Array.isArray(extRes.sections_list) && extRes.sections_list.length > 0) {
+                  setSections(extRes.sections_list.map((s) => ({
+                    ...s,
+                    icon: ICON_MAP[s.icon] || SECTION_ICONS[s.id] || Globe
+                  })));
+                }
+              }
+              setIframeKey((prev) => prev + 1);
+              setNotice(`↩ Stepped back 1 edit (${sectionName || "canvas change"} — ${nextStack.length} left).`);
+              setTimeout(() => setNotice(""), 3500);
+              return;
+            }
+          } catch (err) {
+            console.warn("Undo canvas revision error:", err);
+          }
+        }
+        setNotice("Could not step back the last canvas edit.");
+        setTimeout(() => setNotice(""), 3000);
+        return;
+      }
       if (kind === "delete_section" && sectionObj) {
         if (persisted) {
           // Deletion already reached the saved draft archive — roll back one server revision to restore the real HTML.
@@ -2092,24 +2139,9 @@ export default function PreviewPage() {
       }
     }
 
-    // 3. Fallback: reset current section to initial loaded values
-    const resetValue = initialSectionPropsRef.current?.[currentSection?.id]
-      || defaultSectionPropsRef.current?.[currentSection?.id];
-    if (!resetValue) {
-      setNotice(`No earlier edit is available for ${currentSection?.name || "this section"}.`);
-      setTimeout(() => setNotice(""), 3000);
-      return;
-    }
-    setSectionProps((prev) => ({ ...prev, [currentSection.id]: { ...resetValue } }));
-    Object.entries(resetValue).forEach(([k, v]) => {
-      dispatchLiveContentUpdate(currentSection.id, k, v);
-    });
-    if (resetValue.themeColor) {
-      dispatchLiveIframeColor(resetValue.themeColor);
-    }
-    setIframeKey((prev) => prev + 1);
-    setNotice(`Already at initial "${currentSection?.name || "Section"}" values.`);
-    setTimeout(() => setNotice(""), 3000);
+    // 3. Do NOT perform a destructive full section reset on 1-step Undo.
+    setNotice("Already at earliest saved edit — nothing more to undo (use Revoke to revert all).");
+    setTimeout(() => setNotice(""), 3500);
   };
 
   const handleCopyCode = () => {
@@ -3036,8 +3068,8 @@ export default function PreviewPage() {
     );
   }
 
-  // 🔒 Lock Check: If signed in, but user has not bought the template and has no Extreme/Pro plan
-  if (isSignedIn && templateData && !hasEditorAccess) {
+  // 🔒 Lock Check: If signed in, block Free-plan users unless they hold Pro/Extreme/Admin or purchased this paid template
+  if (isSignedIn && !hasEditorAccess && (templateData || !loadingTemplate)) {
     return (
       <div className="sb-auth-lock-overlay">
         <div className="sb-auth-lock-card">
@@ -3048,51 +3080,55 @@ export default function PreviewPage() {
             🔒 Studio Editor Locked
           </div>
           <h2 className="sb-auth-lock-title">
-            Purchase Required to Edit
+            {!templateData || templateData.is_free || templateData.seller_id === user?.id || Number(templateData.price || 0) <= 0
+              ? "Upgrade Plan to Use Preview Editor"
+              : "Purchase or Upgrade to Edit"}
           </h2>
           <p className="sb-auth-lock-desc">
-            Full source code editing, AI copywriting, and asset customization unlock when you purchase this template or subscribe to an Extreme membership.
+            The Preview Editor is not available on the Free plan. Upgrade to Pro or Extreme (or purchase a commercial template license) to customize websites, colors, layout, and assets.
           </p>
 
           <div className="sb-auth-lock-info-box">
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "6px" }}>
-              <span style={{ fontWeight: 700, color: "#fff", fontSize: "14px" }}>{templateData.title}</span>
+              <span style={{ fontWeight: 700, color: "#fff", fontSize: "14px" }}>{templateData?.title || "Studio Preview Editor"}</span>
               <span style={{ fontWeight: 800, color: "#f94406", fontSize: "15px" }}>
-                {templateData.is_free ? "FREE" : formatPrice(templateData.price || 49, "USD")}
+                {!templateData || templateData.is_free || Number(templateData.price || 0) <= 0 ? "PRO / EXTREME" : formatPrice(templateData.price || 49, "USD")}
               </span>
             </div>
             <div style={{ fontSize: "11px", color: "#94a3b8", lineHeight: 1.5 }}>
-              ✓ Full Source Code (ZIP) • ✓ Lifetime License • ✓ Unlimited Personalizer
+              ✓ Full Visual &amp; Code Editor • ✓ Typography, Layout &amp; Drag Tools • ✓ Live Asset Customizer
             </div>
           </div>
 
           <div className="sb-auth-lock-actions">
-            <button
-              type="button"
-              onClick={() => {
-                if (addToCart) {
-                  addToCart({
-                    id: templateData.id,
-                    title: templateData.title,
-                    price: templateData.price || 49,
-                    thumbnail_url: templateData.thumbnail_url,
-                    category: templateData.category,
-                  });
-                }
-                navigate("/checkout");
-              }}
-              className="sb-auth-lock-btn-primary"
-            >
-              <Zap className="w-4 h-4 fill-current" />
-              Buy Template to Unlock ({formatPrice(templateData.price || 49, "USD")})
-            </button>
+            {templateData && !templateData.is_free && Number(templateData.price || 0) > 0 && templateData.seller_id !== user?.id && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (addToCart) {
+                    addToCart({
+                      id: templateData.id,
+                      title: templateData.title,
+                      price: templateData.price || 49,
+                      thumbnail_url: templateData.thumbnail_url,
+                      category: templateData.category,
+                    });
+                  }
+                  navigate("/checkout");
+                }}
+                className="sb-auth-lock-btn-primary"
+              >
+                <Zap className="w-4 h-4 fill-current" />
+                Buy Template to Unlock ({formatPrice(templateData.price || 49, "USD")})
+              </button>
+            )}
             <button
               type="button"
               onClick={() => navigate("/pricing")}
-              className="sb-auth-lock-btn-secondary"
+              className={templateData && !templateData.is_free && Number(templateData.price || 0) > 0 && templateData.seller_id !== user?.id ? "sb-auth-lock-btn-secondary" : "sb-auth-lock-btn-primary"}
             >
               <Sparkles className="w-4 h-4 text-amber-400" />
-              Upgrade to Extreme (All Templates + AI Tools)
+              Upgrade to Pro or Extreme Plan
             </button>
             {templateData?.slug && (
               <a
@@ -3884,10 +3920,10 @@ export default function PreviewPage() {
                 type="button"
                 onClick={handleResetSection}
                 className="sb-ghost-btn text-xs py-1"
-                title="Go back to previous edit (Undo)"
+                title="Go back 1 step to your previous edit (Undo)"
               >
                 <RotateCcw className="w-3 h-3" />
-                <span>Reset{undoStepCount > 0 ? ` (${undoStepCount})` : ""}</span>
+                <span>Undo{undoStepCount > 0 ? ` (${undoStepCount})` : ""}</span>
               </button>
 
               {/* Desktop Right Sidebar Collapse Button */}
@@ -4219,9 +4255,26 @@ export default function PreviewPage() {
                   initialTokens={designTokens}
                   diagnostics={previewDiagnostics}
                   buildVerified={buildVerified}
+                  undoStepCount={undoStepCount}
+                  onUndo={handleResetSection}
                   onSaved={async (result, opts = {}) => {
                     const nextId = result?.template_id || customDraftId || activeTemplateId;
-                    if (result?.template_id) setCustomDraftId(result.template_id);
+                    if (result?.template_id) {
+                      setCustomDraftId(result.template_id);
+                      savedDraftIdRef.current = result.template_id;
+                    }
+                    if (result?.saved_changes && !opts?.fromUndo) {
+                      editHistoryRef.current = [
+                        ...editHistoryRef.current.slice(-49),
+                        {
+                          kind: "backend_revision",
+                          templateId: nextId,
+                          sectionId: currentSection?.id,
+                          sectionName: opts?.label || currentSection?.name || "Canvas edit",
+                        },
+                      ];
+                      setUndoStepCount(editHistoryRef.current.length);
+                    }
                     if (result?.tokens) setDesignTokens(result.tokens);
                     if (Array.isArray(result?.diagnostics)) setPreviewDiagnostics(result.diagnostics);
                     setBuildVerified(Boolean(result?.build_verified));

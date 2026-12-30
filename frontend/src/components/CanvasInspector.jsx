@@ -58,7 +58,9 @@ export default function CanvasInspector({
   initialTokens = null,
   diagnostics = [],
   buildVerified = false,
+  undoStepCount = 0,
   onSaved,
+  onUndo,
   onSelectSection,
   onOpenPhotos,
   onDebug,
@@ -143,15 +145,30 @@ export default function CanvasInspector({
   }
 
   async function undoLastChange() {
-    if (!templateId || templateId === "default" || savingRef.current || undoing) return;
+    if (savingRef.current || undoing) return;
+    if (onUndo) {
+      setUndoing(true);
+      setError("");
+      try {
+        await onUndo();
+        setNode(null);
+        setSavedLabel("1 step undone");
+      } catch (err) {
+        setError(err?.message || "Could not undo the last change.");
+      } finally {
+        setUndoing(false);
+      }
+      return;
+    }
+    if (!templateId || templateId === "default") return;
     setUndoing(true);
     setError("");
     try {
       const res = await api.post(`/preview/live/${templateId}/undo-revision`, {}, token);
       if (res?.status === "success") {
         setNode(null);
-        setSavedLabel("Restored");
-        onSaved?.({ template_id: templateId, saved_changes: true, build_verified: false }, { keepIframe: false });
+        setSavedLabel("Restored 1 step");
+        onSaved?.({ template_id: templateId, saved_changes: true, build_verified: false }, { keepIframe: false, fromUndo: true });
       } else {
         setSavedLabel("At earliest version");
       }
@@ -230,6 +247,13 @@ export default function CanvasInspector({
     };
   }, [enabled, templateId, token, breakpoint]);
 
+  const colorTimerRef = useRef(null);
+  const dirtyColorKeysRef = useRef(new Set());
+  const lastCommittedColorRef = useRef({});
+  const themeTimerRef = useRef(null);
+  const dirtyThemeRef = useRef(false);
+  const lastCommittedThemeRef = useRef({});
+
   const previewStyle = (patch) => {
     if (!node) return;
     setStylesDraft((prev) => ({ ...prev, ...patch }));
@@ -238,21 +262,77 @@ export default function CanvasInspector({
 
   const commitStyle = (patch) => {
     if (!node) return;
+    if (colorTimerRef.current) {
+      clearTimeout(colorTimerRef.current);
+      colorTimerRef.current = null;
+    }
     setStylesDraft((prev) => ({ ...prev, ...patch }));
     post({ type: "STUDIO_NODE_STYLE", node_id: node.node_id, file: node.file, breakpoint, styles: patch });
     save(node, "style", undefined, { styles: patch, breakpoint });
   };
 
-  async function saveTheme(value) {
+  const flushStyleColorCommit = (key, value) => {
+    if (!node) return;
+    const cacheKey = `${node.node_id}:${breakpoint}:${key}`;
+    if (!dirtyColorKeysRef.current.has(cacheKey)) return;
+    if (colorTimerRef.current) {
+      clearTimeout(colorTimerRef.current);
+      colorTimerRef.current = null;
+    }
+    dirtyColorKeysRef.current.delete(cacheKey);
+    if (lastCommittedColorRef.current[cacheKey] === value) return;
+    lastCommittedColorRef.current[cacheKey] = value;
+    save(node, "style", undefined, { styles: { [key]: value }, breakpoint });
+  };
+
+  const scheduleStyleColorCommit = (key, value) => {
+    if (!node) return;
+    const patch = { [key]: value };
+    previewStyle(patch);
+    const cacheKey = `${node.node_id}:${breakpoint}:${key}`;
+    dirtyColorKeysRef.current.add(cacheKey);
+    if (colorTimerRef.current) clearTimeout(colorTimerRef.current);
+    const targetNode = node;
+    const targetBp = breakpoint;
+    colorTimerRef.current = setTimeout(() => {
+      colorTimerRef.current = null;
+      dirtyColorKeysRef.current.delete(cacheKey);
+      if (lastCommittedColorRef.current[cacheKey] === value) return;
+      lastCommittedColorRef.current[cacheKey] = value;
+      save(targetNode, "style", undefined, { styles: { [key]: value }, breakpoint: targetBp });
+    }, 350);
+  };
+
+  function previewAndCommitTheme(value, flush = false) {
+    if (flush && !dirtyThemeRef.current) return;
     setTokensMap((prev) => ({ ...prev, [role]: value }));
     setError("");
     post({ type: "STUDIO_THEME_TOKENS", tokens: { [role]: value } });
-    try {
-      const result = await api.post(`/preview/live/${templateId}/apply-theme-color`, { tokens: { [role]: value } }, token);
-      if (result?.tokens) setTokensMap((prev) => ({ ...prev, ...result.tokens }));
-      if (result.saved_changes) onSaved?.(result);
-    } catch (err) {
-      setError(err?.message || "Theme update failed.");
+    dirtyThemeRef.current = !flush;
+    if (themeTimerRef.current) {
+      clearTimeout(themeTimerRef.current);
+      themeTimerRef.current = null;
+    }
+    const targetRole = role;
+    const runThemeSave = async () => {
+      dirtyThemeRef.current = false;
+      if (lastCommittedThemeRef.current[targetRole] === value) return;
+      lastCommittedThemeRef.current[targetRole] = value;
+      try {
+        const result = await api.post(`/preview/live/${templateId}/apply-theme-color`, { tokens: { [targetRole]: value } }, token);
+        if (result?.tokens) setTokensMap((prev) => ({ ...prev, ...result.tokens }));
+        if (result.saved_changes) onSaved?.(result, { keepIframe: true, label: "Theme color" });
+      } catch (err) {
+        setError(err?.message || "Theme update failed.");
+      }
+    };
+    if (flush) {
+      runThemeSave();
+    } else {
+      themeTimerRef.current = setTimeout(() => {
+        themeTimerRef.current = null;
+        runThemeSave();
+      }, 350);
     }
   }
 
@@ -275,10 +355,10 @@ export default function CanvasInspector({
             type="button"
             disabled={saving || undoing || !templateId || templateId === "default"}
             onClick={undoLastChange}
-            title="Undo last canvas edit or delete (Ctrl+Z)"
+            title="Step back 1 edit (Undo)"
             className="px-2 py-0.5 rounded border border-border bg-background text-[11px] font-semibold hover:bg-muted cursor-pointer disabled:opacity-40"
           >
-            {undoing ? "Undoing…" : "↩ Undo"}
+            {undoing ? "Undoing…" : `↩ Undo${undoStepCount > 0 ? ` (${undoStepCount})` : ""}`}
           </button>
         </div>
       </div>
@@ -297,6 +377,89 @@ export default function CanvasInspector({
                 {node.section_id}
               </span>
             )}
+          </div>
+
+          {/* Selected Element / Box Specific Colors */}
+          <div className="space-y-2 rounded-md border border-indigo-500/25 bg-background/70 p-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] font-bold uppercase text-indigo-400">Selected Element &amp; Box Colors</span>
+              {(stylesDraft.color || stylesDraft.backgroundColor || stylesDraft.borderColor) && (
+                <button
+                  type="button"
+                  onClick={() => commitStyle({ color: "", backgroundColor: "", borderColor: "" })}
+                  className="text-[10px] text-muted-foreground hover:text-foreground underline cursor-pointer"
+                >
+                  Reset colors
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-3 gap-1.5">
+              <label className="block text-[11px]">
+                <span className="block text-muted-foreground mb-1">Text Color</span>
+                <div className="flex items-center gap-1 rounded border border-border bg-background px-1.5 py-1">
+                  <input
+                    aria-label="Selected text color"
+                    type="color"
+                    value={/^#[0-9a-f]{6}$/i.test(stylesDraft.color || "") ? stylesDraft.color : "#ffffff"}
+                    onChange={(e) => scheduleStyleColorCommit("color", e.target.value)}
+                    onBlur={(e) => flushStyleColorCommit("color", e.target.value)}
+                    className="h-5 w-6 rounded border-0 bg-transparent p-0 cursor-pointer"
+                  />
+                  <span className="text-[10px] font-mono truncate">{stylesDraft.color || "auto"}</span>
+                </div>
+              </label>
+              <label className="block text-[11px]">
+                <span className="block text-muted-foreground mb-1">Box Fill</span>
+                <div className="flex items-center gap-1 rounded border border-border bg-background px-1.5 py-1">
+                  <input
+                    aria-label="Selected background color"
+                    type="color"
+                    value={/^#[0-9a-f]{6}$/i.test(stylesDraft.backgroundColor || "") ? stylesDraft.backgroundColor : "#1e293b"}
+                    onChange={(e) => scheduleStyleColorCommit("backgroundColor", e.target.value)}
+                    onBlur={(e) => flushStyleColorCommit("backgroundColor", e.target.value)}
+                    className="h-5 w-6 rounded border-0 bg-transparent p-0 cursor-pointer"
+                  />
+                  <span className="text-[10px] font-mono truncate">{stylesDraft.backgroundColor || "auto"}</span>
+                </div>
+              </label>
+              <label className="block text-[11px]">
+                <span className="block text-muted-foreground mb-1">Border</span>
+                <div className="flex items-center gap-1 rounded border border-border bg-background px-1.5 py-1">
+                  <input
+                    aria-label="Selected border color"
+                    type="color"
+                    value={/^#[0-9a-f]{6}$/i.test(stylesDraft.borderColor || "") ? stylesDraft.borderColor : "#4f46e5"}
+                    onChange={(e) => scheduleStyleColorCommit("borderColor", e.target.value)}
+                    onBlur={(e) => flushStyleColorCommit("borderColor", e.target.value)}
+                    className="h-5 w-6 rounded border-0 bg-transparent p-0 cursor-pointer"
+                  />
+                  <span className="text-[10px] font-mono truncate">{stylesDraft.borderColor || "auto"}</span>
+                </div>
+              </label>
+            </div>
+            <div className="flex flex-wrap gap-1">
+              <button
+                type="button"
+                onClick={() => commitStyle({ backgroundColor: "transparent" })}
+                className="px-1.5 py-0.5 rounded border border-border bg-background text-[10px] hover:bg-muted cursor-pointer"
+              >
+                Transparent Fill
+              </button>
+              <button
+                type="button"
+                onClick={() => commitStyle({ color: "" })}
+                className="px-1.5 py-0.5 rounded border border-border bg-background text-[10px] hover:bg-muted cursor-pointer"
+              >
+                Default Text
+              </button>
+              <button
+                type="button"
+                onClick={() => commitStyle({ backgroundColor: "" })}
+                className="px-1.5 py-0.5 rounded border border-border bg-background text-[10px] hover:bg-muted cursor-pointer"
+              >
+                Default Fill
+              </button>
+            </div>
           </div>
 
           {/* Breakpoint + Arrange / Reorder Bar */}
@@ -623,7 +786,8 @@ export default function CanvasInspector({
             aria-label={`${ROLES[role]} color`}
             type="color"
             value={color}
-            onChange={(e) => saveTheme(e.target.value)}
+            onChange={(e) => previewAndCommitTheme(e.target.value, false)}
+            onBlur={(e) => previewAndCommitTheme(e.target.value, true)}
             className="h-8 w-12 rounded border border-border bg-background cursor-pointer"
           />
           <span className="text-xs font-mono text-muted-foreground">{color}</span>

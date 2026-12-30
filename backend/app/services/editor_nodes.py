@@ -135,6 +135,10 @@ _LAYOUT_CSS_HEADER = "/* Studio typography, alignment & resize rules */"
 _SAFE_LENGTH_RE = re.compile(r"^(?:auto|inherit|none|fit-content|\d+(?:\.\d+)?(?:px|rem|em|%|vw|vh))$", re.I)
 _SAFE_OFFSET_RE = re.compile(r"^(?:auto|0|-?\d+(?:\.\d+)?(?:px|rem|em|%))$", re.I)
 _SAFE_SPACING_RE = re.compile(r"^(?:auto|0|\d+(?:\.\d+)?(?:px|rem|em|%))(?:\s+(?:auto|0|\d+(?:\.\d+)?(?:px|rem|em|%))){0,3}$", re.I)
+_SAFE_COLOR_RE = re.compile(
+    r"^(?:#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})|rgba?\(\s*\d{1,3}%?\s*,\s*\d{1,3}%?\s*,\s*\d{1,3}%?\s*(?:,\s*(?:0|1|0?\.\d+)\s*)?\)|transparent|inherit|currentcolor)$",
+    re.I,
+)
 _ELEM_TYPES = ("element", "self_closing_tag", "jsx_element", "jsx_self_closing_element")
 _OPENING_TYPES = ("start_tag", "jsx_opening_element", "self_closing_tag")
 
@@ -176,20 +180,49 @@ def _build_node_tree(source: str, filename: str):
     return raw, id_by_ts, parent_by_ts
 
 
+def _alias_candidates(filename: str, raw_file: str | None = None) -> list[str]:
+    out: list[str] = []
+    for cand in (filename, raw_file, filename.split("/", 1)[1] if "/" in filename else None):
+        clean = str(cand or "").replace("\\", "/").lstrip("/")
+        if clean and clean not in out:
+            out.append(clean)
+    return out
+
+
+def _resolve_node_with_aliases(source: str, filename: str, node_id: str, raw_file: str | None = None) -> tuple[str, dict]:
+    for cand in _alias_candidates(filename, raw_file):
+        cand_src = normalize_nodes(source, cand)
+        matches = [n for n in source_nodes(cand_src, cand) if n["id"] == node_id]
+        if len(matches) == 1:
+            return cand_src, matches[0]
+    raise ValueError("The selected node is stale or ambiguous. Refresh the inspector and try again.")
+
+
 def _reorder_node(source: str, filename: str, edit: dict) -> str:
     """Safely reorder an HTML/JSX element relative to its direct sibling elements."""
-    raw, id_by_ts, parent_by_ts = _build_node_tree(source, filename)
+    raw_file = edit.get("raw_file") or edit.get("file")
     node_id = edit.get("node_id")
-    matches = [k for k, nid in id_by_ts.items() if nid == node_id]
+    raw = b""
+    id_by_ts: dict[tuple[int, int], str] = {}
+    parent_by_ts: dict[tuple[int, int], Any] = {}
+    matches: list[tuple[int, int]] = []
+    norm_source = source
+    for cand in _alias_candidates(filename, raw_file):
+        cand_src = normalize_nodes(source, cand)
+        raw, id_by_ts, parent_by_ts = _build_node_tree(cand_src, cand)
+        matches = [k for k, nid in id_by_ts.items() if nid == node_id]
+        if len(matches) == 1:
+            norm_source = cand_src
+            break
     if len(matches) != 1:
         raise ValueError("The selected node is stale or ambiguous. Refresh the inspector and try again.")
     target_key = matches[0]
     parent = parent_by_ts.get(target_key)
     if parent is None:
-        return source
+        return norm_source
     siblings = [c for c in parent.children if c.type in _ELEM_TYPES]
     if len(siblings) < 2:
-        return source
+        return norm_source
     sib_keys = [(c.start_byte, c.end_byte) for c in siblings]
     if target_key not in sib_keys:
         raise ValueError("Selected element cannot be moved out of its container.")
@@ -251,6 +284,7 @@ def validate_style_updates(styles: dict[str, Any]) -> dict[str, str]:
                 "text-align", "display", "flex-direction", "justify-content", "align-items",
                 "gap", "width", "max-width", "height", "padding", "margin",
                 "position", "left", "top", "z-index",
+                "color", "background-color", "background-image", "border-color",
             }:
                 out[css_key] = ""
             continue
@@ -323,16 +357,17 @@ def validate_style_updates(styles: dict[str, Any]) -> dict[str, str]:
             if not re.fullmatch(r"-?\d{1,2}", val) or not (-10 <= int(val) <= 50):
                 raise ValueError("Invalid z-index")
             out["z-index"] = str(int(val))
+        elif key in ("color", "backgroundColor", "borderColor"):
+            css_k = {"color": "color", "backgroundColor": "background-color", "borderColor": "border-color"}[key]
+            if not _SAFE_COLOR_RE.fullmatch(val):
+                raise ValueError(f"Invalid {css_k} value")
+            out[css_k] = val.lower()
     return out
 
 
-def ensure_node_style_anchor(source: str, filename: str, node_id: str) -> tuple[str, str, str]:
+def ensure_node_style_anchor(source: str, filename: str, node_id: str, raw_file: str | None = None) -> tuple[str, str, str]:
     """Attach a permanent export-safe class/attribute (`st-...`) to `node_id` and return (source, css_selector, anchor_id)."""
-    source = normalize_nodes(source, filename)
-    matches = [n for n in source_nodes(source, filename) if n["id"] == node_id]
-    if len(matches) != 1:
-        raise ValueError("The selected node is stale or ambiguous. Refresh the inspector and try again.")
-    n = matches[0]
+    source, n = _resolve_node_with_aliases(source, filename, node_id, raw_file=raw_file)
     anchor = "st-" + node_id.replace("sn-", "")[:10]
     css_selector = f".{anchor}"
     raw = source.encode("utf-8")
@@ -375,13 +410,27 @@ def apply_node_style_to_files(files: dict[str, str], filename: str, edit: dict) 
     if not updates:
         return {}, {}
 
-    updated_source, selector, anchor = ensure_node_style_anchor(files[filename], filename, edit.get("node_id", ""))
+    updated_source, selector, anchor = ensure_node_style_anchor(
+        files[filename],
+        filename,
+        edit.get("node_id", ""),
+        raw_file=edit.get("raw_file") or edit.get("file"),
+    )
     changed: dict[str, str] = {}
     if updated_source != files[filename]:
         changed[filename] = updated_source
 
     frontend = next((p.split("src/")[0] for p in files if "src/" in p and p.endswith((".jsx", ".tsx"))), None)
-    layout_path = frontend + "src/styles/studio-layout.css" if frontend is not None else "assets/css/studio-layout.css"
+    if frontend is not None:
+        layout_path = frontend + "src/styles/studio-layout.css"
+    else:
+        html_paths = [p for p in files if p.endswith((".html", ".htm")) and not p.startswith("partials/")]
+        root_html = next(
+            (p for p in sorted(html_paths, key=lambda s: (s.count("/"), len(s))) if posixpath.basename(p).lower() in ("index.html", "index.htm")),
+            min(html_paths, key=lambda s: (s.count("/"), len(s))) if html_paths else "",
+        )
+        site_prefix = posixpath.dirname(root_html)
+        layout_path = (f"{site_prefix}/" if site_prefix else "") + "assets/css/studio-layout.css"
     existing_css = files.get(layout_path, "")
 
     # Extract existing property declarations per (block_key)
@@ -408,11 +457,15 @@ def apply_node_style_to_files(files: dict[str, str], filename: str, edit: dict) 
             if k == "width":
                 cur_props.pop("max-width", None)
                 cur_props.pop("box-sizing", None)
+            elif k == "background-color":
+                cur_props.pop("background-image", None)
         else:
             cur_props[k] = v
             if k == "width" and v.endswith("px"):
                 cur_props.setdefault("max-width", "100%")
                 cur_props.setdefault("box-sizing", "border-box")
+            elif k == "background-color":
+                cur_props["background-image"] = "none"
     if cur_props:
         blocks[(anchor, bp)] = (f"html body {selector}", cur_props)
     else:
@@ -484,18 +537,15 @@ def apply_node_style_to_files(files: dict[str, str], filename: str, edit: dict) 
 def apply_node_edit(source: str, filename: str, edit: dict) -> str:
     """Reject ambiguous/stale IDs; never fall back to text replacement."""
     operation = edit.get("operation", "text")
+    raw_file = edit.get("raw_file") or edit.get("file")
     if operation == "reorder":
-        return _reorder_node(normalize_nodes(source, filename), filename, edit)
-    source = normalize_nodes(source, filename)
-    matches = [n for n in source_nodes(source, filename) if n["id"] == edit.get("node_id")]
-    if len(matches) != 1:
-        raise ValueError("The selected node is stale or ambiguous. Refresh the inspector and try again.")
-    n = matches[0]
+        return _reorder_node(source, filename, edit)
+    source, n = _resolve_node_with_aliases(source, filename, edit.get("node_id", ""), raw_file=raw_file)
     raw = source.encode()
     if operation == "delete":
         return (raw[:n["start"]] + raw[n["end"]:]).decode()
     if operation == "style":
-        updated_src, _, _ = ensure_node_style_anchor(source, filename, n["id"])
+        updated_src, _, _ = ensure_node_style_anchor(source, filename, n["id"], raw_file=raw_file)
         return updated_src
     value = str(edit.get("value", ""))
     if operation == "text":

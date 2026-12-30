@@ -114,13 +114,18 @@ def _sync_workspace(template, current, changes, removed, instruction, create_rev
         to_write = seed_map
     else:
         to_write = changes
+    is_flattened_root = (
+        any((preview / p).exists() for p in ("index.html", "index.htm"))
+        and any("/" in k and not (preview / k.split("/", 1)[0]).exists() for k in to_write)
+    )
     for name, data in to_write.items():
         if name.startswith(".studio_trash/"):
             continue
         target = _contained_path(preview, name)
         if "/" in name and target is not None and not target.exists():
             flattened = _contained_path(preview, name.split("/", 1)[1])
-            if flattened is not None and flattened.is_file():
+            prefix = name.split("/", 1)[0]
+            if flattened is not None and (flattened.is_file() or (is_flattened_root and not (preview / prefix).exists())):
                 target = flattened
         if target is None:
             raise ValueError("Unsafe preview cache path")
@@ -135,6 +140,10 @@ def _sync_workspace(template, current, changes, removed, instruction, create_rev
                 os.unlink(staged)
     for name in removed:
         target = _contained_path(preview, name)
+        if "/" in name and (target is None or not target.exists()):
+            flattened = _contained_path(preview, name.split("/", 1)[1])
+            if flattened is not None and flattened.is_file():
+                target = flattened
         if target and target.is_file():
             target.unlink()
 

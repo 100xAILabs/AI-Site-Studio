@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import Navbar from "@/components/layout/Navbar";
 import { useAppAuth } from "@/lib/auth";
+import { useAuthStore } from "@/store/authStore";
 import { api } from "@/lib/api";
 import { useStudioBuildStore } from "@/store/studioBuildStore";
 import { toast } from "sonner";
@@ -24,7 +25,15 @@ import "./Launch.css";
 function StudioLaunchPage() {
   const [searchParams] = useSearchParams();
   const { getToken } = useAppAuth();
+  const user = useAuthStore((s) => s.user);
   const buildStore = useStudioBuildStore();
+  const userTier = String(user?.subscription_tier || "free").toLowerCase();
+  const canUsePreviewEditor = Boolean(
+    user?.is_pro_subscriber ||
+    ["pro", "creator_pro", "extreme", "agency", "enterprise"].includes(userTier) ||
+    user?.role === "admin" ||
+    user?.role === "super_admin"
+  );
 
   const templateId = searchParams.get("template") || localStorage.getItem("last_studio_template_id") || "";
   const buildId = searchParams.get("build") || "";
@@ -242,9 +251,14 @@ function StudioLaunchPage() {
             </a>
 
             {/* 4. Edit in Live Canvas */}
-            <Link to={editorUrl} className="launch-btn-edit">
+            <Link to={canUsePreviewEditor ? editorUrl : "/pricing"} className="launch-btn-edit" title={canUsePreviewEditor ? "Open Preview Editor" : "Preview Editor requires a Pro or Extreme plan"}>
               <Edit3 size={16} style={{ color: "#c89666" }} />
               <span>Edit in Live Canvas</span>
+              {!canUsePreviewEditor && (
+                <span style={{ marginLeft: "6px", fontSize: "10px", fontWeight: 700, padding: "2px 6px", borderRadius: "999px", background: "rgba(249,68,6,0.12)", color: "#f94406" }}>
+                  Pro / Extreme
+                </span>
+              )}
             </Link>
           </div>
         </div>

@@ -112,10 +112,70 @@ async def _can_customize_template(db: AsyncSession, current_user: User, template
     return purchase.scalar_one_or_none() is not None
 
 
+_EDITOR_PAID_TIERS = frozenset({"pro", "creator_pro", "extreme", "agency", "enterprise"})
+
+
+async def _has_preview_editor_access(
+    db: AsyncSession,
+    current_user: Optional[User],
+    template: Optional[Template] = None,
+) -> bool:
+    """Block Free-tier users from using the Preview Editor unless they hold Pro/Extreme/Admin or a paid template order."""
+    if not current_user:
+        return False
+    role = str(getattr(getattr(current_user, "role", None), "value", getattr(current_user, "role", "")) or "").lower()
+    if role in ("admin", "super_admin") or getattr(current_user, "is_admin", False):
+        return True
+    if bool(getattr(current_user, "is_pro_subscriber", False) or getattr(current_user, "is_extreme_subscriber", False)):
+        return True
+    tier = str(getattr(current_user, "subscription_tier", "") or "free").strip().lower()
+    if tier in _EDITOR_PAID_TIERS:
+        expires_at = getattr(current_user, "subscription_expires_at", None)
+        if not expires_at:
+            return True
+        norm_exp = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
+        if datetime.now(timezone.utc) <= norm_exp:
+            return True
+    if template is not None:
+        root_template = template
+        if getattr(template, "forked_from_template_id", None) and not getattr(template, "is_studio_listing", False):
+            root_template = await db.get(Template, template.forked_from_template_id) or template
+        if not getattr(root_template, "is_free", False) and float(getattr(root_template, "price", 0) or 0) > 0:
+            paid_order = await db.execute(
+                select(Order.id)
+                .join(OrderItem, OrderItem.order_id == Order.id)
+                .where(
+                    Order.user_id == current_user.id,
+                    Order.status == OrderStatus.COMPLETED,
+                    Order.total > 0,
+                    OrderItem.template_id == root_template.id,
+                )
+                .limit(1)
+            )
+            if paid_order.scalar_one_or_none() is not None:
+                return True
+    return False
+
+
+async def _require_preview_editor_access(
+    db: AsyncSession,
+    current_user: Optional[User],
+    template: Optional[Template] = None,
+) -> None:
+    if not current_user:
+        raise HTTPException(status_code=401, detail="Sign in to access the Studio Preview Editor.")
+    if not await _has_preview_editor_access(db, current_user, template):
+        raise HTTPException(
+            status_code=403,
+            detail="Preview Editor is not available on the Free plan. Upgrade to Pro or Extreme (or purchase a commercial template license) to customize templates in the Preview Editor.",
+        )
+
+
 async def _editable_draft(db: AsyncSession, user: User, template: Template) -> Template:
     """Studio originals and published packages are read-only, including for their creator."""
     if not await _can_customize_template(db, user, template):
         raise HTTPException(status_code=404, detail="Template not found")
+    await _require_preview_editor_access(db, user, template)
     if (template.status == TemplateStatus.DRAFT and template.seller_id == user.id
             and template.template_origin != "studio"):
         await db.refresh(template, attribute_names=["download_assets"], with_for_update=True)
@@ -4184,6 +4244,7 @@ async def fork_live_preview_draft(
     template = await TemplateRepository(db).get_by_id_or_slug(template_id)
     if not template or not await _can_customize_template(db, current_user, template):
         raise HTTPException(status_code=404, detail="Template not found")
+    await _require_preview_editor_access(db, current_user, template)
     if fresh:
         from app.services.template_service import create_or_get_buyer_draft_copy
         draft = await create_or_get_buyer_draft_copy(db, current_user.id, template, force_new=True)
@@ -4739,14 +4800,17 @@ async def _edit_anchored_nodes(template_id, request, current_user, db):
             if not name or name not in files or not name.endswith((".html", ".htm", ".jsx", ".tsx")):
                 raise ValueError("The selected source file is unavailable")
             source = changes.get(name, files[name].decode("utf-8"))
+            resolved_edit = {**edit, "raw_file": raw_name}
             target_node = next((n for n in source_nodes(source, name) if n["id"] == edit.get("node_id")), None)
+            if target_node is None and raw_name and raw_name != name:
+                target_node = next((n for n in source_nodes(source, raw_name) if n["id"] == edit.get("node_id")), None)
             if edit.get("operation") == "style":
                 merged_view = {**text_files, **{k: v for k, v in changes.items() if isinstance(v, str)}}
-                style_changes, _ = apply_node_style_to_files(merged_view, name, edit)
+                style_changes, _ = apply_node_style_to_files(merged_view, name, resolved_edit)
                 changes.update(style_changes)
                 text_files.update(style_changes)
             else:
-                updated_src = apply_node_edit(source, name, edit)
+                updated_src = apply_node_edit(source, name, resolved_edit)
                 changes[name] = updated_src
                 text_files[name] = updated_src
             if name.endswith((".html", ".htm")) and target_node is not None:
@@ -6319,6 +6383,7 @@ async def revoke_live_preview_changes(
     else:
         if not is_admin and template.seller_id != current_user.id:
             raise HTTPException(status_code=403, detail="Not authorized to revoke changes for this template")
+    await _require_preview_editor_access(db, current_user, template)
 
     # If it is a published marketplace template, never purge the canonical project or alter database color_scheme
     is_published = template.status == TemplateStatus.PUBLISHED or template.template_origin == "studio"
@@ -6404,6 +6469,7 @@ async def undo_live_preview_revision(
     is_admin = getattr(current_user, "is_admin", False) or getattr(current_user, "role", None) in ("admin", "super_admin")
     if not is_admin and template.seller_id != current_user.id:
         raise HTTPException(status_code=403, detail="Not authorized to undo revisions for this template")
+    await _require_preview_editor_access(db, current_user, template)
 
     if template.status == TemplateStatus.PUBLISHED or template.template_origin == "studio":
         return {"status": "noop", "message": "Marketplace template cannot be modified directly.", "restored_revision": 0, "remaining_revisions": 0}
@@ -7514,6 +7580,7 @@ async def plan_live_preview_ai(
         raise HTTPException(status_code=404, detail="Template not found")
     if not await _can_customize_template(db, current_user, template):
         raise HTTPException(status_code=403, detail="Not authorized to edit this template")
+    await _require_preview_editor_access(db, current_user, template)
 
     available_credits = int(getattr(current_user, "ai_credits", 0) or 0)
     estimated_cost = calculate_ai_edit_token_credits(request.prompt)
@@ -7715,6 +7782,9 @@ async def edit_live_preview_ai(
     template = await template_repo.get_by_id(template_id)
     if not template:
         raise HTTPException(status_code=404, detail="Template not found")
+    if not await _can_customize_template(db, current_user, template):
+        raise HTTPException(status_code=404, detail="Template not found")
+    await _require_preview_editor_access(db, current_user, template)
 
     # Verify token balance upfront; deduct only after AI produces an applied edit
     from app.core.plans import calculate_ai_edit_token_credits
@@ -11566,7 +11636,7 @@ async def serve_live_preview(
         elif preview_slug_dir and os.path.exists(preview_slug_dir) and os.listdir(preview_slug_dir):
             preview_dir = preview_slug_dir
         else:
-            preview_dir = os.path.join(tempfile.gettempdir(), "ai_site_studio", "live_previews", str(template_id))
+            preview_dir = preview_id_dir
             os.makedirs(preview_dir, exist_ok=True)
         project_root = preview_dir
 
@@ -11661,10 +11731,12 @@ async def serve_live_preview(
                 package_json_path = detect_project_ui_package_json(preview_dir)
 
             # Auto-flatten single wrapper subfolder (e.g., port/index.html -> index.html)
+            flattened_prefix = ""
             if not package_json_path and os.path.exists(preview_dir):
                 subitems = [os.path.join(preview_dir, i) for i in os.listdir(preview_dir) if not i.startswith(".")]
                 if len(subitems) == 1 and os.path.isdir(subitems[0]):
                     inner_folder = subitems[0]
+                    flattened_prefix = os.path.basename(inner_folder).rstrip("/") + "/"
                     for sub_item in os.listdir(inner_folder):
                         src_p = os.path.join(inner_folder, sub_item)
                         dst_p = os.path.join(preview_dir, sub_item)
@@ -11673,6 +11745,35 @@ async def serve_live_preview(
                         os.rmdir(inner_folder)
                     except Exception:
                         pass
+
+            # Re-apply incremental DB draft edits if preview_dir was freshly extracted
+            if need_extract and (download_assets.get("_draft_files") or download_assets.get("_draft_deleted")):
+                try:
+                    from app.services.editor_drafts import read_files
+                    from app.core.local_project_manager import _contained_path
+                    draft_map = await read_files(db, template)
+                    preview_root_path = Path(preview_dir)
+                    is_flat_preview = any((preview_root_path / idx_n).exists() for idx_n in ("index.html", "index.htm"))
+                    for df_name, df_bytes in draft_map.items():
+                        if df_name.startswith(".studio_trash/"):
+                            continue
+                        rel_name = df_name
+                        if flattened_prefix and df_name.startswith(flattened_prefix):
+                            rel_name = df_name[len(flattened_prefix):]
+                        elif "/" in df_name and is_flat_preview and not (preview_root_path / df_name.split("/", 1)[0]).exists():
+                            rel_name = df_name.split("/", 1)[1]
+                        dest = _contained_path(preview_root_path, rel_name)
+                        if dest is not None:
+                            dest.parent.mkdir(parents=True, exist_ok=True)
+                            dest.write_bytes(df_bytes)
+                    for del_name in download_assets.get("_draft_deleted", []):
+                        rel_del = del_name[len(flattened_prefix):] if (flattened_prefix and del_name.startswith(flattened_prefix)) else del_name
+                        for cand_del in (del_name, rel_del, del_name.split("/", 1)[1] if "/" in del_name else del_name):
+                            d_path = _contained_path(preview_root_path, cand_del)
+                            if d_path is not None and d_path.is_file():
+                                d_path.unlink()
+                except Exception as e_overlay:
+                    logger.warning("Failed to overlay incremental draft files on preview_dir: %s", e_overlay)
 
             build_folders = ["dist", "out", "build", ".output"]
             serve_root = preview_dir

@@ -132,6 +132,9 @@ INSPECTOR_JS = r"""
         position: style.position || 'static',
         left: style.left === 'auto' ? '0px' : style.left,
         top: style.top === 'auto' ? '0px' : style.top,
+        color: toHex(style.color) || '',
+        backgroundColor: (style.backgroundColor === 'transparent' || style.backgroundColor === 'rgba(0, 0, 0, 0)') ? '' : toHex(style.backgroundColor),
+        borderColor: (style.borderColor === 'transparent' || style.borderColor === 'rgba(0, 0, 0, 0)') ? '' : toHex(style.borderColor),
         width: Math.round(element.getBoundingClientRect().width) + 'px',
         height: Math.round(element.getBoundingClientRect().height) + 'px',
         padding: style.padding,
@@ -237,7 +240,7 @@ INSPECTOR_JS = r"""
       actionBar = document.createElement('div');
       actionBar.dataset.studioOverlay = 'true';
       actionBar.style.cssText = 'position:absolute;top:-40px;left:0;display:flex;align-items:center;gap:4px;background:#4f46e5;color:#fff;font:600 11px/1 system-ui,sans-serif;padding:4px 7px;border-radius:7px;box-shadow:0 4px 14px rgba(0,0,0,0.32);pointer-events:auto;white-space:nowrap;user-select:none;touch-action:none;';
-      actionBar.innerHTML = '<span data-act="drag" title="Drag anywhere to move position" style="cursor:grab;padding:2px 6px;border-radius:4px;background:rgba(255,255,255,.16);user-select:none;touch-action:none;">✥ Drag</span><span data-act="swap" title="Drag to swap order with siblings" style="cursor:ns-resize;padding:2px 5px;border-radius:4px;background:rgba(255,255,255,.12);user-select:none;touch-action:none;">⇅ Swap</span><button type="button" data-act="parent" title="Select parent card / section" style="background:rgba(255,255,255,.14);color:#fff;border:none;border-radius:4px;padding:2px 5px;cursor:pointer;">↖</button><span data-act="label" style="opacity:.85;"></span><button type="button" data-act="font-down" title="Decrease Font Size" style="background:rgba(255,255,255,.16);color:#fff;border:none;border-radius:4px;padding:2px 5px;cursor:pointer;">A-</button><button type="button" data-act="font-up" title="Increase Font Size" style="background:rgba(255,255,255,.16);color:#fff;border:none;border-radius:4px;padding:2px 5px;cursor:pointer;">A+</button><button type="button" data-act="up" title="Move Up" style="background:rgba(255,255,255,.16);color:#fff;border:none;border-radius:4px;padding:2px 5px;cursor:pointer;">↑</button><button type="button" data-act="down" title="Move Down" style="background:rgba(255,255,255,.16);color:#fff;border:none;border-radius:4px;padding:2px 5px;cursor:pointer;">↓</button><button type="button" data-act="delete" title="Delete selected element (Del)" style="background:rgba(244,63,94,.28);color:#ffe4e6;border:none;border-radius:4px;padding:2px 6px;cursor:pointer;font-weight:700;">🗑</button>';
+      actionBar.innerHTML = '<span data-act="drag" title="Drag anywhere to move position" style="cursor:grab;padding:2px 6px;border-radius:4px;background:rgba(255,255,255,.16);user-select:none;touch-action:none;">✥ Drag</span><span data-act="swap" title="Drag to swap order with siblings" style="cursor:ns-resize;padding:2px 5px;border-radius:4px;background:rgba(255,255,255,.12);user-select:none;touch-action:none;">⇅ Swap</span><button type="button" data-act="parent" title="Select parent card / section" style="background:rgba(255,255,255,.14);color:#fff;border:none;border-radius:4px;padding:2px 5px;cursor:pointer;">↖</button><span data-act="label" style="opacity:.85;"></span><label data-act="color-wrap" title="Change text color of selected element" style="position:relative;display:inline-flex;align-items:center;gap:3px;background:rgba(255,255,255,.16);border-radius:4px;padding:2px 5px;cursor:pointer;"><span>A</span><span data-act="color-dot" style="width:9px;height:9px;border-radius:50%;border:1px solid #fff;background:#ffffff;"></span><input type="color" data-act="color" style="position:absolute;inset:0;opacity:0;width:100%;height:100%;cursor:pointer;border:0;padding:0;" /></label><label data-act="bg-wrap" title="Change background color of selected element or box" style="position:relative;display:inline-flex;align-items:center;gap:3px;background:rgba(255,255,255,.16);border-radius:4px;padding:2px 5px;cursor:pointer;"><span>Fill</span><span data-act="bg-dot" style="width:9px;height:9px;border-radius:2px;border:1px solid #fff;background:transparent;"></span><input type="color" data-act="bg-color" style="position:absolute;inset:0;opacity:0;width:100%;height:100%;cursor:pointer;border:0;padding:0;" /></label><button type="button" data-act="font-down" title="Decrease Font Size" style="background:rgba(255,255,255,.16);color:#fff;border:none;border-radius:4px;padding:2px 5px;cursor:pointer;">A-</button><button type="button" data-act="font-up" title="Increase Font Size" style="background:rgba(255,255,255,.16);color:#fff;border:none;border-radius:4px;padding:2px 5px;cursor:pointer;">A+</button><button type="button" data-act="up" title="Move Up" style="background:rgba(255,255,255,.16);color:#fff;border:none;border-radius:4px;padding:2px 5px;cursor:pointer;">↑</button><button type="button" data-act="down" title="Move Down" style="background:rgba(255,255,255,.16);color:#fff;border:none;border-radius:4px;padding:2px 5px;cursor:pointer;">↓</button><button type="button" data-act="delete" title="Delete selected element (Del)" style="background:rgba(244,63,94,.28);color:#ffe4e6;border:none;border-radius:4px;padding:2px 6px;cursor:pointer;font-weight:700;">🗑</button>';
       overlay.appendChild(actionBar);
       sizeHud = document.createElement('div');
       sizeHud.dataset.studioOverlay = 'true';
@@ -417,6 +420,48 @@ INSPECTOR_JS = r"""
         }, true);
       }
 
+      var txtColorInput = actionBar.querySelector('input[data-act="color"]');
+      var bgColorInput = actionBar.querySelector('input[data-act="bg-color"]');
+      function applyQuickColor(propKey, val, dotAct) {
+        if (!selected || !selected.dataset.studioId) return;
+        var bp = 'base';
+        var rKey = selected.dataset.studioId + '@' + bp;
+        var entry = LIVE_RULES[rKey] || { node_id: selected.dataset.studioId, bp: bp, styles: {} };
+        entry.styles[propKey] = val;
+        LIVE_RULES[rKey] = entry;
+        renderLiveNodeStyles();
+        var dot = actionBar.querySelector('[data-act="' + dotAct + '"]');
+        if (dot) dot.style.background = val;
+      }
+      if (txtColorInput) {
+        txtColorInput.addEventListener('input', function() { applyQuickColor('color', txtColorInput.value, 'color-dot'); });
+        txtColorInput.addEventListener('change', function() {
+          if (!selected) return;
+          applyQuickColor('color', txtColorInput.value, 'color-dot');
+          parent.postMessage({
+            type: 'STUDIO_NODE_STYLE_COMMIT',
+            node_id: selected.dataset.studioId,
+            file: selected.dataset.studioFile,
+            section_id: detectSectionId(selected),
+            styles: { color: txtColorInput.value }
+          }, '*');
+        });
+      }
+      if (bgColorInput) {
+        bgColorInput.addEventListener('input', function() { applyQuickColor('backgroundColor', bgColorInput.value, 'bg-dot'); });
+        bgColorInput.addEventListener('change', function() {
+          if (!selected) return;
+          applyQuickColor('backgroundColor', bgColorInput.value, 'bg-dot');
+          parent.postMessage({
+            type: 'STUDIO_NODE_STYLE_COMMIT',
+            node_id: selected.dataset.studioId,
+            file: selected.dataset.studioFile,
+            section_id: detectSectionId(selected),
+            styles: { backgroundColor: bgColorInput.value }
+          }, '*');
+        });
+      }
+
       document.documentElement.appendChild(overlay);
     }
     if (!hoverOverlay) {
@@ -453,6 +498,19 @@ INSPECTOR_JS = r"""
       var fUp = actionBar.querySelector('[data-act="font-up"]');
       if (fDown) fDown.style.display = isText ? 'inline-block' : 'none';
       if (fUp) fUp.style.display = isText ? 'inline-block' : 'none';
+      var ecs = getComputedStyle(element);
+      var hexFg = toHex(ecs.color) || '#ffffff';
+      var hexBg = (ecs.backgroundColor === 'transparent' || ecs.backgroundColor === 'rgba(0, 0, 0, 0)') ? '' : toHex(ecs.backgroundColor);
+      var cWrap = actionBar.querySelector('[data-act="color-wrap"]');
+      var cDot = actionBar.querySelector('[data-act="color-dot"]');
+      var cInp = actionBar.querySelector('input[data-act="color"]');
+      var bDot = actionBar.querySelector('[data-act="bg-dot"]');
+      var bInp = actionBar.querySelector('input[data-act="bg-color"]');
+      if (cWrap) cWrap.style.display = (element.tagName && element.tagName.toUpperCase() === 'IMG') ? 'none' : 'inline-flex';
+      if (cDot) cDot.style.background = hexFg;
+      if (cInp) cInp.value = hexFg;
+      if (bDot) bDot.style.background = hexBg || 'transparent';
+      if (bInp) bInp.value = hexBg || '#1e293b';
       var rt = reorderTarget(element);
       var canSwap = rt.sibs && rt.sibs.length >= 2;
       var swapBtn = actionBar.querySelector('[data-act="swap"]');
@@ -747,6 +805,7 @@ INSPECTOR_JS = r"""
     letterSpacing:'letter-spacing', textAlign:'text-align', display:'display', flexDirection:'flex-direction',
     justifyContent:'justify-content', alignItems:'align-items', gap:'gap',
     position:'position', left:'left', top:'top', zIndex:'z-index',
+    color:'color', backgroundColor:'background-color', borderColor:'border-color',
     width:'width', maxWidth:'max-width', height:'height', padding:'padding', margin:'margin'
   };
   var LIVE_RULES = {};
@@ -785,6 +844,7 @@ INSPECTOR_JS = r"""
         if (!cssK || !val) return;
         if (sk === 'fontFamily') ensureLiveFont(String(val).split(',')[0].replace(/['"]/g, '').trim());
         decls.push(cssK + ': ' + val + ';');
+        if (sk === 'backgroundColor') decls.push('background-image: none;');
         if (sk === 'width' && /px$/i.test(val)) decls.push('max-width: 100%; box-sizing: border-box;');
       });
       if (!decls.length) return;

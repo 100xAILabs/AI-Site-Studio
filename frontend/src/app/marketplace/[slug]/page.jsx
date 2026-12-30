@@ -349,7 +349,14 @@ export default function TemplateDetailsPage({ slug: propSlug, creatorSlug: propC
     );
   }, [template?.id, userOrders]);
 
-  const hasEditorAccess = isPurchased || Boolean(template?.is_free) || (user?.id && user?.id === template?.seller_id);
+  const isPaidPlanUser = Boolean(
+    user?.is_pro_subscriber ||
+    ["pro", "creator_pro", "extreme", "agency", "enterprise"].includes(String(user?.subscription_tier || "free").toLowerCase()) ||
+    user?.role === "admin" ||
+    user?.role === "super_admin"
+  );
+  const isPaidPurchase = Boolean(isPurchased && !template?.is_free && Number(template?.price || 0) > 0);
+  const hasEditorAccess = isPaidPlanUser || isPaidPurchase;
   const [showDownloadWarning, setShowDownloadWarning] = useState(false);
 
   useEffect(() => {
@@ -3731,7 +3738,7 @@ ${otherPages ? `├── app/${otherPages}/ # Additional page route handlers\n`
           >
             <Eye className="w-3.5 h-3.5" /> Demo ↗
           </Link>
-          {hasPurchased || isOwnerOrAdmin ? (
+          {hasEditorAccess ? (
             <Link
               href={`/preview?template=${template.id}`}
               className="details-mobile-bottom-btn demo"
